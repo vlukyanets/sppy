@@ -501,12 +501,15 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
             if let Some(Some(registered)) = app.ui.link_handler {
                 theme::card(ui, "Invite links", None, |ui| {
                     let (text, button) = if registered {
-                        ("Clicking an sppy:// link opens this app with the link filled in.", "Stop")
+                        (
+                            "Clicking an sppy:// link opens this app with the link filled in.",
+                            "Unregister this app as the sppy:// handler",
+                        )
                     } else {
                         (
                             "Clicking an sppy:// link in a browser or messenger can open this app \
                              with the link filled in.",
-                            "Open sppy:// links with this app",
+                            "Register this app as the sppy:// handler",
                         )
                     };
                     theme::muted(ui, text);
