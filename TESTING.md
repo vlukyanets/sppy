@@ -177,6 +177,16 @@ Needs VLC 3 with its window (the automated tests only run it headless).
    adding a link shows no console window.
 9. Close VLC's window → the app shows the player as closed, like with mpv.
 
+## Manual: yt-dlp settings
+
+1. ⚙ Settings → *yt-dlp* → *Quality* **Up to 480p**, **Save** → the player restarts. Add
+   a YouTube link: the video is 480p (mpv: `i` shows the size), with mpv and with VLC.
+2. *Options* `-f best` → the field says to use the long form and **Save** is off.
+   `--cookies-from-browser firefox` → Save works; a video that needs a signed-in user plays
+   (with Firefox signed in to the site).
+3. *yt-dlp path* set to a file that does not exist, **Save**, add a link → it fails to open
+   (mpv) or VLC tries its own scripts. Clearing the path → it works again.
+
 ## Manual: headless server over Tailscale
 
 1. On the server: create `~/.config/sppy/server.toml` with a `[[media]]` folder, run

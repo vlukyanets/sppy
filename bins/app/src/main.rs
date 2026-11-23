@@ -38,7 +38,7 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("tokio runtime")?;
-    let launcher = AnyLauncher::new(config.player.setup());
+    let launcher = AnyLauncher::new(config.player_setup());
     let handle = {
         let _enter = rt.enter();
         spawn_client(config.clone(), launcher.clone())

@@ -39,6 +39,8 @@ pub struct UiState {
     pub chat_seeded_for: Option<sppy_proto::ParticipantId>,
     pub settings_open: bool,
     pub extra_args: String,
+    /// The yt-dlp options as typed in Settings.
+    pub ytdlp_options: String,
     pub audio_languages: String,
     pub subtitle_languages: String,
     pub confirm_kick: Option<(sppy_proto::ParticipantId, String)>,
@@ -135,6 +137,7 @@ impl SppyApp {
             chat_seeded_for: None,
             settings_open: false,
             extra_args: config.player.extra_args.join(" "),
+            ytdlp_options: config.ytdlp.options.join(" "),
             audio_languages: config.audio_languages.join(", "),
             subtitle_languages: config.subtitle_languages.join(", "),
             confirm_kick: None,
@@ -159,7 +162,7 @@ impl SppyApp {
             rt,
             handle,
             launcher,
-            player_setup: config.player.setup(),
+            player_setup: config.player_setup(),
             config,
             paths,
             ui,
@@ -187,7 +190,7 @@ impl SppyApp {
 
     /// Apply the player settings and restart the player with them.
     pub fn restart_player(&mut self) {
-        self.player_setup = self.config.player.setup();
+        self.player_setup = self.config.player_setup();
         self.launcher.set_setup(self.player_setup.clone());
         self.ui.player_problem = None;
         self.send(UiCommand::RestartPlayer);

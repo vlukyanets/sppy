@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sppy_player::vlc::{VlcConfig, VlcLauncher, VlcPlayer};
+use sppy_player::ytdl::YtDlpSetup;
 use sppy_player::{MediaSource, Player, PlayerEvent, PlayerLauncher};
 
 fn vlc_available() -> bool {
@@ -30,7 +31,7 @@ async fn launch_with(ytdlp: PathBuf) -> Option<Vlc> {
     let cfg = VlcConfig {
         headless: true,
         isolated_home: Some(dir.path().join("home")),
-        ytdlp,
+        ytdlp: YtDlpSetup { path: Some(ytdlp), ..YtDlpSetup::default() },
         ..VlcConfig::default()
     };
     let player = VlcLauncher::new(cfg).launch().await.expect("launch vlc");

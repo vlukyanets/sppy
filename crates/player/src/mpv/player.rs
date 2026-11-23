@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::ipc::{IpcPath, MpvIpc, new_ipc_path};
 use super::wire::MpvIncoming;
+use crate::ytdl::YtDlpSetup;
 use crate::{
     Capabilities, MediaSource, Player, PlayerError, PlayerEvent, PlayerLauncher, PlayerResult,
 };
@@ -32,11 +33,18 @@ pub struct MpvConfig {
     pub extra_args: Vec<String>,
     /// No window, no audio, no user config (tests).
     pub headless: bool,
+    /// The user's yt-dlp settings, for the links mpv opens with its ytdl_hook.
+    pub ytdlp: YtDlpSetup,
 }
 
 impl Default for MpvConfig {
     fn default() -> Self {
-        MpvConfig { path: PathBuf::from("mpv"), extra_args: Vec::new(), headless: false }
+        MpvConfig {
+            path: PathBuf::from("mpv"),
+            extra_args: Vec::new(),
+            headless: false,
+            ytdlp: YtDlpSetup::default(),
+        }
     }
 }
 
@@ -61,6 +69,8 @@ impl MpvConfig {
         } else {
             args.push("--force-window=yes".into());
         }
+        args.extend(crate::ytdl::mpv_args(&self.ytdlp));
+        // Last, so that the user's own arguments win.
         args.extend(self.extra_args.iter().cloned());
         args
     }
@@ -381,6 +391,20 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
 
     use super::*;
+
+    /// The user's own mpv arguments come after the yt-dlp ones, so they win.
+    #[test]
+    fn ytdlp_settings_go_before_the_users_arguments() {
+        let cfg = MpvConfig {
+            extra_args: vec!["--ytdl-format=worst".into()],
+            ytdlp: YtDlpSetup { max_height: Some(480), ..YtDlpSetup::default() },
+            ..MpvConfig::default()
+        };
+        let args = cfg.args(&new_ipc_path());
+        let ours = args.iter().position(|a| a.starts_with("--ytdl-format=bestvideo")).unwrap();
+        let theirs = args.iter().position(|a| a == "--ytdl-format=worst").unwrap();
+        assert!(ours < theirs, "{args:?}");
+    }
 
     /// The link shows where the file is, so it goes to the per-user runtime dir (where the
     /// IPC sockets are), not to the temp dir every local user can list.

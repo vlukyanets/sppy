@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use sppy_client_core::api::{ClientHandle, ServerFolders, Snapshot, UiCommand};
 use sppy_client_core::config::{
     CatchUp, MAX_SPEED_CORRECTION_RANGE, MIN_SPEED_CORRECTION_RANGE, MsField, SyncParams,
+    YtDlpConfig,
 };
 use sppy_client_core::netaddr;
 use sppy_common::folders;
@@ -138,12 +139,74 @@ fn advanced_sync(ui: &mut egui::Ui, drafts: &mut HashMap<&'static str, Draft>, a
 
 /// Why Save is off: a field with text that is no valid value, or thresholds that break
 /// their rules.
-fn save_blocker(drafts: &HashMap<&'static str, Draft>, advanced: &SyncParams) -> Option<String> {
-    if drafts.values().any(|d| d.error.is_some()) {
+fn save_blocker(
+    drafts: &HashMap<&'static str, Draft>,
+    advanced: &SyncParams,
+    ytdlp_options_text: &str,
+) -> Option<String> {
+    if drafts.values().any(|d| d.error.is_some()) || ytdlp_options(ytdlp_options_text).is_err() {
         return Some("Fix the values in red to save.".into());
     }
     let problem = advanced.problems().into_iter().next()?;
     Some(format!("Advanced sync settings: {}", problem.message))
+}
+
+/// The heights offered for "Best quality"; a value from client.toml outside them is shown too.
+const MAX_HEIGHTS: [Option<u32>; 4] = [None, Some(1080), Some(720), Some(480)];
+
+fn height_text(h: Option<u32>) -> String {
+    h.map_or_else(|| "The best there is".to_owned(), |h| format!("Up to {h}p"))
+}
+
+/// The yt-dlp options typed in `text`, or why they cannot be used.
+fn ytdlp_options(text: &str) -> Result<Vec<String>, String> {
+    let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    sppy_player::ytdl::raw_options(&words)?;
+    Ok(words)
+}
+
+/// yt-dlp: where it is, the best quality to pick and more options. `options_text` is the
+/// typed text; the setting changes only while it is valid.
+fn ytdlp_card(ui: &mut egui::Ui, y: &mut YtDlpConfig, options_text: &mut String) {
+    let about = "Finds the video behind a link to YouTube and other sites, for either player. \
+                 It also reads its own config file (yt-dlp/config in your config folder).";
+    theme::card(ui, "yt-dlp", Some(about), |ui| {
+        form(ui, "ytdlp", |ui| {
+            let label = ui.label("yt-dlp path");
+            let mut path = y.path.display().to_string();
+            if wide_edit(ui, &mut path, "found automatically").labelled_by(label.id).changed() {
+                y.path = PathBuf::from(path.trim());
+            }
+            ui.end_row();
+            ui.label("Quality");
+            egui::ComboBox::from_id_salt("ytdlp-height")
+                .selected_text(height_text(y.max_height))
+                .show_ui(ui, |ui| {
+                    for h in MAX_HEIGHTS {
+                        ui.selectable_value(&mut y.max_height, h, height_text(h));
+                    }
+                })
+                .response
+                .on_hover_text("A lower cap helps a slow connection or computer");
+            ui.end_row();
+            let label = ui.label("Options");
+            ui.vertical(|ui| {
+                let edit = wide_edit(ui, options_text, "e.g. --cookies-from-browser firefox")
+                    .labelled_by(label.id);
+                let parsed = ytdlp_options(options_text);
+                if edit.changed()
+                    && let Ok(words) = &parsed
+                {
+                    y.options = words.clone();
+                }
+                if let Err(e) = parsed {
+                    ui.colored_label(super::RED, e);
+                }
+            });
+            ui.end_row();
+        });
+        theme::muted(ui, "Save restarts the player when these change.");
+    });
 }
 
 fn catch_up_text(m: CatchUp) -> &'static str {
@@ -288,6 +351,8 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     });
                 }
             });
+
+            ytdlp_card(ui, &mut c.ytdlp, &mut app.ui.ytdlp_options);
 
             let about = "Videos here play from your disk instead of being downloaded. When you \
                          host, everyone sees them in the Library under the name on the left.";
@@ -475,7 +540,8 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
             });
 
             ui.add_space(4.0);
-            let blocker = save_blocker(&app.ui.number_drafts, &app.config.advanced);
+            let blocker =
+                save_blocker(&app.ui.number_drafts, &app.config.advanced, &app.ui.ytdlp_options);
             ui.horizontal(|ui| {
                 if ui.add_enabled(blocker.is_none(), theme::primary("Save")).clicked() {
                     save = true;
@@ -492,7 +558,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
             });
         });
     app.ui.settings_open = open;
-    if save && app.config.player.setup() != app.player_setup {
+    if save && app.config.player_setup() != app.player_setup {
         restart = true;
     }
     if save || restart {
@@ -628,6 +694,59 @@ mod tests {
         h
     }
 
+    struct YtDlp {
+        config: YtDlpConfig,
+        text: String,
+    }
+
+    fn ytdlp() -> Harness<'static, YtDlp> {
+        let state = YtDlp { config: YtDlpConfig::default(), text: String::new() };
+        let mut h = Harness::builder().with_size([700.0, 320.0]).build_ui_state(
+            |ui, s: &mut YtDlp| {
+                theme::apply(ui.ctx());
+                ytdlp_card(ui, &mut s.config, &mut s.text);
+            },
+            state,
+        );
+        h.run();
+        h
+    }
+
+    #[test]
+    fn ytdlp_options_are_taken_only_while_they_make_sense() {
+        let mut h = ytdlp();
+        let options = h.get_by_role_and_label(Role::TextInput, "Options");
+        options.focus();
+        options.type_text("-f best");
+        h.run();
+        assert!(h.state().config.options.is_empty(), "a short option is not taken");
+        h.get_by_label("-f: use the long form of yt-dlp options (--format, not -f)");
+        assert!(save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text).is_some());
+
+        let mut h = ytdlp();
+        let options = h.get_by_role_and_label(Role::TextInput, "Options");
+        options.focus();
+        options.type_text("--cookies-from-browser firefox");
+        h.run();
+        assert_eq!(h.state().config.options, ["--cookies-from-browser", "firefox"]);
+        assert!(save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text).is_none());
+    }
+
+    #[test]
+    fn ytdlp_path_and_quality_are_set() {
+        let mut h = ytdlp();
+        let path = h.get_by_role_and_label(Role::TextInput, "yt-dlp path");
+        path.focus();
+        path.type_text("/opt/yt-dlp");
+        h.run();
+        h.get_by_role(Role::ComboBox).click();
+        h.run();
+        h.get_by_label("Up to 720p").click();
+        h.run();
+        assert_eq!(h.state().config.path, PathBuf::from("/opt/yt-dlp"));
+        assert_eq!(h.state().config.max_height, Some(720));
+    }
+
     fn field<'h>(h: &'h Harness<'static, Sync>, label: &'h str) -> egui_kittest::Node<'h> {
         h.get_by_role_and_label(Role::TextInput, label)
     }
@@ -654,7 +773,7 @@ mod tests {
         assert_eq!(h.state().params.dead_band_ms, 100, "the setting keeps its value");
         h.get_by_label("Enter a whole number");
         assert_eq!(
-            save_blocker(&h.state().drafts, &h.state().params).as_deref(),
+            save_blocker(&h.state().drafts, &h.state().params, "").as_deref(),
             Some("Fix the values in red to save.")
         );
     }
@@ -668,7 +787,7 @@ mod tests {
         h.run();
         assert_eq!(h.state().params.speed_exit_ms, 300);
         assert_eq!(
-            save_blocker(&h.state().drafts, &h.state().params).as_deref(),
+            save_blocker(&h.state().drafts, &h.state().params, "").as_deref(),
             Some("Advanced sync settings: Speed correction exit must be below the dead band.")
         );
     }

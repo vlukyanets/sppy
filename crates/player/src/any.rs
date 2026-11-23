@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::mpv::{MpvConfig, MpvLauncher, MpvPlayer};
 use crate::vlc::{VlcConfig, VlcLauncher, VlcPlayer};
+use crate::ytdl::YtDlpSetup;
 use crate::{
     Capabilities, MediaSource, Player, PlayerEvent, PlayerLauncher, PlayerResult, TrackLanguages,
 };
@@ -51,6 +52,7 @@ pub struct PlayerSetup {
     pub kind: PlayerKind,
     pub path: PathBuf,
     pub extra_args: Vec<String>,
+    pub ytdlp: YtDlpSetup,
 }
 
 pub enum AnyPlayer {
@@ -144,15 +146,15 @@ impl PlayerLauncher for AnyLauncher {
     type P = AnyPlayer;
 
     async fn launch(&self) -> PlayerResult<AnyPlayer> {
-        let PlayerSetup { kind, path, extra_args } =
+        let PlayerSetup { kind, path, extra_args, ytdlp } =
             self.setup.lock().expect("player setup").clone();
         match kind {
             PlayerKind::Mpv => {
-                let cfg = MpvConfig { path, extra_args, headless: false };
+                let cfg = MpvConfig { path, extra_args, headless: false, ytdlp };
                 MpvLauncher::new(cfg).launch().await.map(AnyPlayer::Mpv)
             }
             PlayerKind::Vlc => {
-                let cfg = VlcConfig { path, extra_args, ..VlcConfig::default() };
+                let cfg = VlcConfig { path, extra_args, ytdlp, ..VlcConfig::default() };
                 VlcLauncher::new(cfg).launch().await.map(AnyPlayer::Vlc)
             }
         }

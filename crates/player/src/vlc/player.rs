@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use super::tracker::{Action, Tracker};
 use super::wire::{self, Command, MODULE_VERSION, WireError};
 use super::ytdlp;
+use crate::ytdl::YtDlpSetup;
 use crate::{
     Capabilities, MediaSource, Player, PlayerError, PlayerEvent, PlayerLauncher, PlayerResult,
     TrackLanguages,
@@ -44,7 +45,7 @@ pub struct VlcConfig {
     /// there instead of the user's own VLC folders (tests).
     pub isolated_home: Option<PathBuf>,
     /// yt-dlp, which finds the media of links; without it VLC tries its own scripts.
-    pub ytdlp: PathBuf,
+    pub ytdlp: YtDlpSetup,
 }
 
 impl Default for VlcConfig {
@@ -54,7 +55,7 @@ impl Default for VlcConfig {
             extra_args: Vec::new(),
             headless: false,
             isolated_home: None,
-            ytdlp: PathBuf::from("yt-dlp"),
+            ytdlp: YtDlpSetup::default(),
         }
     }
 }
@@ -382,9 +383,10 @@ enum ResolveError {
     Failed(String),
 }
 
-async fn resolve(program: PathBuf, url: String) -> Result<ytdlp::Resolved, ResolveError> {
+async fn resolve(setup: YtDlpSetup, url: String) -> Result<ytdlp::Resolved, ResolveError> {
+    let program = setup.path.clone().unwrap_or_else(|| PathBuf::from("yt-dlp"));
     let mut command = tokio::process::Command::new(&program);
-    command.args(ytdlp::args(&url)).stdin(Stdio::null()).kill_on_drop(true);
+    command.args(ytdlp::args(&url, &setup)).stdin(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     {
         // yt-dlp is a console program; the app has no console to share.
@@ -414,7 +416,7 @@ struct Driver {
     languages: TrackLanguages,
     item: Option<Item>,
     events: mpsc::UnboundedSender<PlayerEvent>,
-    ytdlp: PathBuf,
+    ytdlp: YtDlpSetup,
     /// Counts loads, so that a link resolved for an earlier one is dropped.
     generation: u64,
     resolved_tx: mpsc::UnboundedSender<ResolvedLink>,
@@ -425,7 +427,7 @@ async fn drive(
     link: Link,
     mut requests: mpsc::UnboundedReceiver<Request>,
     events: mpsc::UnboundedSender<PlayerEvent>,
-    ytdlp: PathBuf,
+    ytdlp: YtDlpSetup,
 ) {
     let (resolved_tx, mut resolved_rx) = mpsc::unbounded_channel();
     let mut d = Driver {
@@ -593,9 +595,9 @@ impl Driver {
                         self.tracker.resolving();
                         self.item = None;
                         let (generation, tx) = (self.generation, self.resolved_tx.clone());
-                        let program = self.ytdlp.clone();
+                        let setup = self.ytdlp.clone();
                         tokio::spawn(async move {
-                            let result = resolve(program, url.clone()).await;
+                            let result = resolve(setup, url.clone()).await;
                             let _ = tx.send((generation, url, subtitles, result));
                         });
                         // The previous item must not go on playing meanwhile.

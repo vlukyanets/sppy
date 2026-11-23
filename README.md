@@ -66,6 +66,12 @@ Video sites change often, and an old yt-dlp stops working with them: keep it upd
 JavaScript runtime; if it says so in its error, install [Deno](https://deno.com)
 (`winget install DenoLand.Deno` on Windows).
 
+⚙ Settings → *yt-dlp* has its settings, for either player: the path to yt-dlp if it is not
+found by itself, the best quality to pick (*Up to 1080p*, *720p* or *480p* for a slow
+connection or computer) and more yt-dlp options in their long form, e.g.
+`--cookies-from-browser firefox` for videos that need you signed in. yt-dlp also reads its
+own config file (`~/.config/yt-dlp/config`, `%APPDATA%\yt-dlp\config.txt` on Windows).
+
 ### 4. Check it
 
 Run sppy, click **Become host**, add a YouTube link to the playlist and press **Play**. The

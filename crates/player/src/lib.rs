@@ -4,6 +4,7 @@ pub mod any;
 mod languages;
 pub mod mpv;
 pub mod vlc;
+pub mod ytdl;
 
 #[cfg(feature = "fake")]
 pub mod fake;

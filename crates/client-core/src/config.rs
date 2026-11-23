@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sppy_common::config::ServerConfig;
 use sppy_player::any::{PlayerKind, PlayerSetup};
+use sppy_player::ytdl::YtDlpSetup;
 pub use sppy_sync::{
     CatchUp, MAX_SPEED_CORRECTION_RANGE, MIN_SPEED_CORRECTION_RANGE, MsField, Problem, SyncParams,
 };
@@ -36,14 +37,6 @@ impl PlayerConfig {
         PlayerKind::from_id(&self.kind).unwrap_or_default()
     }
 
-    pub fn setup(&self) -> PlayerSetup {
-        PlayerSetup {
-            kind: self.kind(),
-            path: self.path.clone(),
-            extra_args: self.extra_args.clone(),
-        }
-    }
-
     /// Pick another player: its own program, and none of the arguments meant for the
     /// previous one.
     pub fn switch_to(&mut self, kind: PlayerKind) {
@@ -53,6 +46,30 @@ impl PlayerConfig {
         self.kind = kind.id().into();
         self.path = kind.default_path();
         self.extra_args.clear();
+    }
+}
+
+/// yt-dlp, which finds the video behind a link to a page on a video site; used with either
+/// player.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct YtDlpConfig {
+    /// The program; empty = let the player find it (`PATH`, and next to mpv).
+    pub path: PathBuf,
+    /// The tallest video to pick (e.g. 720); none = the best there is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<u32>,
+    /// More yt-dlp options in their long form, e.g. `--cookies-from-browser firefox`.
+    pub options: Vec<String>,
+}
+
+impl YtDlpConfig {
+    pub fn setup(&self) -> YtDlpSetup {
+        YtDlpSetup {
+            path: Some(self.path.clone()).filter(|p| !p.as_os_str().is_empty()),
+            max_height: self.max_height,
+            options: self.options.clone(),
+        }
     }
 }
 
@@ -89,6 +106,7 @@ pub struct ClientConfig {
     pub cache_limit_gb: u64,
     pub servers: Vec<SavedServer>,
     pub player: PlayerConfig,
+    pub ytdlp: YtDlpConfig,
     /// How this player catches up with the room.
     pub catch_up: CatchUp,
     pub advanced: SyncParams,
@@ -123,6 +141,7 @@ impl Default for ClientConfig {
             cache_limit_gb: 20,
             servers: Vec::new(),
             player: PlayerConfig::default(),
+            ytdlp: YtDlpConfig::default(),
             catch_up: CatchUp::default(),
             advanced: SyncParams::default(),
             host: ServerConfig::default(),
@@ -142,6 +161,16 @@ pub enum ConfigError {
 }
 
 impl ClientConfig {
+    /// How to start the player: the program and its arguments, and yt-dlp for links.
+    pub fn player_setup(&self) -> PlayerSetup {
+        PlayerSetup {
+            kind: self.player.kind(),
+            path: self.player.path.clone(),
+            extra_args: self.player.extra_args.clone(),
+            ytdlp: self.ytdlp.setup(),
+        }
+    }
+
     /// The preferred languages for the player.
     pub fn track_languages(&self) -> sppy_player::TrackLanguages {
         sppy_player::TrackLanguages {
@@ -360,7 +389,8 @@ mod tests {
         assert_eq!(p.path, PathBuf::from("/opt/mpv/mpv"));
         p.switch_to(PlayerKind::Vlc);
         assert_eq!(p, PlayerConfig { kind: "vlc".into(), path: "vlc".into(), extra_args: vec![] });
-        assert_eq!(p.setup().kind, PlayerKind::Vlc);
+        let c = ClientConfig { player: p.clone(), ..ClientConfig::default() };
+        assert_eq!(c.player_setup().kind, PlayerKind::Vlc);
         let unknown = PlayerConfig { kind: "mplayer".into(), ..PlayerConfig::default() };
         assert_eq!(unknown.kind(), PlayerKind::Mpv);
     }
@@ -392,6 +422,28 @@ mod tests {
         c.host.media.push(sppy_common::config::MediaRoot { name: "M".into(), path: "/m".into() });
         c.save(&path).unwrap();
         assert_eq!(ClientConfig::load_or_default(&path).unwrap(), c);
+    }
+
+    #[test]
+    fn yt_dlp_settings_reach_the_player_and_survive_a_save() {
+        let c: ClientConfig = toml::from_str("nickname = \"bob\"\n").unwrap();
+        assert_eq!(c.player_setup().ytdlp, YtDlpSetup::default(), "older files have none");
+        let toml = "[ytdlp]\npath = \"/opt/yt-dlp\"\nmax_height = 720\n\
+                    options = [\"--cookies-from-browser\", \"firefox\"]\n";
+        let c: ClientConfig = toml::from_str(toml).unwrap();
+        let setup = c.player_setup().ytdlp;
+        assert_eq!(setup.path, Some(PathBuf::from("/opt/yt-dlp")));
+        assert_eq!(setup.max_height, Some(720));
+        assert_eq!(setup.options, ["--cookies-from-browser", "firefox"]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.toml");
+        c.save(&path).unwrap();
+        assert_eq!(ClientConfig::load_or_default(&path).unwrap(), c);
+        let blank = ClientConfig {
+            ytdlp: YtDlpConfig { path: PathBuf::new(), ..YtDlpConfig::default() },
+            ..ClientConfig::default()
+        };
+        assert_eq!(blank.player_setup().ytdlp.path, None, "an empty path means: find it");
     }
 
     #[test]

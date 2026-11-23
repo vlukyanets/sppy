@@ -1,12 +1,21 @@
 //! Links for VLC go through yt-dlp first, as mpv's ytdl_hook does for mpv: VLC's own Lua
 //! scripts know far fewer sites and break often.
 
+use crate::ytdl::{self, YtDlpSetup};
+
 /// The format mpv asks for by default, so both players get the same picture.
 pub const FORMAT: &str = "bestvideo+bestaudio/best";
 
-/// Arguments for `yt-dlp`: one JSON description of the video at `url`.
-pub fn args(url: &str) -> Vec<String> {
-    ["-J", "--no-playlist", "--no-warnings", "-f", FORMAT, "--", url].map(String::from).to_vec()
+/// Arguments for `yt-dlp`: one JSON description of the video at `url`, picked and fetched
+/// as the user's settings say.
+pub fn args(url: &str, setup: &YtDlpSetup) -> Vec<String> {
+    let format = ytdl::format(setup.max_height).unwrap_or_else(|| FORMAT.to_owned());
+    let mut args: Vec<String> =
+        ["-J", "--no-playlist", "--no-warnings", "-f"].map(String::from).to_vec();
+    args.push(format);
+    args.extend(setup.options.iter().cloned());
+    args.extend(["--".to_owned(), url.to_owned()]);
+    args
 }
 
 /// What VLC needs to play a link.
@@ -99,9 +108,25 @@ mod tests {
 
     #[test]
     fn the_link_comes_after_the_options() {
-        let a = args("-x https://example.org/v");
+        let a = args("-x https://example.org/v", &YtDlpSetup::default());
         assert_eq!(a.last().map(String::as_str), Some("-x https://example.org/v"));
         assert_eq!(a[a.len() - 2], "--");
+    }
+
+    #[test]
+    fn the_user_settings_reach_yt_dlp() {
+        let setup = YtDlpSetup {
+            path: None,
+            max_height: Some(720),
+            options: vec!["--cookies-from-browser".into(), "firefox".into()],
+        };
+        let a = args("https://example.org/v", &setup);
+        let f = a.iter().position(|x| x == "-f").unwrap();
+        assert_eq!(a[f + 1], "bestvideo[height<=?720]+bestaudio/best[height<=?720]");
+        let c = a.iter().position(|x| x == "--cookies-from-browser").unwrap();
+        assert_eq!(a[c + 1], "firefox");
+        assert!(c < a.len() - 2, "before the link");
+        assert_eq!(args("u", &YtDlpSetup::default())[4], FORMAT, "the default format");
     }
 
     #[test]
