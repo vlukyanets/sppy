@@ -68,11 +68,9 @@ async fn preferred_subtitle_language_is_added_first() {
         ..test_config()
     };
     let server = start_server(dir.path(), cfg).await;
-    let client_cfg = sppy_client_core::config::ClientConfig {
-        nickname: "host".into(),
-        subtitle_languages: vec!["ru".into()],
-        ..Default::default()
-    };
+    let mut client_cfg =
+        sppy_client_core::config::ClientConfig { nickname: "host".into(), ..Default::default() };
+    client_cfg.player.subtitle_languages = vec!["ru".into()];
     let h = host_with(&server, FakeConfig::default(), client_cfg).await;
     let movie = sppy_server::library::file_id("Movies", std::path::Path::new("Movie.mkv"));
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie }]));

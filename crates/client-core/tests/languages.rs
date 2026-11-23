@@ -6,7 +6,6 @@ mod support;
 
 use common::*;
 use sppy_client_core::api::UiCommand;
-use sppy_client_core::config::ClientConfig;
 use sppy_player::fake::{FakeCmd, FakeConfig};
 use sppy_player::{MediaSource, TrackLanguages};
 use support::*;
@@ -30,11 +29,9 @@ fn langs(audio: &[&str], subtitles: &[&str]) -> TrackLanguages {
 async fn languages_are_set_before_every_load_and_follow_the_settings() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
-    let cfg = ClientConfig {
-        audio_languages: vec!["ja".into()],
-        subtitle_languages: vec!["en".into()],
-        ..config("host")
-    };
+    let mut cfg = config("host");
+    cfg.player.audio_languages = vec!["ja".into()];
+    cfg.player.subtitle_languages = vec!["en".into()];
     let h = host_with(&server, FakeConfig::default(), cfg).await;
     add_and_play(&h, &["u1", "u2"]).await;
     eventually("u1 loaded with ja / en", 5, || {

@@ -23,10 +23,29 @@ pub struct SavedServer {
     pub address: String,
 }
 
+/// The player: which one, what it should prefer and how it follows the room, and per
+/// program where it is and what it is started with (`[player]`, `[player.mpv]`, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlayerConfig {
+    /// The player in use: `mpv` or `vlc`.
     pub kind: String,
+    /// Preferred audio languages, most wanted first (e.g. `["ja"]`).
+    pub audio_languages: Vec<String>,
+    /// Preferred subtitle languages, most wanted first (e.g. `["ru", "en"]`).
+    pub subtitle_languages: Vec<String>,
+    /// How this player catches up with the room.
+    pub catch_up: CatchUp,
+    pub mpv: PlayerProgram,
+    pub vlc: PlayerProgram,
+    pub ytdlp: YtDlpConfig,
+}
+
+/// One player program; each keeps its own, so switching players loses nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayerProgram {
+    /// Empty = the player's own name, looked up in `PATH` (and for VLC in Program Files).
     pub path: PathBuf,
     pub extra_args: Vec<String>,
 }
@@ -37,15 +56,39 @@ impl PlayerConfig {
         PlayerKind::from_id(&self.kind).unwrap_or_default()
     }
 
-    /// Pick another player: its own program, and none of the arguments meant for the
-    /// previous one.
-    pub fn switch_to(&mut self, kind: PlayerKind) {
-        if kind == self.kind() {
-            return;
-        }
+    pub fn set_kind(&mut self, kind: PlayerKind) {
         self.kind = kind.id().into();
-        self.path = kind.default_path();
-        self.extra_args.clear();
+    }
+
+    /// The program of the chosen player.
+    pub fn program(&self) -> &PlayerProgram {
+        match self.kind() {
+            PlayerKind::Mpv => &self.mpv,
+            PlayerKind::Vlc => &self.vlc,
+        }
+    }
+
+    pub fn program_mut(&mut self) -> &mut PlayerProgram {
+        match self.kind() {
+            PlayerKind::Mpv => &mut self.mpv,
+            PlayerKind::Vlc => &mut self.vlc,
+        }
+    }
+}
+
+impl Default for PlayerConfig {
+    fn default() -> Self {
+        let program =
+            |kind: PlayerKind| PlayerProgram { path: kind.default_path(), extra_args: Vec::new() };
+        PlayerConfig {
+            kind: PlayerKind::Mpv.id().into(),
+            audio_languages: Vec::new(),
+            subtitle_languages: Vec::new(),
+            catch_up: CatchUp::default(),
+            mpv: program(PlayerKind::Mpv),
+            vlc: program(PlayerKind::Vlc),
+            ytdlp: YtDlpConfig::default(),
+        }
     }
 }
 
@@ -73,12 +116,6 @@ impl YtDlpConfig {
     }
 }
 
-impl Default for PlayerConfig {
-    fn default() -> Self {
-        PlayerConfig { kind: "mpv".into(), path: PathBuf::from("mpv"), extra_args: Vec::new() }
-    }
-}
-
 const DEFAULT_IDENTIFY_WAIT_MS: u64 = 10_000;
 
 fn is_default_identify_wait(v: &u64) -> bool {
@@ -94,10 +131,6 @@ pub struct ClientConfig {
     /// Old separate list of "my media folders"; moved into `host.media` on load.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub local_media: Vec<PathBuf>,
-    /// Preferred audio languages, most wanted first (e.g. `["ja"]`).
-    pub audio_languages: Vec<String>,
-    /// Preferred subtitle languages, most wanted first (e.g. `["ru", "en"]`).
-    pub subtitle_languages: Vec<String>,
     /// Sites whose links others add play without asking, besides the well-known video
     /// sites (see [`crate::media::KNOWN_VIDEO_SITES`]).
     pub trusted_sites: Vec<String>,
@@ -106,9 +139,6 @@ pub struct ClientConfig {
     pub cache_limit_gb: u64,
     pub servers: Vec<SavedServer>,
     pub player: PlayerConfig,
-    pub ytdlp: YtDlpConfig,
-    /// How this player catches up with the room.
-    pub catch_up: CatchUp,
     pub advanced: SyncParams,
     /// Embedded server ("Become host"). Its `media` are "my media folders": local copies
     /// are found there, and they are shared while hosting.
@@ -134,15 +164,11 @@ impl Default for ClientConfig {
             mode: DeliveryMode::Stream,
             prefetch_next: true,
             local_media: Vec::new(),
-            audio_languages: Vec::new(),
-            subtitle_languages: Vec::new(),
             trusted_sites: Vec::new(),
             cache_dir: None,
             cache_limit_gb: 20,
             servers: Vec::new(),
             player: PlayerConfig::default(),
-            ytdlp: YtDlpConfig::default(),
-            catch_up: CatchUp::default(),
             advanced: SyncParams::default(),
             host: ServerConfig::default(),
             invite_host: None,
@@ -163,19 +189,26 @@ pub enum ConfigError {
 impl ClientConfig {
     /// How to start the player: the program and its arguments, and yt-dlp for links.
     pub fn player_setup(&self) -> PlayerSetup {
+        let kind = self.player.kind();
+        let program = self.player.program();
+        let path = if program.path.as_os_str().is_empty() {
+            kind.default_path()
+        } else {
+            program.path.clone()
+        };
         PlayerSetup {
-            kind: self.player.kind(),
-            path: self.player.path.clone(),
-            extra_args: self.player.extra_args.clone(),
-            ytdlp: self.ytdlp.setup(),
+            kind,
+            path,
+            extra_args: program.extra_args.clone(),
+            ytdlp: self.player.ytdlp.setup(),
         }
     }
 
     /// The preferred languages for the player.
     pub fn track_languages(&self) -> sppy_player::TrackLanguages {
         sppy_player::TrackLanguages {
-            audio: self.audio_languages.clone(),
-            subtitles: self.subtitle_languages.clone(),
+            audio: self.player.audio_languages.clone(),
+            subtitles: self.player.subtitle_languages.clone(),
         }
     }
 
@@ -219,7 +252,11 @@ impl ClientConfig {
     /// logged) so the user can be told.
     pub fn load_checked(path: &Path) -> Result<(Self, Vec<Problem>), ConfigError> {
         let mut config = match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str::<Self>(&text)
+            Ok(text) => toml::from_str::<toml::Table>(&text)
+                .and_then(|mut table| {
+                    old_player_layout(&mut table);
+                    table.try_into::<Self>()
+                })
                 .map(Self::migrated)
                 .map_err(|source| ConfigError::Parse { path: path.to_owned(), source })?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
@@ -257,6 +294,48 @@ impl ClientConfig {
         std::io::Write::write_all(&mut options.open(&tmp).map_err(io)?, text.as_bytes())
             .map_err(io)?;
         std::fs::rename(&tmp, path).map_err(io)
+    }
+}
+
+/// Files from 0.3 and earlier kept the languages and catching up at the top and the player's
+/// path and arguments in `[player]` itself; they move to `[player]` and `[player.<kind>]`.
+/// Values already in their new place win.
+fn old_player_layout(table: &mut toml::Table) {
+    let mut player = match table.remove("player") {
+        Some(toml::Value::Table(p)) => p,
+        None => toml::Table::new(),
+        // Not a table: left for the parser to report.
+        Some(other) => {
+            table.insert("player".into(), other);
+            return;
+        }
+    };
+    for key in ["audio_languages", "subtitle_languages", "catch_up"] {
+        if let Some(v) = table.remove(key) {
+            player.entry(key).or_insert(v);
+        }
+    }
+    let kind = player
+        .get("kind")
+        .and_then(toml::Value::as_str)
+        .and_then(PlayerKind::from_id)
+        .unwrap_or_default();
+    let mut moved = toml::Table::new();
+    for key in ["path", "extra_args"] {
+        if let Some(v) = player.remove(key) {
+            moved.insert(key.into(), v);
+        }
+    }
+    if !moved.is_empty()
+        && let toml::Value::Table(program) =
+            player.entry(kind.id()).or_insert_with(|| toml::Value::Table(toml::Table::new()))
+    {
+        for (k, v) in moved {
+            program.entry(k).or_insert(v);
+        }
+    }
+    if !player.is_empty() {
+        table.insert("player".into(), toml::Value::Table(player));
     }
 }
 
@@ -379,20 +458,72 @@ mod tests {
     }
 
     #[test]
-    fn switching_the_player_resets_its_program_and_arguments() {
+    fn each_player_keeps_its_own_program_and_arguments() {
         let mut p = PlayerConfig {
-            kind: "mpv".into(),
-            path: "/opt/mpv/mpv".into(),
-            extra_args: vec!["--volume=70".into()],
+            mpv: PlayerProgram {
+                path: "/opt/mpv/mpv".into(),
+                extra_args: vec!["--volume=70".into()],
+            },
+            ..PlayerConfig::default()
         };
-        p.switch_to(PlayerKind::Mpv);
-        assert_eq!(p.path, PathBuf::from("/opt/mpv/mpv"));
-        p.switch_to(PlayerKind::Vlc);
-        assert_eq!(p, PlayerConfig { kind: "vlc".into(), path: "vlc".into(), extra_args: vec![] });
+        p.set_kind(PlayerKind::Vlc);
         let c = ClientConfig { player: p.clone(), ..ClientConfig::default() };
-        assert_eq!(c.player_setup().kind, PlayerKind::Vlc);
+        let setup = c.player_setup();
+        assert_eq!(
+            (setup.kind, setup.path, setup.extra_args),
+            (PlayerKind::Vlc, "vlc".into(), vec![])
+        );
+        p.set_kind(PlayerKind::Mpv);
+        assert_eq!(p.program().path, PathBuf::from("/opt/mpv/mpv"), "kept while VLC was used");
+        assert_eq!(p.program().extra_args, ["--volume=70"]);
         let unknown = PlayerConfig { kind: "mplayer".into(), ..PlayerConfig::default() };
         assert_eq!(unknown.kind(), PlayerKind::Mpv);
+    }
+
+    /// Files written by 0.3 and earlier: languages and catching up at the top, the
+    /// player's path and arguments in [player] itself.
+    #[test]
+    fn an_old_file_is_read_into_the_player_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.toml");
+        std::fs::write(
+            &path,
+            "nickname = \"bob\"\naudio_languages = [\"ja\"]\nsubtitle_languages = [\"ru\"]\n\
+             catch_up = \"jumps\"\n[player]\nkind = \"vlc\"\npath = \"/opt/vlc\"\n\
+             extra_args = [\"--no-osd\"]\n",
+        )
+        .unwrap();
+        let c = ClientConfig::load_or_default(&path).unwrap();
+        assert_eq!(c.nickname, "bob");
+        assert_eq!(c.player.kind(), PlayerKind::Vlc);
+        assert_eq!(c.player.audio_languages, ["ja"]);
+        assert_eq!(c.player.subtitle_languages, ["ru"]);
+        assert_eq!(c.player.catch_up, CatchUp::Jumps);
+        assert_eq!(c.player.vlc.path, PathBuf::from("/opt/vlc"));
+        assert_eq!(c.player.vlc.extra_args, ["--no-osd"]);
+        assert_eq!(c.player.mpv, PlayerConfig::default().mpv, "mpv untouched");
+
+        c.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        for old in ["audio_languages", "subtitle_languages", "catch_up"] {
+            assert!(!table.contains_key(old), "{old} left at the top:\n{text}");
+        }
+        let player = table["player"].as_table().unwrap();
+        assert_eq!(player["audio_languages"].as_array().unwrap().len(), 1, "{text}");
+        assert!(!player.contains_key("path"), "{text}");
+        assert_eq!(player["vlc"]["path"].as_str(), Some("/opt/vlc"), "{text}");
+        assert_eq!(ClientConfig::load_or_default(&path).unwrap(), c);
+    }
+
+    #[test]
+    fn a_player_section_without_a_path_uses_the_players_name() {
+        let c: ClientConfig =
+            toml::from_str("[player]\nkind = \"vlc\"\n[player.vlc]\nextra_args = [\"--no-osd\"]\n")
+                .unwrap();
+        let setup = c.player_setup();
+        assert_eq!(setup.path, PathBuf::from("vlc"));
+        assert_eq!(setup.extra_args, ["--no-osd"]);
     }
 
     #[test]
@@ -402,7 +533,8 @@ mod tests {
         assert!(c.prefetch_next);
         assert_eq!(c.cache_limit_gb, 20);
         assert_eq!(c.player.kind, "mpv");
-        assert_eq!(c.player.path, std::path::PathBuf::from("mpv"));
+        assert_eq!(c.player.mpv.path, std::path::PathBuf::from("mpv"));
+        assert_eq!(c.player.vlc.path, std::path::PathBuf::from("vlc"));
         assert_eq!(c.advanced, sppy_sync::SyncParams::default());
         assert_eq!(c.host, sppy_common::config::ServerConfig::default());
     }
@@ -428,7 +560,7 @@ mod tests {
     fn yt_dlp_settings_reach_the_player_and_survive_a_save() {
         let c: ClientConfig = toml::from_str("nickname = \"bob\"\n").unwrap();
         assert_eq!(c.player_setup().ytdlp, YtDlpSetup::default(), "older files have none");
-        let toml = "[ytdlp]\npath = \"/opt/yt-dlp\"\nmax_height = 720\n\
+        let toml = "[player.ytdlp]\npath = \"/opt/yt-dlp\"\nmax_height = 720\n\
                     options = [\"--cookies-from-browser\", \"firefox\"]\n";
         let c: ClientConfig = toml::from_str(toml).unwrap();
         let setup = c.player_setup().ytdlp;
@@ -439,10 +571,8 @@ mod tests {
         let path = dir.path().join("client.toml");
         c.save(&path).unwrap();
         assert_eq!(ClientConfig::load_or_default(&path).unwrap(), c);
-        let blank = ClientConfig {
-            ytdlp: YtDlpConfig { path: PathBuf::new(), ..YtDlpConfig::default() },
-            ..ClientConfig::default()
-        };
+        let mut blank = ClientConfig::default();
+        blank.player.ytdlp.path = PathBuf::new();
         assert_eq!(blank.player_setup().ytdlp.path, None, "an empty path means: find it");
     }
 

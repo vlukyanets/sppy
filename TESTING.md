@@ -161,8 +161,8 @@ The release workflow installs, upgrades and removes the MSI itself; what it cann
 
 Needs VLC 3 with its window (the automated tests only run it headless).
 
-1. ⚙ Settings → *Player* → **VLC**; the path becomes `vlc` and the extra arguments are
-   cleared. **Save** → the mpv window closes and a VLC window opens (no "continue
+1. ⚙ Settings → *Player* → **VLC**; the path and extra arguments become VLC's own (`vlc`
+   and none at first); back to **mpv** shows mpv's again, as they were. **VLC**, **Save** → the mpv window closes and a VLC window opens (no "continue
    playback?" or privacy question). `sppy.lua` is in VLC's Lua folder (README).
 2. Two instances as above, A with mpv and B with VLC: add a library file, **Play**. Both
    play; B's drift in the participants list stays small (under ~100 ms) after it settles.

@@ -12,7 +12,9 @@ use sppy_sync::CatchUp;
 use support::*;
 
 fn catching_up(nick: &str, catch_up: CatchUp) -> ClientConfig {
-    ClientConfig { catch_up, ..config(nick) }
+    let mut c = config(nick);
+    c.player.catch_up = catch_up;
+    c
 }
 
 fn speed_changes(p: &Peer) -> Vec<f64> {

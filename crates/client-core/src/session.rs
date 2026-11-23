@@ -392,10 +392,10 @@ impl<L: PlayerLauncher> Session<L> {
                     message: format!("Skipped the link to {}", q.site),
                 });
             }
-            UiCommand::SetCatchUp(catch_up) => self.config.catch_up = catch_up,
+            UiCommand::SetCatchUp(catch_up) => self.config.player.catch_up = catch_up,
             UiCommand::SetTrackLanguages(languages) => {
-                self.config.audio_languages = languages.audio;
-                self.config.subtitle_languages = languages.subtitles;
+                self.config.player.audio_languages = languages.audio;
+                self.config.player.subtitle_languages = languages.subtitles;
             }
             UiCommand::SetTrustedSites(sites) => {
                 self.config.trusted_sites = sites;
@@ -808,7 +808,7 @@ impl<L: PlayerLauncher> Session<L> {
         let ordered = Item {
             subtitles: crate::media::order_subtitles(
                 &item.subtitles,
-                &self.config.subtitle_languages,
+                &self.config.player.subtitle_languages,
             ),
             ..item.clone()
         };
@@ -1226,7 +1226,7 @@ impl<L: PlayerLauncher> Session<L> {
 
     /// The configured way of catching up, as far as the player can do it.
     fn catch_up(&self) -> CatchUp {
-        match self.config.catch_up {
+        match self.config.player.catch_up {
             CatchUp::Speed if self.player.as_ref().is_some_and(|p| !p.capabilities().speed) => {
                 CatchUp::Jumps
             }
@@ -1236,7 +1236,7 @@ impl<L: PlayerLauncher> Session<L> {
 
     async fn classify(&mut self, ev: RawEvent) {
         // A player left alone neither follows the room nor steers it.
-        if self.config.catch_up == CatchUp::Off {
+        if self.config.player.catch_up == CatchUp::Off {
             return;
         }
         let now = self.local_ms();

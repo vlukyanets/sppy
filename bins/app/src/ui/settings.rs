@@ -276,14 +276,15 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                         },
                     );
                     if kind != c.player.kind() {
-                        c.player.switch_to(kind);
-                        app.ui.extra_args.clear();
+                        // Each player keeps its own path and arguments.
+                        c.player.set_kind(kind);
+                        app.ui.extra_args = c.player.program().extra_args.join(" ");
                     }
                     ui.end_row();
                     ui.label(format!("{} path", kind.name()));
-                    let mut path = c.player.path.display().to_string();
+                    let mut path = c.player.program().path.display().to_string();
                     if wide_edit(ui, &mut path, kind.id()).changed() {
-                        c.player.path = path.into();
+                        c.player.program_mut().path = path.into();
                     }
                     ui.end_row();
                     ui.label("Extra arguments");
@@ -292,33 +293,33 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                         PlayerKind::Vlc => "e.g. --no-sub-autodetect-file",
                     };
                     if wide_edit(ui, &mut app.ui.extra_args, hint).changed() {
-                        c.player.extra_args =
+                        c.player.program_mut().extra_args =
                             app.ui.extra_args.split_whitespace().map(str::to_owned).collect();
                     }
                     ui.end_row();
                     ui.label("Catching up");
                     egui::ComboBox::from_id_salt("catch-up")
-                        .selected_text(catch_up_text(c.catch_up))
+                        .selected_text(catch_up_text(c.player.catch_up))
                         .show_ui(ui, |ui| {
                             for m in [CatchUp::Speed, CatchUp::Jumps, CatchUp::Off] {
-                                ui.selectable_value(&mut c.catch_up, m, catch_up_text(m));
+                                ui.selectable_value(&mut c.player.catch_up, m, catch_up_text(m));
                             }
                         })
                         .response
-                        .on_hover_text(catch_up_hint(c.catch_up));
+                        .on_hover_text(catch_up_hint(c.player.catch_up));
                     ui.end_row();
                     ui.label("Audio languages");
                     if wide_edit(ui, &mut app.ui.audio_languages, "e.g. ja, en (first one wins)")
                         .changed()
                     {
-                        c.audio_languages = language_list(&app.ui.audio_languages);
+                        c.player.audio_languages = language_list(&app.ui.audio_languages);
                     }
                     ui.end_row();
                     ui.label("Subtitle languages");
                     if wide_edit(ui, &mut app.ui.subtitle_languages, "e.g. ru, en (first one wins)")
                         .changed()
                     {
-                        c.subtitle_languages = language_list(&app.ui.subtitle_languages);
+                        c.player.subtitle_languages = language_list(&app.ui.subtitle_languages);
                     }
                     ui.end_row();
                 });
@@ -352,7 +353,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 }
             });
 
-            ytdlp_card(ui, &mut c.ytdlp, &mut app.ui.ytdlp_options);
+            ytdlp_card(ui, &mut c.player.ytdlp, &mut app.ui.ytdlp_options);
 
             let about = "Videos here play from your disk instead of being downloaded. When you \
                          host, everyone sees them in the Library under the name on the left.";
@@ -565,7 +566,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
         app.save_config();
     }
     if save {
-        app.send(UiCommand::SetCatchUp(app.config.catch_up));
+        app.send(UiCommand::SetCatchUp(app.config.player.catch_up));
         app.send(UiCommand::SetTrustedSites(app.config.trusted_sites.clone()));
         app.send(UiCommand::SetTrackLanguages(app.config.track_languages()));
     }
