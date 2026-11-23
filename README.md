@@ -223,6 +223,15 @@ The thresholds are under *Advanced sync settings*. Values in `client.toml` that 
 their limits or contradict each other are set back to their defaults on start, and the app
 says which.
 
+**Bluetooth headphones.** Sound reaches Bluetooth headphones about a quarter of a second
+late, and the player holds the picture back by as much so that the two match. After every
+start and every jump your player is then about 250 ms behind the room, shows a drift of
+−250 ms or so next to your name and spends the next 10–15 seconds catching up. To let it
+be, raise *Dead band* in ⚙ Settings → *Advanced sync settings* to 300–400 ms: you stay
+about a quarter of a second behind the others, which is hard to notice, and the player
+no longer changes speed at the start of each item. *Dead band* must stay below *Jump
+threshold* (500 ms) and *Seek threshold* (1500 ms).
+
 The host decides what the room does about latecomers (*Room* → *Latecomers*, under the
 participants):
 
