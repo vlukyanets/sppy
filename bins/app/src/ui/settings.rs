@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use sppy_client_core::api::{ClientHandle, ServerFolders, Snapshot, UiCommand};
 use sppy_client_core::config::{
-    CatchUp, MAX_SPEED_CORRECTION_RANGE, MIN_SPEED_CORRECTION_RANGE, MsField, SyncParams,
-    YtDlpConfig,
+    CatchUp, MAX_SPEED_CORRECTION_RANGE, MIN_SPEED_CORRECTION_RANGE, MsField, PlayerConfig,
+    SyncParams, YtDlpConfig,
 };
 use sppy_client_core::netaddr;
 use sppy_common::folders;
@@ -241,6 +241,116 @@ fn ytdlp_card(ui: &mut egui::Ui, y: &mut YtDlpConfig, options_text: &mut String)
     });
 }
 
+/// Settings every player shares (`[player]` in client.toml). Returns whether Restart
+/// player was clicked. `extra_args` is reloaded when another player is chosen: each keeps
+/// its own.
+fn player_card(
+    ui: &mut egui::Ui,
+    p: &mut PlayerConfig,
+    trusted_sites: &mut Vec<String>,
+    audio_languages: &mut String,
+    subtitle_languages: &mut String,
+    extra_args: &mut String,
+) -> bool {
+    let mut restart = false;
+    theme::card(ui, "Player", None, |ui| {
+        form(ui, "player", |ui| {
+            let label = ui.label("Player");
+            let mut kind = p.kind();
+            egui::ComboBox::from_id_salt("player-kind")
+                .selected_text(kind.name())
+                .show_ui(ui, |ui| {
+                    for k in PlayerKind::ALL {
+                        ui.selectable_value(&mut kind, k, k.name());
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            if kind != p.kind() {
+                p.set_kind(kind);
+                *extra_args = p.program().extra_args.join(" ");
+            }
+            ui.end_row();
+            ui.label("Catching up");
+            egui::ComboBox::from_id_salt("catch-up")
+                .selected_text(catch_up_text(p.catch_up))
+                .show_ui(ui, |ui| {
+                    for m in [CatchUp::Speed, CatchUp::Jumps, CatchUp::Off] {
+                        ui.selectable_value(&mut p.catch_up, m, catch_up_text(m));
+                    }
+                })
+                .response
+                .on_hover_text(catch_up_hint(p.catch_up));
+            ui.end_row();
+            let label = ui.label("Audio languages");
+            let edit = wide_edit(ui, audio_languages, "e.g. ja, en (first one wins)");
+            if edit.labelled_by(label.id).changed() {
+                p.audio_languages = language_list(audio_languages);
+            }
+            ui.end_row();
+            let label = ui.label("Subtitle languages");
+            let edit = wide_edit(ui, subtitle_languages, "e.g. ru, en (first one wins)");
+            if edit.labelled_by(label.id).changed() {
+                p.subtitle_languages = language_list(subtitle_languages);
+            }
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            restart = ui.button("Restart player").clicked();
+            theme::muted(ui, "Save restarts the player when its settings change.");
+        });
+        if !trusted_sites.is_empty() {
+            ui.add_space(6.0);
+            theme::muted(ui, "Links to these sites play without asking (✕ to ask again):");
+            ui.horizontal_wrapped(|ui| {
+                let mut remove = None;
+                for (i, site) in trusted_sites.iter().enumerate() {
+                    if ui.button(format!("{site}  ✕")).clicked() {
+                        remove = Some(i);
+                    }
+                }
+                if let Some(i) = remove {
+                    trusted_sites.remove(i);
+                }
+            });
+        }
+    });
+    restart
+}
+
+/// The chosen player's own settings (`[player.mpv]`, `[player.vlc]`); the other player
+/// keeps its own until it is chosen again.
+fn program_card(ui: &mut egui::Ui, p: &mut PlayerConfig, extra_args: &mut String) {
+    let kind = p.kind();
+    let about = match kind {
+        PlayerKind::Mpv => None,
+        PlayerKind::Vlc => Some(
+            "sppy puts its control module (sppy.lua) into VLC's Lua folder. Web links need \
+             yt-dlp, as with mpv.",
+        ),
+    };
+    theme::card(ui, kind.name(), about, |ui| {
+        form(ui, "player-program", |ui| {
+            let label = ui.label(format!("{} path", kind.name()));
+            let mut path = p.program().path.display().to_string();
+            if wide_edit(ui, &mut path, kind.id()).labelled_by(label.id).changed() {
+                p.program_mut().path = path.into();
+            }
+            ui.end_row();
+            let label = ui.label("Extra arguments");
+            let hint = match kind {
+                PlayerKind::Mpv => "e.g. --volume=70",
+                PlayerKind::Vlc => "e.g. --no-sub-autodetect-file",
+            };
+            if wide_edit(ui, extra_args, hint).labelled_by(label.id).changed() {
+                p.program_mut().extra_args =
+                    extra_args.split_whitespace().map(str::to_owned).collect();
+            }
+            ui.end_row();
+        });
+    });
+}
+
 fn catch_up_text(m: CatchUp) -> &'static str {
     match m {
         CatchUp::Speed => "Speed up or slow down",
@@ -297,96 +407,15 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
         .pivot(egui::Align2::CENTER_CENTER)
         .show(ctx, |ui| {
             let c = &mut app.config;
-            theme::card(ui, "Player", None, |ui| {
-                form(ui, "player", |ui| {
-                    ui.label("Player");
-                    let mut kind = c.player.kind();
-                    egui::ComboBox::from_id_salt("player-kind").selected_text(kind.name()).show_ui(
-                        ui,
-                        |ui| {
-                            for k in PlayerKind::ALL {
-                                ui.selectable_value(&mut kind, k, k.name());
-                            }
-                        },
-                    );
-                    if kind != c.player.kind() {
-                        // Each player keeps its own path and arguments.
-                        c.player.set_kind(kind);
-                        app.ui.extra_args = c.player.program().extra_args.join(" ");
-                    }
-                    ui.end_row();
-                    ui.label(format!("{} path", kind.name()));
-                    let mut path = c.player.program().path.display().to_string();
-                    if wide_edit(ui, &mut path, kind.id()).changed() {
-                        c.player.program_mut().path = path.into();
-                    }
-                    ui.end_row();
-                    ui.label("Extra arguments");
-                    let hint = match kind {
-                        PlayerKind::Mpv => "e.g. --volume=70",
-                        PlayerKind::Vlc => "e.g. --no-sub-autodetect-file",
-                    };
-                    if wide_edit(ui, &mut app.ui.extra_args, hint).changed() {
-                        c.player.program_mut().extra_args =
-                            app.ui.extra_args.split_whitespace().map(str::to_owned).collect();
-                    }
-                    ui.end_row();
-                    ui.label("Catching up");
-                    egui::ComboBox::from_id_salt("catch-up")
-                        .selected_text(catch_up_text(c.player.catch_up))
-                        .show_ui(ui, |ui| {
-                            for m in [CatchUp::Speed, CatchUp::Jumps, CatchUp::Off] {
-                                ui.selectable_value(&mut c.player.catch_up, m, catch_up_text(m));
-                            }
-                        })
-                        .response
-                        .on_hover_text(catch_up_hint(c.player.catch_up));
-                    ui.end_row();
-                    ui.label("Audio languages");
-                    if wide_edit(ui, &mut app.ui.audio_languages, "e.g. ja, en (first one wins)")
-                        .changed()
-                    {
-                        c.player.audio_languages = language_list(&app.ui.audio_languages);
-                    }
-                    ui.end_row();
-                    ui.label("Subtitle languages");
-                    if wide_edit(ui, &mut app.ui.subtitle_languages, "e.g. ru, en (first one wins)")
-                        .changed()
-                    {
-                        c.player.subtitle_languages = language_list(&app.ui.subtitle_languages);
-                    }
-                    ui.end_row();
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Restart player").clicked() {
-                        restart = true;
-                    }
-                    theme::muted(ui, "Save restarts the player when these change.");
-                });
-                if c.player.kind() == PlayerKind::Vlc {
-                    theme::muted(
-                        ui,
-                        "sppy puts its control module (sppy.lua) into VLC's Lua folder. Web \
-                         links need yt-dlp, as with mpv.",
-                    );
-                }
-                if !c.trusted_sites.is_empty() {
-                    ui.add_space(6.0);
-                    theme::muted(ui, "Links to these sites play without asking (✕ to ask again):");
-                    ui.horizontal_wrapped(|ui| {
-                        let mut remove = None;
-                        for (i, site) in c.trusted_sites.iter().enumerate() {
-                            if ui.button(format!("{site}  ✕")).clicked() {
-                                remove = Some(i);
-                            }
-                        }
-                        if let Some(i) = remove {
-                            c.trusted_sites.remove(i);
-                        }
-                    });
-                }
-            });
-
+            restart |= player_card(
+                ui,
+                &mut c.player,
+                &mut c.trusted_sites,
+                &mut app.ui.audio_languages,
+                &mut app.ui.subtitle_languages,
+                &mut app.ui.extra_args,
+            );
+            program_card(ui, &mut c.player, &mut app.ui.extra_args);
             ytdlp_card(ui, &mut c.player.ytdlp, &mut app.ui.ytdlp_options);
 
             let about = "Videos here play from your disk instead of being downloaded. When you \
@@ -764,6 +793,77 @@ mod tests {
         h.get_by_role_and_label(Role::Button, "Reset").click();
         h.run();
         assert_eq!(*h.state(), (false, 1), "reset once, the question gone");
+    }
+
+    #[derive(Default)]
+    struct Player {
+        config: PlayerConfig,
+        trusted: Vec<String>,
+        audio: String,
+        subtitles: String,
+        extra_args: String,
+        restarts: u32,
+    }
+
+    fn player() -> Harness<'static, Player> {
+        let mut h = Harness::builder().with_size([700.0, 600.0]).build_ui_state(
+            |ui, s: &mut Player| {
+                theme::apply(ui.ctx());
+                let restart = player_card(
+                    ui,
+                    &mut s.config,
+                    &mut s.trusted,
+                    &mut s.audio,
+                    &mut s.subtitles,
+                    &mut s.extra_args,
+                );
+                s.restarts += u32::from(restart);
+                program_card(ui, &mut s.config, &mut s.extra_args);
+            },
+            Player::default(),
+        );
+        h.run();
+        h
+    }
+
+    /// The common settings and the chosen player's own are two cards, as in client.toml
+    /// (`[player]` and `[player.mpv]`).
+    #[test]
+    fn the_players_own_settings_are_a_card_of_their_own() {
+        let mut h = player();
+        let restart = h.get_by_role_and_label(Role::Button, "Restart player").rect();
+        let title = h.get_by_role_and_label(Role::Label, "mpv").rect();
+        let path = h.get_by_role_and_label(Role::TextInput, "mpv path").rect();
+        let args = h.get_by_role_and_label(Role::TextInput, "Extra arguments").rect();
+        assert!(title.top() > restart.bottom(), "the mpv card comes after the common one");
+        assert!(path.top() > title.bottom() && args.top() > title.bottom());
+
+        let args = h.get_by_role_and_label(Role::TextInput, "Extra arguments");
+        args.focus();
+        args.type_text("--volume=70");
+        h.run();
+        assert_eq!(h.state().config.mpv.extra_args, ["--volume=70"]);
+        h.get_by_role_and_label(Role::Button, "Restart player").click();
+        h.run();
+        assert_eq!(h.state().restarts, 1);
+    }
+
+    #[test]
+    fn the_player_card_names_the_player_chosen() {
+        let mut h = player();
+        h.state_mut().config.set_kind(PlayerKind::Vlc);
+        h.state_mut().config.vlc.extra_args = vec!["--no-osd".into()];
+        h.state_mut().extra_args = "--no-osd".into();
+        h.run();
+        assert!(h.query_by_role_and_label(Role::Label, "mpv").is_none());
+        h.get_by_role_and_label(Role::Label, "VLC");
+        h.get_by_role_and_label(Role::TextInput, "VLC path");
+        let args = h.get_by_role_and_label(Role::TextInput, "Extra arguments");
+        args.focus();
+        args.type_text(" --fullscreen");
+        h.run();
+        assert_eq!(h.state().config.vlc.extra_args, ["--no-osd", "--fullscreen"]);
+        assert!(h.state().config.mpv.extra_args.is_empty(), "mpv keeps its own");
     }
 
     struct YtDlp {

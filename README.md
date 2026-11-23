@@ -46,7 +46,9 @@ sppy does not play video itself: it starts a player and keeps it in sync. Choose
 | [VLC](https://www.videolan.org/vlc/) 3 | the regular installer | `vlc` from your distribution |
 
 sppy looks for `mpv` in `PATH` and for VLC also in `Program Files`. If yours is somewhere
-else, enter the full path to `mpv.exe` / `vlc.exe` (or `mpv` / `vlc`) in Settings → *Player*.
+else, enter the full path to `mpv.exe` / `vlc.exe` (or `mpv` / `vlc`) in Settings, in the
+card named after the player (*mpv* or *VLC*, under *Player*). Each player keeps its own path
+and extra arguments.
 
 ### 3. yt-dlp, for links from YouTube and other sites
 
@@ -78,7 +80,7 @@ Run sppy, click **Become host**, add a YouTube link to the playlist and press **
 player window opens and the video starts. If not:
 
 - *mpv not found* (or *VLC not found*): install the player, or enter its path in
-  ⚙ Settings → *Player*.
+  ⚙ Settings → *mpv* (or *VLC*).
 - *The player could not open the media* on a link: yt-dlp is missing or too old. Run
   `yt-dlp <the link>` in a terminal to see why.
 
