@@ -268,11 +268,7 @@ impl ClientConfig {
     /// logged) so the user can be told.
     pub fn load_checked(path: &Path) -> Result<(Self, Vec<Problem>), ConfigError> {
         let mut config = match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str::<toml::Table>(&text)
-                .and_then(|mut table| {
-                    old_player_layout(&mut table);
-                    table.try_into::<Self>()
-                })
+            Ok(text) => toml::from_str::<Self>(&text)
                 .map(Self::migrated)
                 .map_err(|source| ConfigError::Parse { path: path.to_owned(), source })?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
@@ -310,48 +306,6 @@ impl ClientConfig {
         std::io::Write::write_all(&mut options.open(&tmp).map_err(io)?, text.as_bytes())
             .map_err(io)?;
         std::fs::rename(&tmp, path).map_err(io)
-    }
-}
-
-/// Files from 0.3 and earlier kept the languages and catching up at the top and the player's
-/// path and arguments in `[player]` itself; they move to `[player]` and `[player.<kind>]`.
-/// Values already in their new place win.
-fn old_player_layout(table: &mut toml::Table) {
-    let mut player = match table.remove("player") {
-        Some(toml::Value::Table(p)) => p,
-        None => toml::Table::new(),
-        // Not a table: left for the parser to report.
-        Some(other) => {
-            table.insert("player".into(), other);
-            return;
-        }
-    };
-    for key in ["audio_languages", "subtitle_languages", "catch_up"] {
-        if let Some(v) = table.remove(key) {
-            player.entry(key).or_insert(v);
-        }
-    }
-    let kind = player
-        .get("kind")
-        .and_then(toml::Value::as_str)
-        .and_then(PlayerKind::from_id)
-        .unwrap_or_default();
-    let mut moved = toml::Table::new();
-    for key in ["path", "extra_args"] {
-        if let Some(v) = player.remove(key) {
-            moved.insert(key.into(), v);
-        }
-    }
-    if !moved.is_empty()
-        && let toml::Value::Table(program) =
-            player.entry(kind.id()).or_insert_with(|| toml::Value::Table(toml::Table::new()))
-    {
-        for (k, v) in moved {
-            program.entry(k).or_insert(v);
-        }
-    }
-    if !player.is_empty() {
-        table.insert("player".into(), toml::Value::Table(player));
     }
 }
 
@@ -496,42 +450,6 @@ mod tests {
         assert_eq!(unknown.kind(), PlayerKind::Mpv);
     }
 
-    /// Files written by 0.3 and earlier: languages and catching up at the top, the
-    /// player's path and arguments in [player] itself.
-    #[test]
-    fn an_old_file_is_read_into_the_player_sections() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("client.toml");
-        std::fs::write(
-            &path,
-            "nickname = \"bob\"\naudio_languages = [\"ja\"]\nsubtitle_languages = [\"ru\"]\n\
-             catch_up = \"jumps\"\n[player]\nkind = \"vlc\"\npath = \"/opt/vlc\"\n\
-             extra_args = [\"--no-osd\"]\n",
-        )
-        .unwrap();
-        let c = ClientConfig::load_or_default(&path).unwrap();
-        assert_eq!(c.nickname, "bob");
-        assert_eq!(c.player.kind(), PlayerKind::Vlc);
-        assert_eq!(c.player.audio_languages, ["ja"]);
-        assert_eq!(c.player.subtitle_languages, ["ru"]);
-        assert_eq!(c.player.catch_up, CatchUp::Jumps);
-        assert_eq!(c.player.vlc.path, PathBuf::from("/opt/vlc"));
-        assert_eq!(c.player.vlc.extra_args, ["--no-osd"]);
-        assert_eq!(c.player.mpv, PlayerConfig::default().mpv, "mpv untouched");
-
-        c.save(&path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        let table: toml::Table = toml::from_str(&text).unwrap();
-        for old in ["audio_languages", "subtitle_languages", "catch_up"] {
-            assert!(!table.contains_key(old), "{old} left at the top:\n{text}");
-        }
-        let player = table["player"].as_table().unwrap();
-        assert_eq!(player["audio_languages"].as_array().unwrap().len(), 1, "{text}");
-        assert!(!player.contains_key("path"), "{text}");
-        assert_eq!(player["vlc"]["path"].as_str(), Some("/opt/vlc"), "{text}");
-        assert_eq!(ClientConfig::load_or_default(&path).unwrap(), c);
-    }
-
     #[test]
     fn a_player_section_without_a_path_uses_the_players_name() {
         let c: ClientConfig =
@@ -613,7 +531,7 @@ mod tests {
     #[test]
     fn yt_dlp_settings_reach_the_player_and_survive_a_save() {
         let c: ClientConfig = toml::from_str("nickname = \"bob\"\n").unwrap();
-        assert_eq!(c.player_setup().ytdlp, YtDlpSetup::default(), "older files have none");
+        assert_eq!(c.player_setup().ytdlp, YtDlpSetup::default(), "none by default");
         let toml = "[player.ytdlp]\npath = \"/opt/yt-dlp\"\nmax_height = 720\n\
                     options = [\"--cookies-from-browser\", \"firefox\"]\n";
         let c: ClientConfig = toml::from_str(toml).unwrap();
