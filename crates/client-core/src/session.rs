@@ -268,7 +268,8 @@ impl<L: PlayerLauncher> Session<L> {
                 },
                 Err(e) => self.emit(UiEvent::Error(e.to_string())),
             },
-            UiCommand::BecomeHostConnect { listen, host_token } => {
+            UiCommand::BecomeHostConnect { listen, host_token, nickname } => {
+                self.config.nickname = nickname;
                 let target = crate::netaddr::local_connect_addr(listen);
                 let addr = ServerAddress {
                     secure: false,

@@ -93,12 +93,14 @@ pub async fn host(server: &ServerHandle, fake: FakeConfig) -> Peer {
 
 pub async fn host_with(server: &ServerHandle, fake: FakeConfig, cfg: ClientConfig) -> Peer {
     let launcher = FakeLauncher::new(fake);
+    let nickname = cfg.nickname.clone();
     let handle = spawn_client(cfg, launcher.clone());
     handle
         .commands
         .send(UiCommand::BecomeHostConnect {
             listen: server.local_addr,
             host_token: server.host_token.clone(),
+            nickname,
         })
         .unwrap();
     let p = Peer { handle, launcher };

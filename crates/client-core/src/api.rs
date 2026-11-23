@@ -20,10 +20,12 @@ pub enum UiCommand {
         address: String,
         nickname: String,
     },
-    /// Join the embedded server (listening on `listen`) with the host token.
+    /// Join the embedded server (listening on `listen`) with the host token, as `nickname`
+    /// (the one in the form now, not the one the app started with).
     BecomeHostConnect {
         listen: std::net::SocketAddr,
         host_token: String,
+        nickname: String,
     },
     Disconnect,
     Play,

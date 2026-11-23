@@ -241,7 +241,7 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         }
         if hosting {
             if ui
-                .add(theme::primary("Back to my room"))
+                .add_enabled(has_nick, theme::primary("Back to my room"))
                 .on_hover_text("Your server is still running")
                 .clicked()
             {

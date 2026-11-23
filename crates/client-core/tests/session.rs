@@ -332,6 +332,7 @@ async fn missing_player_is_reported_clearly() {
         .send(UiCommand::BecomeHostConnect {
             listen: server.local_addr,
             host_token: server.host_token.clone(),
+            nickname: "host".into(),
         })
         .unwrap();
     let ev = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -378,5 +379,30 @@ async fn quick_adds_keep_their_order() {
     // Then, with the playlist known, still at the end.
     h.send(UiCommand::PlaylistAdd(vec![url("d1")]));
     eventually("appended", 5, || titles().last().is_some_and(|t| t.ends_with("/d1"))).await;
+    server.shutdown().await;
+}
+
+/// The app may start without a nickname (first run) or the user may change it before
+/// hosting: the host joins its own room with the nickname typed, not the one it started with.
+#[tokio::test]
+async fn the_host_joins_with_the_nickname_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let launcher = sppy_player::fake::FakeLauncher::new(FakeConfig::default());
+    let handle = sppy_client_core::api::spawn_client(
+        sppy_client_core::config::ClientConfig::default(),
+        launcher.clone(),
+    );
+    handle
+        .commands
+        .send(UiCommand::BecomeHostConnect {
+            listen: server.local_addr,
+            host_token: server.host_token.clone(),
+            nickname: "Jack".into(),
+        })
+        .unwrap();
+    let names =
+        || snap(&handle).room.map(|r| r.participants.iter().map(|p| p.nickname.clone()).collect());
+    eventually("host in the room", 5, || names() == Some(vec!["Jack".to_string()])).await;
     server.shutdown().await;
 }

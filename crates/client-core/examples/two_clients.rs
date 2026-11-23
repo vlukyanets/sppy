@@ -63,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
     a.commands.send(UiCommand::BecomeHostConnect {
         listen: server.local_addr,
         host_token: server.host_token.clone(),
+        nickname: "alice".into(),
     })?;
     let invite = format!("sppy://{}/{}", server.local_addr, server.invite_token());
     println!("invite link (for a third client): {invite}");

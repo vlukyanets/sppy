@@ -271,7 +271,10 @@ impl SppyApp {
         let cmd = UiCommand::BecomeHostConnect {
             listen: host.local_addr,
             host_token: host.host_token.clone(),
+            nickname: self.ui.nickname.trim().to_owned(),
         };
+        self.config.nickname = self.ui.nickname.trim().to_owned();
+        self.save_config();
         self.send(cmd);
     }
 
@@ -295,6 +298,7 @@ impl SppyApp {
                 self.send(UiCommand::BecomeHostConnect {
                     listen: handle.local_addr,
                     host_token: handle.host_token.clone(),
+                    nickname: self.config.nickname.clone(),
                 });
                 self.host = Some(handle);
             }
