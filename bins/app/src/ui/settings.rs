@@ -151,6 +151,38 @@ fn save_blocker(
     Some(format!("Advanced sync settings: {}", problem.message))
 }
 
+/// "Reset to defaults", asked once more in place; whether the reset was confirmed.
+fn reset_control(ui: &mut egui::Ui, confirming: &mut bool) -> bool {
+    if !*confirming {
+        if ui
+            .button("Reset to defaults")
+            .on_hover_text("Player, yt-dlp, sync, downloads and the hosting address")
+            .clicked()
+        {
+            *confirming = true;
+        }
+        return false;
+    }
+    let mut confirmed = false;
+    theme::callout(ui, super::YELLOW, |ui| {
+        ui.label(
+            "Set the player, yt-dlp, sync, downloads and the hosting address back to their \
+             defaults and save? Your name, servers, media folders, trusted sites and addresses \
+             stay.",
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Reset").clicked() {
+                confirmed = true;
+                *confirming = false;
+            }
+            if ui.button("Cancel").clicked() {
+                *confirming = false;
+            }
+        });
+    });
+    confirmed
+}
+
 /// The heights offered for "Best quality"; a value from client.toml outside them is shown too.
 const MAX_HEIGHTS: [Option<u32>; 4] = [None, Some(1080), Some(720), Some(480)];
 
@@ -244,6 +276,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
         app.ui.link_handler = None;
         // Unsaved typos are not kept: the fields show the settings again next time.
         app.ui.number_drafts.clear();
+        app.ui.confirm_reset = false;
         return;
     }
     if app.ui.link_handler.is_none() {
@@ -251,6 +284,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     }
     let mut open = app.ui.settings_open;
     let mut save = false;
+    let mut reset = false;
     let mut restart = false;
     let mut rescan = false;
     let screen = ctx.content_rect();
@@ -557,8 +591,20 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     );
                 }
             });
+            ui.add_space(4.0);
+            reset = reset_control(ui, &mut app.ui.confirm_reset);
         });
     app.ui.settings_open = open;
+    if reset {
+        app.config = app.config.with_default_settings();
+        let c = &app.config;
+        app.ui.extra_args = c.player.program().extra_args.join(" ");
+        app.ui.ytdlp_options = c.player.ytdlp.options.join(" ");
+        app.ui.audio_languages = c.player.audio_languages.join(", ");
+        app.ui.subtitle_languages = c.player.subtitle_languages.join(", ");
+        app.ui.number_drafts.clear();
+        save = true;
+    }
     if save && app.config.player_setup() != app.player_setup {
         restart = true;
     }
@@ -693,6 +739,31 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    #[test]
+    fn reset_asks_first() {
+        let mut h = Harness::builder().with_size([600.0, 200.0]).build_ui_state(
+            |ui, s: &mut (bool, u32)| {
+                theme::apply(ui.ctx());
+                if reset_control(ui, &mut s.0) {
+                    s.1 += 1;
+                }
+            },
+            (false, 0),
+        );
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Reset to defaults").click();
+        h.run();
+        assert_eq!(h.state().1, 0, "not yet");
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.run();
+        assert_eq!(*h.state(), (false, 0), "cancelled");
+        h.get_by_role_and_label(Role::Button, "Reset to defaults").click();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Reset").click();
+        h.run();
+        assert_eq!(*h.state(), (false, 1), "reset once, the question gone");
     }
 
     struct YtDlp {

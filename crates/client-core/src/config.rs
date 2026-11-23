@@ -187,6 +187,22 @@ pub enum ConfigError {
 }
 
 impl ClientConfig {
+    /// "Reset to defaults" in Settings: the player, yt-dlp, sync, downloads and the address
+    /// the embedded server listens on go back to the defaults. The user's own things stay:
+    /// name, saved servers, media folders, trusted sites, invite and public addresses, and
+    /// what Settings does not show.
+    pub fn with_default_settings(&self) -> ClientConfig {
+        let d = ClientConfig::default();
+        ClientConfig {
+            player: d.player,
+            advanced: d.advanced,
+            prefetch_next: d.prefetch_next,
+            cache_limit_gb: d.cache_limit_gb,
+            host: ServerConfig { listen: d.host.listen, ..self.host.clone() },
+            ..self.clone()
+        }
+    }
+
     /// How to start the player: the program and its arguments, and yt-dlp for links.
     pub fn player_setup(&self) -> PlayerSetup {
         let kind = self.player.kind();
@@ -524,6 +540,44 @@ mod tests {
         let setup = c.player_setup();
         assert_eq!(setup.path, PathBuf::from("vlc"));
         assert_eq!(setup.extra_args, ["--no-osd"]);
+    }
+
+    /// Reset in Settings: what the app does goes back to the defaults; what the user has
+    /// (name, servers, folders, trusted sites, addresses) stays.
+    #[test]
+    fn reset_keeps_the_users_things() {
+        let mut c = ClientConfig {
+            nickname: "bob".into(),
+            mode: DeliveryMode::Preload,
+            trusted_sites: vec!["example.org".into()],
+            servers: vec![SavedServer { address: "sppy://h:1/t".into() }],
+            invite_host: Some("10.0.0.2".into()),
+            prefetch_next: false,
+            cache_limit_gb: 3,
+            ..ClientConfig::default()
+        };
+        c.player.set_kind(PlayerKind::Vlc);
+        c.player.audio_languages = vec!["ja".into()];
+        c.player.vlc.extra_args = vec!["--no-osd".into()];
+        c.player.ytdlp.max_height = Some(480);
+        c.advanced.dead_band_ms = 400;
+        c.host.listen = "127.0.0.1:9000".parse().unwrap();
+        c.host.public_address = Some("box.example".into());
+        c.host.media.push(sppy_common::config::MediaRoot { name: "M".into(), path: "/m".into() });
+
+        let r = c.with_default_settings();
+        let d = ClientConfig::default();
+        assert_eq!(r.player, d.player);
+        assert_eq!(r.advanced, d.advanced);
+        assert_eq!((r.prefetch_next, r.cache_limit_gb), (d.prefetch_next, d.cache_limit_gb));
+        assert_eq!(r.host.listen, d.host.listen);
+        assert_eq!(r.nickname, "bob");
+        assert_eq!(r.mode, DeliveryMode::Preload);
+        assert_eq!(r.trusted_sites, c.trusted_sites);
+        assert_eq!(r.servers, c.servers);
+        assert_eq!(r.invite_host, c.invite_host);
+        assert_eq!(r.host.public_address, c.host.public_address);
+        assert_eq!(r.host.media, c.host.media);
     }
 
     #[test]

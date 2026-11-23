@@ -229,6 +229,10 @@ The thresholds are under *Advanced sync settings*. Values in `client.toml` that 
 their limits or contradict each other are set back to their defaults on start, and the app
 says which.
 
+**Reset to defaults** at the bottom of ⚙ Settings puts the player, yt-dlp, sync, downloads
+and the hosting address back the way they were after installing, and saves. Your name, saved
+servers, media folders, trusted sites and invite addresses stay.
+
 **Bluetooth headphones.** Sound reaches Bluetooth headphones about a quarter of a second
 late, and the player holds the picture back by as much so that the two match. After every
 start and every jump your player is then about 250 ms behind the room, shows a drift of

@@ -55,6 +55,8 @@ pub struct UiState {
     pub folder_error: Option<String>,
     /// A server folder about to stop being shared (asks first).
     pub confirm_unshare: Option<String>,
+    /// Settings asks once more before "Reset to defaults".
+    pub confirm_reset: bool,
     pub server_folder_path: String,
     pub server_folder_name: String,
     /// The invite address being typed ("Other address…").
@@ -148,6 +150,7 @@ impl SppyApp {
             custom_host: None,
             folder_error: None,
             confirm_unshare: None,
+            confirm_reset: false,
             server_folder_path: String::new(),
             server_folder_name: String::new(),
             media_folders: config.media_folders(),

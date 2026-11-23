@@ -177,6 +177,15 @@ Needs VLC 3 with its window (the automated tests only run it headless).
    adding a link shows no console window.
 9. Close VLC's window → the app shows the player as closed, like with mpv.
 
+## Manual: reset to defaults
+
+1. Change the player (VLC), its arguments, the yt-dlp quality, *Dead band* and the port;
+   add a media folder and a trusted site. **Save**.
+2. **Reset to defaults** → a question with **Reset** and **Cancel**; **Cancel** changes
+   nothing. **Reset** → mpv is the player again (the mpv window opens), the fields show the
+   defaults, `client.toml` keeps only the name, folders, servers, sites and addresses.
+3. **Reset to defaults**, then close Settings and open them again → the question is gone.
+
 ## Manual: yt-dlp settings
 
 1. ⚙ Settings → *yt-dlp* → *Quality* **Up to 480p**, **Save** → the player restarts. Add
