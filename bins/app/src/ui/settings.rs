@@ -254,7 +254,7 @@ fn player_card(
 ) -> bool {
     let mut restart = false;
     theme::card(ui, "Player", None, |ui| {
-        form(ui, "player", |ui| {
+        form(ui, "player-choice", |ui| {
             let label = ui.label("Player");
             let mut kind = p.kind();
             egui::ComboBox::from_id_salt("player-kind")
@@ -271,6 +271,11 @@ fn player_card(
                 *extra_args = p.program().extra_args.join(" ");
             }
             ui.end_row();
+        });
+        ui.add_space(6.0);
+        program_settings(ui, p, extra_args);
+        ui.add_space(8.0);
+        form(ui, "player-shared", |ui| {
             ui.label("Catching up");
             egui::ComboBox::from_id_salt("catch-up")
                 .selected_text(catch_up_text(p.catch_up))
@@ -318,37 +323,45 @@ fn player_card(
     restart
 }
 
-/// The chosen player's own settings (`[player.mpv]`, `[player.vlc]`); the other player
-/// keeps its own until it is chosen again.
-fn program_card(ui: &mut egui::Ui, p: &mut PlayerConfig, extra_args: &mut String) {
+/// The chosen player's own settings (`[player.mpv]`, `[player.vlc]`), set apart right
+/// under the choice: they change with it. The other player keeps its own until it is
+/// chosen again. The fields stay in the column of the card's other fields.
+fn program_settings(ui: &mut egui::Ui, p: &mut PlayerConfig, extra_args: &mut String) {
+    const INSET: i8 = 8;
     let kind = p.kind();
-    let about = match kind {
-        PlayerKind::Mpv => None,
-        PlayerKind::Vlc => Some(
-            "sppy puts its control module (sppy.lua) into VLC's Lua folder. Web links need \
-             yt-dlp, as with mpv.",
-        ),
-    };
-    theme::card(ui, kind.name(), about, |ui| {
-        form(ui, "player-program", |ui| {
-            let label = ui.label(format!("{} path", kind.name()));
-            let mut path = p.program().path.display().to_string();
-            if wide_edit(ui, &mut path, kind.id()).labelled_by(label.id).changed() {
-                p.program_mut().path = path.into();
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color.gamma_multiply(0.5))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(INSET, 8))
+        .outer_margin(egui::Margin { left: -INSET, right: -INSET, ..Default::default() })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            form(ui, "player-program", |ui| {
+                let label = ui.label(format!("{} path", kind.name()));
+                let mut path = p.program().path.display().to_string();
+                if wide_edit(ui, &mut path, kind.id()).labelled_by(label.id).changed() {
+                    p.program_mut().path = path.into();
+                }
+                ui.end_row();
+                let label = ui.label("Extra arguments");
+                let hint = match kind {
+                    PlayerKind::Mpv => "e.g. --volume=70",
+                    PlayerKind::Vlc => "e.g. --no-sub-autodetect-file",
+                };
+                if wide_edit(ui, extra_args, hint).labelled_by(label.id).changed() {
+                    p.program_mut().extra_args =
+                        extra_args.split_whitespace().map(str::to_owned).collect();
+                }
+                ui.end_row();
+            });
+            if kind == PlayerKind::Vlc {
+                theme::muted(
+                    ui,
+                    "sppy puts its control module (sppy.lua) into VLC's Lua folder. Web \
+                     links need yt-dlp, as with mpv.",
+                );
             }
-            ui.end_row();
-            let label = ui.label("Extra arguments");
-            let hint = match kind {
-                PlayerKind::Mpv => "e.g. --volume=70",
-                PlayerKind::Vlc => "e.g. --no-sub-autodetect-file",
-            };
-            if wide_edit(ui, extra_args, hint).labelled_by(label.id).changed() {
-                p.program_mut().extra_args =
-                    extra_args.split_whitespace().map(str::to_owned).collect();
-            }
-            ui.end_row();
         });
-    });
 }
 
 fn catch_up_text(m: CatchUp) -> &'static str {
@@ -415,7 +428,6 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 &mut app.ui.subtitle_languages,
                 &mut app.ui.extra_args,
             );
-            program_card(ui, &mut c.player, &mut app.ui.extra_args);
             ytdlp_card(ui, &mut c.player.ytdlp, &mut app.ui.ytdlp_options);
 
             let about = "Videos here play from your disk instead of being downloaded. When you \
@@ -821,7 +833,6 @@ mod tests {
                     &mut s.extra_args,
                 );
                 s.restarts += u32::from(restart);
-                program_card(ui, &mut s.config, &mut s.extra_args);
             },
             Player::default(),
         );
@@ -829,17 +840,19 @@ mod tests {
         h
     }
 
-    /// The common settings and the chosen player's own are two cards, as in client.toml
-    /// (`[player]` and `[player.mpv]`).
+    /// The chosen player's own settings sit right under the choice, set apart from the
+    /// shared ones that follow, and inside the same column.
     #[test]
-    fn the_players_own_settings_are_a_card_of_their_own() {
+    fn the_players_own_settings_follow_the_choice() {
         let mut h = player();
-        let restart = h.get_by_role_and_label(Role::Button, "Restart player").rect();
-        let title = h.get_by_role_and_label(Role::Label, "mpv").rect();
+        let choice = h.get_by_role_and_label(Role::ComboBox, "Player").rect();
         let path = h.get_by_role_and_label(Role::TextInput, "mpv path").rect();
         let args = h.get_by_role_and_label(Role::TextInput, "Extra arguments").rect();
-        assert!(title.top() > restart.bottom(), "the mpv card comes after the common one");
-        assert!(path.top() > title.bottom() && args.top() > title.bottom());
+        let audio = h.get_by_role_and_label(Role::TextInput, "Audio languages").rect();
+        assert!(path.top() > choice.bottom() && args.top() > path.bottom());
+        assert!(audio.top() > args.bottom(), "the shared settings come after");
+        assert_eq!(path.left(), audio.left(), "one column for the fields");
+        assert_eq!(path.right(), audio.right());
 
         let args = h.get_by_role_and_label(Role::TextInput, "Extra arguments");
         args.focus();
@@ -852,14 +865,13 @@ mod tests {
     }
 
     #[test]
-    fn the_player_card_names_the_player_chosen() {
+    fn the_fields_follow_the_player_chosen() {
         let mut h = player();
         h.state_mut().config.set_kind(PlayerKind::Vlc);
         h.state_mut().config.vlc.extra_args = vec!["--no-osd".into()];
         h.state_mut().extra_args = "--no-osd".into();
         h.run();
-        assert!(h.query_by_role_and_label(Role::Label, "mpv").is_none());
-        h.get_by_role_and_label(Role::Label, "VLC");
+        assert!(h.query_by_role_and_label(Role::TextInput, "mpv path").is_none());
         h.get_by_role_and_label(Role::TextInput, "VLC path");
         let args = h.get_by_role_and_label(Role::TextInput, "Extra arguments");
         args.focus();
