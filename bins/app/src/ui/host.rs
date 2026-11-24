@@ -1,4 +1,4 @@
-//! Host-only room settings: control mode, what happens to latecomers, invite rotation.
+//! Host-only room settings: control mode, what happens when someone lags, invite rotation.
 
 use sppy_client_core::api::{Snapshot, UiCommand};
 use sppy_proto::{ControlMode, LagPolicy, RoomState};
@@ -16,7 +16,7 @@ pub fn mode_text(m: ControlMode) -> &'static str {
 
 pub fn lag_text(p: LagPolicy) -> &'static str {
     match p {
-        LagPolicy::CatchUpAlone => "Catch up alone",
+        LagPolicy::CatchUpAlone => "They catch up",
         LagPolicy::FollowSlowest => "Room waits",
     }
 }
@@ -78,7 +78,7 @@ fn host_controls(ui: &mut egui::Ui, room: &RoomState) -> Vec<UiCommand> {
                 ui.end_row();
 
                 let mut policy = room.lag_policy;
-                row_label(ui, "Latecomers");
+                row_label(ui, "If someone lags");
                 egui::ComboBox::from_id_salt("lag-policy")
                     .width(ui.available_width())
                     .truncate()
@@ -181,6 +181,16 @@ mod tests {
                 "{rect:?} sticks out of a {width} px panel"
             );
         }
+    }
+
+    /// The setting is about who falls behind while the room plays, not who joins late.
+    #[test]
+    fn the_lag_policy_says_it_is_about_lagging() {
+        let h = controls(DEFAULT);
+        h.get_by_label("If someone lags");
+        assert!(h.query_by_label_contains("Latecomers").is_none());
+        assert_eq!(lag_text(LagPolicy::CatchUpAlone), "They catch up");
+        assert_eq!(lag_text(LagPolicy::FollowSlowest), "Room waits");
     }
 
     #[test]

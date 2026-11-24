@@ -244,10 +244,12 @@ about a quarter of a second behind the others, which is hard to notice, and the 
 no longer changes speed at the start of each item. *Dead band* must stay below *Jump
 threshold* (500 ms) and *Seek threshold* (1500 ms).
 
-The host decides what the room does about latecomers (*Room* → *Latecomers*, under the
-participants):
+The host decides what the room does when someone's player falls behind while it plays
+(*Room* → *If someone lags*, under the participants). Joining late is not lagging: whoever
+joins jumps straight to where the room is.
 
-- **Catch up alone** (default) — the room plays on.
+- **They catch up** (default) — the room plays on; the one behind speeds up a little or
+  jumps ahead.
 - **Room waits** — when someone falls more than a second behind, the room goes back
   to them and the others slow down or jump back, as in Syncplay. Someone buffering does not
   pull the room back; after `stall_hold_secs` the room pauses for them as usual.
