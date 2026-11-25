@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod cli;
 mod host;
 mod instance;
 mod links;
@@ -21,9 +22,16 @@ use sppy_client_core::config::{ClientConfig, client_paths};
 use sppy_player::any::AnyLauncher;
 
 fn main() -> anyhow::Result<()> {
+    let link = match cli::parse(std::env::args().skip(1)) {
+        cli::Command::Print(text) => {
+            cli::attach_console();
+            println!("{text}");
+            return Ok(());
+        }
+        cli::Command::Window { link } => link,
+    };
     let paths = client_paths();
     // `sppy sppy://…` (a clicked invite link): hand it to the app if it is already open.
-    let link = links::link_from_args(std::env::args().skip(1));
     if let Some(link) = &link
         && instance::forward(&paths.data_dir, link)
     {

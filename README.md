@@ -75,8 +75,9 @@ own config file (`~/.config/yt-dlp/config`, `%APPDATA%\yt-dlp\config.txt` on Win
 
 ### 4. Check it
 
-Run sppy, click **Become host**, add a YouTube link to the playlist and press **Play**. The
-player window opens and the video starts. If not:
+`sppy --version` prints the version (`sppy --help` the options). Run sppy, click
+**Become host**, add a YouTube link to the playlist and press **Play**. The player window
+opens and the video starts. If not:
 
 - *mpv not found* (or *VLC not found*): install the player, or enter its path in
   ⚙ Settings → *Player*.

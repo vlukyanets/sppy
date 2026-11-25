@@ -27,6 +27,8 @@ tracing-appender.workspace = true
 # DirectX 12 there.
 [target.'cfg(windows)'.dependencies]
 eframe = { workspace = true, features = ["wgpu"] }
+# Print --version and --help into the console sppy was started from.
+windows-sys.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 eframe = { workspace = true, features = ["glow"] }

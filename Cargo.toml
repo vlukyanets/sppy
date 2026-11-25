@@ -57,6 +57,7 @@ winit = "0.30"
 egui_kittest = "0.37"
 rfd = "0.18"
 winresource = "0.1.34"
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 # environment
 directories = "6"
