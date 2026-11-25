@@ -222,6 +222,19 @@ Needs VLC 3 with its window (the automated tests only run it headless).
    invite link field → a yellow *Not encrypted* note appears under it; `sppys://…` does
    not show it.
 
+## Manual: headless server in Docker
+
+1. Build and run as in README → *In Docker*, with a folder of videos mounted at `/media`
+   and `public_address` set to this machine's address in `sppy/server.toml`.
+   `print-tokens` prints links to that address.
+2. Connect from the app with the host link: Settings → *Server folders* adds
+   `/media/<folder>` (with `media_root = "/media"`); its files appear in the Library and
+   play.
+3. Add a few items, `docker stop sppy` (stops at once, logs "shutting down"),
+   `docker start sppy` → the same tokens, the playlist and position are back.
+4. With a named volume instead (`-v sppy:/sppy`, no `--user`) the server starts and keeps
+   its tokens across `docker rm` / `docker run`.
+
 ## Manual: behind a TLS proxy
 
 1. Run the server with `listen = "127.0.0.1:8740"` and

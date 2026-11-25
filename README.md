@@ -179,6 +179,24 @@ holds up to 1000 items, chat allows a burst of 10 messages and then one a second
 connection that floods the server with messages or stops reading is dropped, and at
 most 32 connections may wait to join at once (the rest get HTTP 503).
 
+### In Docker
+
+```sh
+docker build -f sppy-server.Dockerfile -t sppy-server .
+mkdir sppy                                    # server.toml and data/ go here
+docker run -d --name sppy --restart unless-stopped --user "$(id -u):$(id -g)" \
+  -p 8740:8740 -v ./sppy:/sppy -v /srv/media:/media:ro sppy-server
+docker exec sppy sppy-server --config /sppy/server.toml --data-dir /sppy/data print-tokens
+```
+
+Inside the container the config is `/sppy/server.toml` and the state is `/sppy/data/`.
+Media folders are listed by their path inside the container (`path = "/media/movies"`,
+`media_root = "/media"`). The container does not know the address others reach it at:
+set `public_address` in `server.toml` (then `docker restart sppy`), or the printed links
+carry the container's own address. `docker stop` stops the server cleanly; the playlist
+and position stay in `/sppy/data/`. Without `--user`, the server runs as user 10001, which
+suits a named volume (`-v sppy:/sppy`).
+
 ## Encryption
 
 sppy itself does not encrypt: an `sppy://` link carries the token, the chat and the video
