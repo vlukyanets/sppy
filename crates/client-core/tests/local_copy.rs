@@ -30,14 +30,15 @@ fn movie() -> FileId {
 }
 
 fn cfg(cache: &Path, mine: &Path) -> ClientConfig {
-    ClientConfig {
+    let mut c = ClientConfig {
         nickname: "host".into(),
         mode: DeliveryMode::Preload,
         cache_dir: Some(cache.to_path_buf()),
-        local_media: vec![mine.to_path_buf()],
         download_backoff_ms: vec![10; 5],
         ..ClientConfig::default()
-    }
+    };
+    c.host.media = vec![MediaRoot { name: "Mine".into(), path: mine.to_path_buf() }];
+    c
 }
 
 fn loaded_paths(p: &Peer) -> Vec<PathBuf> {
@@ -116,7 +117,7 @@ async fn host_library_folders_count_as_local_copies() {
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let server = media_server(dir.path(), media.path()).await;
     let mut config = cfg(cache.path(), Path::new("/nonexistent"));
-    config.local_media.clear();
+    config.host.media.clear();
     config.host.media = vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }];
     let h = host_with(&server, FakeConfig::default(), config).await;
     eventually("folders indexed", 5, || snap(&h.handle).local.indexed_files == Some(1)).await;
@@ -139,7 +140,7 @@ async fn media_folders_changed_at_runtime_are_used() {
     std::fs::write(&copy, movie_bytes()).unwrap();
     let server = media_server(dir.path(), media.path()).await;
     let mut config = cfg(cache.path(), mine.path());
-    config.local_media.clear();
+    config.host.media.clear();
     let h = host_with(&server, FakeConfig::default(), config).await;
     eventually("nothing indexed", 5, || snap(&h.handle).local.indexed_files == Some(0)).await;
     h.send(UiCommand::SetMediaFolders(vec![mine.path().to_path_buf()]));
@@ -158,7 +159,7 @@ async fn next_item_with_a_local_copy_is_not_prefetched() {
     std::fs::write(media.path().join("Second.mkv"), second).unwrap();
     let server = media_server(dir.path(), media.path()).await;
     let mut config = cfg(cache.path(), Path::new("/nonexistent"));
-    config.local_media.clear();
+    config.host.media.clear();
     config.prefetch_next = true;
     config.host.media = vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }];
     let h = host_with(&server, FakeConfig::default(), config).await;
