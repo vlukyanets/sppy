@@ -19,6 +19,14 @@ pub fn state_text(c: &ConnState) -> String {
     }
 }
 
+/// Why the server would refuse this nickname as too long (it counts characters after
+/// trimming). The field stops at the limit; a longer one can still come from client.toml.
+fn nickname_too_long(nickname: &str) -> Option<String> {
+    let len = nickname.trim().chars().count();
+    let max = sppy_proto::MAX_NICKNAME_CHARS;
+    (len > max).then(|| format!("A nickname is up to {max} characters (this one has {len})."))
+}
+
 /// Whether this link would carry the room over the internet unencrypted.
 fn unencrypted(link: &str) -> bool {
     sppy_common::link::parse_address(link).is_ok_and(|a| a.unencrypted_over_internet())
@@ -209,25 +217,30 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         });
     });
     ui.add_space(4.0);
-    let field = |ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str| {
+    let field = |ui: &mut egui::Ui, label: &str, edit: egui::TextEdit| {
         let label = ui.label(egui::RichText::new(label).small().color(theme::MUTED));
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .hint_text(hint)
-                .margin(egui::Margin::symmetric(8, 6))
-                .desired_width(f32::INFINITY),
-        )
-        .labelled_by(label.id);
+        ui.add(edit.margin(egui::Margin::symmetric(8, 6)).desired_width(f32::INFINITY))
+            .labelled_by(label.id);
         ui.add_space(4.0);
     };
-    field(ui, "Invite link", &mut app.ui.address, "sppy://host:8740/token");
-    field(ui, "Nickname", &mut app.ui.nickname, "How others see you");
+    let address =
+        egui::TextEdit::singleline(&mut app.ui.address).hint_text("sppy://host:8740/token");
+    field(ui, "Invite link", address);
+    let nickname = egui::TextEdit::singleline(&mut app.ui.nickname)
+        .hint_text("How others see you")
+        .char_limit(sppy_proto::MAX_NICKNAME_CHARS);
+    field(ui, "Nickname", nickname);
+    let too_long = nickname_too_long(&app.ui.nickname);
+    let nick_ok = !app.ui.nickname.trim().is_empty() && too_long.is_none();
+    if let Some(problem) = too_long {
+        ui.colored_label(super::RED, problem);
+    }
     if unencrypted(&app.ui.address) {
         ui.add(egui::Label::new(egui::RichText::new(UNENCRYPTED).color(super::YELLOW)).wrap());
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let has_nick = !app.ui.nickname.trim().is_empty();
+        let has_nick = nick_ok;
         let can_join = has_nick && !app.ui.address.trim().is_empty();
         let hosting = app.host.is_some();
         let connect =
@@ -312,6 +325,22 @@ mod tests {
 
     fn enabled(app: &testing::TestApp, button: &str) -> bool {
         !app.harness.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled()
+    }
+
+    /// The form takes no more than the server does, and says so about a longer one
+    /// already in client.toml instead of letting the server refuse it.
+    #[test]
+    fn a_nickname_too_long_is_caught_by_the_form() {
+        let mut app = testing::app(testing::config());
+        type_into(&mut app, "Nickname", &"a".repeat(40));
+        assert_eq!(app.harness.state().ui.nickname.chars().count(), 32);
+        assert!(enabled(&app, "Become host"));
+
+        let mut config = testing::config();
+        config.nickname = "b".repeat(33);
+        let app = testing::app(config);
+        assert!(!enabled(&app, "Become host"));
+        app.harness.get_by_label_contains("up to 32 characters");
     }
 
     /// A first run has no nickname saved: the host joins with the one typed.
