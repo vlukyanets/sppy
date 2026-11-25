@@ -1688,14 +1688,37 @@ mod ready_check {
         assert!(r.playback().is_playing(), "{:?}", r.playback());
     }
 
+    /// Alone in the room nobody is there to wait for: loaded is enough. Once someone else
+    /// is in, Ready counts again.
+    #[test]
+    fn alone_the_start_does_not_wait_for_ready() {
+        let mut r = room();
+        let h = host(&mut r);
+        ready_check(&mut r, h, true);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        status(&mut r, 0, h, 1, ready());
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+
+        let g = join(&mut r, "guest");
+        add(&mut r, 0, h, vec![Source::Url { url: "https://b".into() }], None);
+        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(2) });
+        status(&mut r, 0, h, 2, ready());
+        status(&mut r, 0, g, 2, ready());
+        assert!(r.playback().hold.is_some(), "two in the room: Ready counts");
+    }
+
     /// A player closed when the item started is not waited for; once it opens, its owner is
     /// part of the start like everyone else, instead of the room starting without the file.
     #[test]
     fn a_player_opened_during_the_start_is_waited_for() {
         let mut r = room();
         let h = host(&mut r);
+        // In the room too (so Ready counts), with the player closed as well.
+        let g = join(&mut r, "guest");
         ready_check(&mut r, h, true);
         r.test_set_status(h, MediaStatus::PlayerClosed);
+        r.test_set_status(g, MediaStatus::PlayerClosed);
         add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         assert_eq!(r.playback().hold.as_ref().unwrap().waiting_for, vec![]);

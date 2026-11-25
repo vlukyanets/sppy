@@ -136,6 +136,8 @@ Run each instance with its own home so they do not share config and cache:
    waiting line says "Waiting for a player to open the item". A opens the player → the line
    names A, and the item starts only after A's player has loaded it and A has ticked
    **I'm ready**.
+7. With **Start on Ready** on, B leaves the room; A selects another item → it starts as
+   soon as A's player has loaded it: no tick, and the OSD says only "Now playing: …".
 
 ## Manual: playlist
 

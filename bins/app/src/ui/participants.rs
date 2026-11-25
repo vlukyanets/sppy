@@ -50,7 +50,7 @@ pub fn ready_pill(waits_for_ready: bool, ready: bool) -> Option<(&'static str, e
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let Some(room) = &snap.room else { return };
     let playing = snap.playback.as_ref().is_some_and(|p| p.is_playing());
-    let waits_for_ready = room.ready_check
+    let waits_for_ready = room.ready_needed()
         && snap
             .playback
             .as_ref()

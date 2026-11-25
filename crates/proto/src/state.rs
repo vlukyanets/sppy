@@ -91,6 +91,23 @@ pub struct Participant {
     pub ready: bool,
 }
 
+/// Whether a new item waits for Ready: with the room's ready check on and someone else in
+/// the room to wait for (alone, loaded is enough). One rule for the server, the players'
+/// messages and the app.
+pub fn ready_needed<'a>(
+    ready_check: bool,
+    participants: impl IntoIterator<Item = &'a Participant>,
+) -> bool {
+    ready_check && participants.into_iter().filter(|p| p.connected).count() > 1
+}
+
+impl RoomState {
+    /// See [`ready_needed`].
+    pub fn ready_needed(&self) -> bool {
+        ready_needed(self.ready_check, &self.participants)
+    }
+}
+
 /// With [`LagPolicy::FollowSlowest`]: the room goes back to a participant this far behind.
 /// Less, the participant closes alone; more, it waits for the room instead of catching up.
 pub const FOLLOW_SLOWEST_MS: u64 = 1000;

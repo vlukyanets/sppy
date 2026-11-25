@@ -55,7 +55,7 @@ fn ready_button(
     me: Option<sppy_proto::ParticipantId>,
 ) -> Option<bool> {
     let me = room.participants.iter().find(|p| Some(p.id) == me)?;
-    if !room.ready_check || hold.reason != sppy_proto::HoldReason::ItemStart {
+    if !room.ready_needed() || hold.reason != sppy_proto::HoldReason::ItemStart {
         return None;
     }
     let mut ready = me.ready;
@@ -150,19 +150,37 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use sppy_proto::*;
 
-    /// The waiting line of a new item, as `me` (participant 1) sees it.
+    /// The waiting line of a new item, as `me` (participant 1) sees it with someone else
+    /// in the room.
     fn waiting(ready_check: bool, reason: HoldReason, ready: bool) -> Harness<'static, Vec<bool>> {
+        waiting_with(ready_check, reason, ready, true)
+    }
+
+    fn waiting_with(
+        ready_check: bool,
+        reason: HoldReason,
+        ready: bool,
+        other_connected: bool,
+    ) -> Harness<'static, Vec<bool>> {
+        let me = Participant {
+            id: ParticipantId(1),
+            nickname: "me".into(),
+            is_host: false,
+            can_control: false,
+            connected: true,
+            status: MediaStatus::Ready { duration_ms: None, title: None },
+            ready,
+        };
+        let other = Participant {
+            id: ParticipantId(2),
+            nickname: "ann".into(),
+            connected: other_connected,
+            ready: false,
+            ..me.clone()
+        };
         let room = RoomState {
             room_id: RoomId::main(),
-            participants: vec![Participant {
-                id: ParticipantId(1),
-                nickname: "me".into(),
-                is_host: false,
-                can_control: false,
-                connected: true,
-                status: MediaStatus::Ready { duration_ms: None, title: None },
-                ready,
-            }],
+            participants: vec![me, other],
             control_mode: ControlMode::Everyone,
             lag_policy: LagPolicy::default(),
             ready_check,
@@ -200,6 +218,13 @@ mod tests {
             let h = waiting(check, reason, false);
             assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0, "{check} {reason:?}");
         }
+    }
+
+    /// Alone in the room the item starts once loaded: nothing to tick.
+    #[test]
+    fn no_ready_tick_when_alone() {
+        let h = waiting_with(true, HoldReason::ItemStart, false, false);
+        assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0);
     }
 
     #[test]

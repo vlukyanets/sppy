@@ -259,10 +259,11 @@ joins jumps straight to where the room is.
   to them and the others slow down or jump back, as in Syncplay. Someone buffering does not
   pull the room back; after `stall_hold_secs` the room pauses for them as usual.
 
-A new item starts as soon as everyone has loaded it. With *Start* **on Ready** (host, under *Room*) it also
-waits until everyone has ticked **I'm ready** in the yellow waiting line; the players say
-"Press Ready in sppy" and the participant list shows who is ready (the green *loaded* next
-to a name only means that the player has opened the file).
+A new item starts as soon as everyone has loaded it. With *Start* **on Ready** (host, under
+*Room*) it also waits until everyone has ticked **I'm ready** in the yellow waiting line;
+the players say "Press Ready in sppy" and the participant list shows who is ready (the
+green *loaded* next to a name only means that the player has opened the file). Alone in the
+room there is nobody to wait for: the item starts once it has loaded.
 
 ## Delivery modes
 

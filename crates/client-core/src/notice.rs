@@ -68,7 +68,7 @@ pub fn waiting_line(
     if hold.waiting_for.is_empty() {
         return "Waiting for a player to open the item".into();
     }
-    let wants_ready = room.ready_check && hold.reason == HoldReason::ItemStart;
+    let wants_ready = room.ready_needed() && hold.reason == HoldReason::ItemStart;
     let line = |pid: &ParticipantId| {
         let name = if Some(*pid) == me { "you".to_owned() } else { nickname(room, *pid) };
         let p = room.participants.iter().find(|p| p.id == *pid);
@@ -102,7 +102,7 @@ pub fn render_notice(actor: Option<&str>, action: &NoticeAction, room: &RoomStat
         NoticeAction::Resumed => format!("{who} resumed"),
         NoticeAction::Seeked { to_ms } => format!("{who} jumped to {}", fmt_time(*to_ms)),
         NoticeAction::SpeedChanged { speed } => format!("{who} set speed to {speed}×"),
-        NoticeAction::ItemChanged { item_id } if room.ready_check => {
+        NoticeAction::ItemChanged { item_id } if room.ready_needed() => {
             format!("Now playing: {}. Press Ready in sppy", title(room, *item_id))
         }
         NoticeAction::ItemChanged { item_id } => format!("Now playing: {}", title(room, *item_id)),
@@ -325,6 +325,8 @@ mod tests {
         assert_eq!(render_notice(None, &changed, &r), "Now playing: Movie");
         r.ready_check = true;
         assert_eq!(render_notice(None, &changed, &r), "Now playing: Movie. Press Ready in sppy");
+        r.participants[1].connected = false;
+        assert_eq!(render_notice(None, &changed, &r), "Now playing: Movie", "alone: no Ready");
     }
 
     #[test]

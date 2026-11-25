@@ -119,7 +119,8 @@ impl Room {
         let Some(hold) = &self.playback.hold else {
             return Vec::new();
         };
-        let wants_ready = self.ready_check && hold.reason == HoldReason::ItemStart;
+        let wants_ready = hold.reason == HoldReason::ItemStart
+            && sppy_proto::ready_needed(self.ready_check, self.members.iter().map(|m| &m.info));
         let still_waiting = hold.waiting_for.iter().any(|pid| {
             self.member(*pid).is_some_and(|m| {
                 self.is_active(m.info.id)
