@@ -89,7 +89,8 @@ Ask before changing any of these, and before other choices that are hard to reve
   can be unit-tested without a UI, network or player.
 - UI parts get `egui_kittest` tests: find widgets by role and label (every input needs
   an accessible name: `labelled_by`). Check layout by asserting on widget rects (e.g. that
-  nothing sticks out at the narrowest panel), not with stored screenshots.
+  nothing sticks out at the narrowest panel), not with stored screenshots. Test a flow
+  across the window with the whole app (`bins/app/src/testing.rs`).
 - Keep scope tight: do what was asked, mention other problems found instead of
   silently fixing them in the same commit.
 - Verify before claiming: run the checks, look at real output (logs, files on disk,

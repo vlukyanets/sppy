@@ -12,6 +12,9 @@ mod logging;
 mod search;
 mod ui;
 
+#[cfg(test)]
+mod testing;
+
 use anyhow::Context;
 use sppy_client_core::api::spawn_client;
 use sppy_client_core::config::{ClientConfig, client_paths};

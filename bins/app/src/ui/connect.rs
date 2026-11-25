@@ -210,13 +210,14 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     });
     ui.add_space(4.0);
     let field = |ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str| {
-        ui.label(egui::RichText::new(label).small().color(theme::MUTED));
+        let label = ui.label(egui::RichText::new(label).small().color(theme::MUTED));
         ui.add(
             egui::TextEdit::singleline(text)
                 .hint_text(hint)
                 .margin(egui::Margin::symmetric(8, 6))
                 .desired_width(f32::INFINITY),
-        );
+        )
+        .labelled_by(label.id);
         ui.add_space(4.0);
     };
     field(ui, "Invite link", &mut app.ui.address, "sppy://host:8740/token");
@@ -295,7 +296,53 @@ pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use sppy_client_core::api::UiCommand;
+
     use super::*;
+    use crate::testing;
+
+    fn type_into(app: &mut testing::TestApp, field: &str, text: &str) {
+        let node = app.harness.get_by_role_and_label(Role::TextInput, field);
+        node.focus();
+        node.type_text(text);
+        app.harness.run();
+    }
+
+    fn enabled(app: &testing::TestApp, button: &str) -> bool {
+        !app.harness.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled()
+    }
+
+    /// A first run has no nickname saved: the host joins with the one typed.
+    #[test]
+    fn become_host_joins_with_the_nickname_typed() {
+        let mut app = testing::app(testing::config());
+        assert!(!enabled(&app, "Become host"), "no nickname yet");
+        type_into(&mut app, "Nickname", "Jack");
+        app.harness.get_by_role_and_label(Role::Button, "Become host").click();
+        let nickname = app.wait_for("the host to join", |c| match c {
+            UiCommand::BecomeHostConnect { nickname, .. } => Some(nickname.clone()),
+            _ => None,
+        });
+        assert_eq!(nickname, "Jack");
+
+        // Left the room: back to it takes a nickname too.
+        app.harness.state_mut().ui.nickname.clear();
+        app.harness.run();
+        assert!(!enabled(&app, "Back to my room"));
+        type_into(&mut app, "Nickname", "Sam");
+        assert!(enabled(&app, "Back to my room"));
+        app.harness.get_by_role_and_label(Role::Button, "Back to my room").click();
+        app.harness.run();
+        let sent = app.sent();
+        assert!(
+            sent.iter().any(
+                |c| matches!(c, UiCommand::BecomeHostConnect { nickname, .. } if nickname == "Sam")
+            ),
+            "{sent:?}"
+        );
+    }
 
     #[test]
     fn a_refusal_reads_as_a_sentence_not_a_code() {

@@ -41,4 +41,5 @@ winresource.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-egui_kittest.workspace = true
+# eframe: the whole app in tests (no renderer, no screenshots).
+egui_kittest = { workspace = true, features = ["eframe"] }

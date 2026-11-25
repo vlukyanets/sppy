@@ -185,7 +185,30 @@ pub struct ClientHandle {
     pub epoch: Instant,
 }
 
+/// The other ends of a [`ClientHandle::detached`] handle.
+pub struct DetachedEnds {
+    pub commands: mpsc::UnboundedReceiver<UiCommand>,
+    pub state: watch::Sender<Snapshot>,
+    pub events: broadcast::Sender<UiEvent>,
+}
+
 impl ClientHandle {
+    /// A handle with no session behind it: whoever holds the ends reads the commands and
+    /// sets the snapshot and events. For testing a UI without a server or a player.
+    pub fn detached() -> (Self, DetachedEnds) {
+        let (commands, cmd_rx) = mpsc::unbounded_channel();
+        let (state_tx, state) = watch::channel(Snapshot::default());
+        let (events_tx, events) = broadcast::channel(256);
+        let handle = ClientHandle {
+            commands,
+            state,
+            events,
+            events_tx: events_tx.clone(),
+            epoch: Instant::now(),
+        };
+        (handle, DetachedEnds { commands: cmd_rx, state: state_tx, events: events_tx })
+    }
+
     pub fn subscribe_events(&self) -> broadcast::Receiver<UiEvent> {
         self.events_tx.subscribe()
     }

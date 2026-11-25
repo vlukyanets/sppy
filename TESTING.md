@@ -17,7 +17,9 @@ and Lua folder are not touched.
 UI tests (`egui_kittest`, in `bins/app`) click and type through the accessibility tree and
 check what the clicks send; layout tests check widget rectangles (for example that nothing
 sticks out of the participants panel at its narrowest). They draw nothing, so they need no
-GPU.
+GPU. Flows across the window (the join form, Become host) run the whole app through
+`bins/app/src/testing.rs`: no session, server or player behind it, the test reads the
+commands it sends.
 
 Sync quality with real players is measured by hand (it depends on the machine's load, so
 CI does not run it): two clients with headless mpv must stay within the dead band (100 ms)
