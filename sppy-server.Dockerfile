@@ -8,7 +8,9 @@
 # data/ (tokens, playlist, position). Media folders are mounted anywhere, e.g. /media,
 # and listed in server.toml by their path inside the container. See "Docker" in the README.
 
-FROM rust:1-slim-trixie AS build
+# A static musl build: the server needs nothing from the system (no TLS, no user
+# lookups), so the image holds the program alone.
+FROM rust:1-alpine AS build
 WORKDIR /src
 COPY . .
 # The toolchain of this image, not the one rust-toolchain.toml would download.
@@ -16,19 +18,19 @@ RUN rm rust-toolchain.toml
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --locked --profile dist -p sppy-server-cli \
-    && cp target/dist/sppy-server /usr/local/bin/
+    && cp target/dist/sppy-server /usr/local/bin/ \
+    && mkdir -p /sppy/data
 
-FROM debian:trixie-slim
+FROM scratch
 COPY --from=build /usr/local/bin/sppy-server /usr/local/bin/
-# A named volume mounted at /sppy starts out owned by this user.
-RUN useradd --uid 10001 --no-create-home --home-dir /sppy sppy \
-    && mkdir -p /sppy/data && chown -R sppy:sppy /sppy
-USER sppy
+# A named volume mounted at /sppy starts out owned by the user the server runs as.
+COPY --from=build --chown=10001:10001 /sppy /sppy
+USER 10001:10001
 # Plain log lines for docker logs.
 ENV NO_COLOR=1
 VOLUME /sppy
 EXPOSE 8740
 # The server stops cleanly on Ctrl-C (SIGINT); docker stop sends SIGTERM otherwise.
 STOPSIGNAL SIGINT
-ENTRYPOINT ["sppy-server", "--config", "/sppy/server.toml", "--data-dir", "/sppy/data"]
+ENTRYPOINT ["/usr/local/bin/sppy-server", "--config", "/sppy/server.toml", "--data-dir", "/sppy/data"]
 CMD ["run"]
