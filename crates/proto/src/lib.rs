@@ -15,5 +15,8 @@ pub use state::*;
 /// Wire protocol version. A mismatch is rejected during the handshake.
 pub const PROTOCOL_VERSION: u32 = 7;
 
+/// The longest nickname a server takes, in characters (after trimming spaces).
+pub const MAX_NICKNAME_CHARS: usize = 32;
+
 /// Default TCP port of an sppy server.
 pub const DEFAULT_PORT: u16 = 8740;

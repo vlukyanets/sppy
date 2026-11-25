@@ -15,10 +15,7 @@ pub fn state_text(c: &ConnState) -> String {
         ConnState::Reconnecting { attempt } => {
             format!("Server unavailable, reconnecting (attempt {attempt})")
         }
-        ConnState::Rejected(code @ sppy_proto::ErrorCode::VersionMismatch { .. }) => {
-            sppy_client_core::notice::reject_text(code, "")
-        }
-        ConnState::Rejected(code) => format!("Rejected: {code:?}"),
+        ConnState::Rejected(code) => sppy_client_core::notice::reject_text(code, ""),
     }
 }
 
@@ -294,4 +291,16 @@ pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context) {
                 }
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_reads_as_a_sentence_not_a_code() {
+        let text = state_text(&ConnState::Rejected(sppy_proto::ErrorCode::InvalidRequest));
+        assert!(!text.contains("InvalidRequest"), "{text}");
+        assert!(text.contains("nickname"), "{text}");
+    }
 }

@@ -1,11 +1,11 @@
 //! Joining, resuming, disconnecting and leaving.
 
-use sppy_proto::{ErrorCode, MediaStatus, NoticeAction, Participant, ParticipantId};
+use sppy_proto::{
+    ErrorCode, MAX_NICKNAME_CHARS, MediaStatus, NoticeAction, Participant, ParticipantId,
+};
 
 use super::{CHAT_BURST, CHAT_REFILL_MS, Effect, Member, Room};
 use crate::rate::TokenBucket;
-
-const MAX_NICKNAME_CHARS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinRole {

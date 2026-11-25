@@ -175,12 +175,27 @@ pub fn render_notice(actor: Option<&str>, action: &NoticeAction, room: &RoomStat
 /// Why the server refused us. A different protocol version gets its own explanation; the
 /// server's own words otherwise.
 pub fn reject_text(code: &sppy_proto::ErrorCode, server_message: &str) -> String {
+    use sppy_proto::ErrorCode;
     match code {
-        sppy_proto::ErrorCode::VersionMismatch { server_protocol } => format!(
+        ErrorCode::VersionMismatch { server_protocol } => format!(
             "This server runs a different version of sppy (protocol v{server_protocol}, this app \
              v{}). Use the same sppy version on both sides.",
             sppy_proto::PROTOCOL_VERSION
         ),
+        ErrorCode::BadToken => {
+            "This invite link is not valid any more. Ask the host for a new invite link.".into()
+        }
+        ErrorCode::SessionExpired => "Your place in the room has expired. Connect again.".into(),
+        ErrorCode::NicknameTaken => {
+            "Someone in the room already has this nickname. Choose another one.".into()
+        }
+        ErrorCode::RoomFull => "The room is full. Ask the host when there is room again.".into(),
+        // The only thing a join can get wrong.
+        ErrorCode::InvalidRequest => format!(
+            "The server did not take this nickname. Use 1 to {} characters.",
+            sppy_proto::MAX_NICKNAME_CHARS
+        ),
+        other if server_message.is_empty() => format!("The server refused: {other:?}."),
         _ => server_message.to_owned(),
     }
 }
@@ -221,6 +236,25 @@ mod tests {
     use sppy_proto::*;
 
     use super::*;
+
+    /// A refused join says why and what to do, not the code's name.
+    #[test]
+    fn join_refusals_are_explained() {
+        for code in [
+            ErrorCode::BadToken,
+            ErrorCode::SessionExpired,
+            ErrorCode::NicknameTaken,
+            ErrorCode::RoomFull,
+            ErrorCode::InvalidRequest,
+        ] {
+            let text = reject_text(&code, "invalid nickname");
+            assert!(!text.contains(&format!("{code:?}")), "{text}");
+            assert!(text.ends_with('.'), "a sentence: {text}");
+        }
+        assert!(reject_text(&ErrorCode::InvalidRequest, "").contains("32"));
+        assert!(reject_text(&ErrorCode::NicknameTaken, "").contains("another"));
+        assert!(reject_text(&ErrorCode::BadToken, "").contains("new invite link"));
+    }
 
     #[test]
     fn full_playlist_says_what_to_do() {
