@@ -363,6 +363,58 @@ pub fn client_paths() -> ClientPaths {
 mod tests {
     use super::*;
 
+    const EXAMPLE: &str = include_str!("../../../client.toml.example");
+
+    /// client.toml.example in the repository shows every setting at its default and
+    /// nothing else, and its commented samples are valid too.
+    #[test]
+    fn the_example_config_is_complete_and_current() {
+        let (config, unknown) = ClientConfig::parse(EXAMPLE).unwrap();
+        assert_eq!(unknown, Vec::<String>::new());
+        assert_eq!(config, ClientConfig::default(), "every value at its default");
+
+        fn missing(all: &toml::Table, shown: &toml::Table, at: &str, out: &mut Vec<String>) {
+            for (key, value) in all {
+                let path = if at.is_empty() { key.clone() } else { format!("{at}.{key}") };
+                match (value, shown.get(key)) {
+                    (toml::Value::Table(a), Some(toml::Value::Table(s))) => {
+                        missing(a, s, &path, out)
+                    }
+                    (_, Some(_)) => {}
+                    (_, None) => out.push(path),
+                }
+            }
+        }
+        let all = toml::Table::try_from(ClientConfig::default()).unwrap();
+        let shown: toml::Table = toml::from_str(EXAMPLE).unwrap();
+        let mut absent = Vec::new();
+        missing(&all, &shown, "", &mut absent);
+        // Lists of tables are shown as commented samples: an empty `media = []` next to an
+        // uncommented [[host.media]] would be an error.
+        assert_eq!(absent, ["host.media", "servers"], "settings not in the example");
+
+        let samples: String = EXAMPLE
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest)
+                    if rest.starts_with("[[")
+                        || rest.split_once(" = ").is_some_and(|(k, _)| {
+                            k.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                        }) =>
+                {
+                    rest
+                }
+                _ => l,
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let (with_samples, unknown) = ClientConfig::parse(&samples).unwrap();
+        assert_eq!(unknown, Vec::<String>::new());
+        assert_eq!(with_samples.player.ytdlp.max_height, Some(720));
+        assert_eq!(with_samples.host.media.len(), 1);
+        assert_eq!(with_samples.servers.len(), 1);
+    }
+
     /// Keys this version does not know (a typo, an old layout) are named, not dropped
     /// silently; known ones are not, whatever their value.
     #[test]

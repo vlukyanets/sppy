@@ -1,0 +1,115 @@
+# sppy app settings, with every value at its default.
+#
+# The app reads client.toml from:
+#   Linux    ~/.config/sppy/client.toml
+#   Windows  %APPDATA%\sppy\config\client.toml
+#   $SPPY_HOME/config/client.toml when SPPY_HOME is set
+#
+# Everything here can be changed in ⚙ Settings, which writes only what differs from the
+# defaults; you do not need this file. Settings the app does not know are ignored and
+# named in its log; sync thresholds out of their limits fall back to the defaults.
+
+# How others see you in a room (1 to 32 characters).
+nickname = ""
+
+# How library files from the server reach you: "stream" (play straight from the server)
+# or "preload" (download each file before playing it).
+mode = "stream"
+
+# Download the next playlist item in advance.
+prefetch_next = true
+
+# Sites whose links others add play without asking (besides the well-known video
+# sites), e.g. ["example.org"]. "Always allow" adds a site here.
+trusted_sites = []
+
+# Downloaded media: where it goes and how much of it to keep, in GB.
+# cache_dir = "/path/to/cache"   # default: the system's cache folder for sppy
+cache_limit_gb = 20
+
+# Host put into the invite links you hand out while hosting: a local address or the
+# public one. Unset: the best guess.
+# invite_host = "192.168.1.10"
+
+# Invite links joined before (the last one is put into the join form at start). The app
+# adds them as you connect.
+# [[servers]]
+# address = "sppy://example.org:8740/<token>"
+
+[player]
+# "mpv" or "vlc".
+kind = "mpv"
+# Preferred audio and subtitle languages, first one wins, e.g. ["ja", "en"].
+audio_languages = []
+subtitle_languages = []
+# How your player gets back to the room when it drifts: "speed" (a few percent faster
+# or slower; a jump for large drifts), "jumps" (only jumps) or "off" (left alone).
+catch_up = "speed"
+
+# Each player keeps its own program and arguments.
+[player.mpv]
+# The program: a name looked up in PATH, or a full path.
+path = "mpv"
+# Added to mpv's command line, last, e.g. ["--volume=70"].
+extra_args = []
+
+[player.vlc]
+# Also looked for in Program Files on Windows.
+path = "vlc"
+extra_args = []
+
+# yt-dlp opens links to pages on video sites, with either player.
+[player.ytdlp]
+# Empty: found by the player (PATH, and next to mpv).
+path = ""
+# The tallest video to pick; unset: the best there is.
+# max_height = 720
+# More yt-dlp options in their long form, e.g. ["--cookies-from-browser", "firefox"].
+options = []
+
+# Sync thresholds (⚙ Settings → Advanced sync settings). Times in milliseconds.
+[advanced]
+# Drifts below this are left alone. Bluetooth headphones: 300-400 (see the README).
+dead_band_ms = 100
+# A speed correction stops once the drift is below this.
+speed_exit_ms = 30
+# Largest and smallest speed change while correcting (0.08 = ±8 %).
+max_speed_correction = 0.08
+min_speed_correction = 0.02
+# The drift that gets the largest speed change.
+horizon_ms = 10000
+# Above this drift the player jumps instead of changing speed.
+seek_threshold_ms = 1500
+# No corrections for this long after a jump, a load or a resume.
+settle_ms = 1000
+# How far ahead a jump may aim, to make up for the time the player takes to land.
+max_seek_lead_ms = 2000
+# A jump that lands further off than this is repeated.
+reseek_threshold_ms = 300
+# With catch_up = "jumps": jump once the drift is larger than this.
+jump_threshold_ms = 500
+
+# The server started by "Become host".
+[host]
+# Address and port it listens on.
+listen = "0.0.0.0:8740"
+# The address others reach it at, for invite links, e.g. "mybox.example.org:8740".
+# public_address = "mybox.example.org:8740"
+# Most people in the room at once.
+max_participants = 8
+# How long someone whose connection dropped keeps their place, in seconds.
+resume_grace_secs = 60
+# Pause the room for someone buffering longer than this, in seconds; 0 = never.
+stall_hold_secs = 10
+# How much video a player must have ahead before it counts as ready, in seconds.
+resume_buffer_secs = 10
+# Let someone who joined with the host link add and remove shared folders from their app.
+allow_remote_media_changes = true
+# Folders added from the app must be inside this one.
+# media_root = "/srv/media"
+
+# My media folders: played from your disk instead of downloaded, and shared while you
+# host, under the name given. One [[host.media]] block per folder.
+# [[host.media]]
+# name = "Movies"
+# path = "/home/me/Videos"
