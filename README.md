@@ -230,7 +230,8 @@ alone. ⚙ Settings → *Catching up* picks how your player gets back when it dr
 
 The thresholds are under *Advanced sync settings*. Values in `client.toml` that are out of
 their limits or contradict each other are set back to their defaults on start, and the app
-says which.
+says which. Settings it does not know (a typo, a name from an older version) are ignored and
+named in the log: `unknown setting player.path ignored`.
 
 **Reset to defaults** at the bottom of ⚙ Settings puts the player, yt-dlp, sync, downloads
 and the hosting address back the way they were after installing, and saves. Your name, saved

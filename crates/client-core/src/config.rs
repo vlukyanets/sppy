@@ -250,8 +250,14 @@ impl ClientConfig {
     /// logged) so the user can be told.
     pub fn load_checked(path: &Path) -> Result<(Self, Vec<Problem>), ConfigError> {
         let mut config = match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str::<Self>(&text)
-                .map_err(|source| ConfigError::Parse { path: path.to_owned(), source })?,
+            Ok(text) => {
+                let (config, unknown) = Self::parse(&text)
+                    .map_err(|source| ConfigError::Parse { path: path.to_owned(), source })?;
+                for key in unknown {
+                    tracing::warn!("{}: unknown setting {key} ignored", path.display());
+                }
+                config
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(source) => return Err(ConfigError::Io { path: path.to_owned(), source }),
         };
@@ -261,6 +267,16 @@ impl ClientConfig {
         }
         config.advanced = advanced;
         Ok((config, problems))
+    }
+
+    /// The config in `text`, and the keys in it this version does not know (dotted
+    /// paths such as `player.path`): they are ignored.
+    pub fn parse(text: &str) -> Result<(Self, Vec<String>), toml::de::Error> {
+        let mut unknown = Vec::new();
+        let config = serde_ignored::deserialize(toml::Deserializer::parse(text)?, |key| {
+            unknown.push(key.to_string())
+        })?;
+        Ok((config, unknown))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
@@ -346,6 +362,35 @@ pub fn client_paths() -> ClientPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keys this version does not know (a typo, an old layout) are named, not dropped
+    /// silently; known ones are not, whatever their value.
+    #[test]
+    fn unknown_settings_are_named() {
+        let text = r#"
+nickname = "x"
+audio_languages = ["en"]
+local_media = []
+[player]
+path = "mpv"
+[player.mpv]
+extra_args = []
+[host]
+hash_delay_ms = 0
+[[host.media]]
+name = "a"
+path = "/a"
+colour = "red"
+"#;
+        let (config, mut unknown) = ClientConfig::parse(text).unwrap();
+        assert_eq!(config.nickname, "x");
+        unknown.sort();
+        assert_eq!(
+            unknown,
+            ["audio_languages", "host.media.0.colour", "local_media", "player.path"]
+        );
+        assert!(ClientConfig::parse("").unwrap().1.is_empty());
+    }
 
     #[cfg(unix)]
     #[test]
