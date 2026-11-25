@@ -128,6 +128,29 @@ async fn mpv_load_failure_reported() {
     wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
 }
 
+/// Without yt-dlp mpv only says "unrecognized file format"; the reason is in its log.
+#[tokio::test]
+async fn mpv_says_when_ytdlp_is_missing() {
+    if !mpv_available() {
+        eprintln!("mpv not found, skipping");
+        return;
+    }
+    let ytdlp = sppy_player::ytdl::YtDlpSetup {
+        path: Some("/nonexistent/yt-dlp".into()),
+        ..Default::default()
+    };
+    let cfg = MpvConfig { headless: true, ytdlp, ..MpvConfig::default() };
+    let mut p = MpvLauncher::new(cfg).launch().await.expect("launch mpv");
+    // yt-dlp is started before anything is fetched: no network needed.
+    let link = "https://www.youtube.com/watch?v=sppytest000";
+    p.load(MediaSource::Link(link.into()), vec![]).await.unwrap();
+    let ev = wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
+    assert!(
+        matches!(&ev, PlayerEvent::LoadFailed { message } if message.contains("yt-dlp is not installed")),
+        "{ev:?}"
+    );
+}
+
 #[tokio::test]
 async fn mpv_quit_gives_exited() {
     let Some(mut p) = launch().await else { return };

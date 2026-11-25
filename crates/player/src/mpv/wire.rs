@@ -5,8 +5,22 @@ use serde_json::{Value, json};
 /// One line received from mpv.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MpvIncoming {
-    Reply { request_id: u64, error: String, data: Value },
-    Event { event: String, name: Option<String>, data: Option<Value>, reason: Option<String> },
+    Reply {
+        request_id: u64,
+        error: String,
+        data: Value,
+    },
+    Event {
+        event: String,
+        name: Option<String>,
+        data: Option<Value>,
+        reason: Option<String>,
+    },
+    /// A line of mpv's log (after `request_log_messages`), e.g. from the ytdl_hook script.
+    Log {
+        prefix: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -21,6 +35,12 @@ pub fn parse_line(line: &str) -> Result<MpvIncoming, WireError> {
     let v: Value = serde_json::from_str(line)?;
     let str_field = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
     if let Some(event) = str_field("event") {
+        if event == "log-message" {
+            return Ok(MpvIncoming::Log {
+                prefix: str_field("prefix").unwrap_or_default(),
+                text: str_field("text").unwrap_or_default(),
+            });
+        }
         return Ok(MpvIncoming::Event {
             event,
             name: str_field("name"),
@@ -87,6 +107,18 @@ mod tests {
                 data: Some(json!(true)),
                 reason: None,
             }
+        );
+    }
+
+    #[test]
+    fn parse_log_message() {
+        let m = parse_line(
+            r#"{"event":"log-message","prefix":"ytdl_hook","level":"error","text":"youtube-dl failed: x\n"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            m,
+            MpvIncoming::Log { prefix: "ytdl_hook".into(), text: "youtube-dl failed: x\n".into() }
         );
     }
 

@@ -197,8 +197,10 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 2. *Options* `-f best` → the field says to use the long form and **Save** is off.
    `--cookies-from-browser firefox` → Save works; a video that needs a signed-in user plays
    (with Firefox signed in to the site).
-3. *yt-dlp path* set to a file that does not exist, **Save**, add a link → it fails to open
-   (mpv) or VLC tries its own scripts. Clearing the path → it works again.
+3. *yt-dlp path* set to a file that does not exist, **Save**, add a YouTube link → the
+   status line and the participant list say "yt-dlp is not installed or not found" (mpv;
+   VLC first tries its own scripts and says so only when they fail too). Clearing the
+   path → it works again.
 
 ## Manual: headless server over Tailscale
 

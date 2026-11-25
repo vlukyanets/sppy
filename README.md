@@ -81,8 +81,11 @@ opens and the video starts. If not:
 
 - *mpv not found* (or *VLC not found*): install the player, or enter its path in
   ⚙ Settings → *Player*.
-- *The player could not open the media* on a link: yt-dlp is missing or too old. Run
-  `yt-dlp <the link>` in a terminal to see why.
+- *yt-dlp is not installed or not found*: install it (step 3), or set its path in
+  ⚙ Settings → *yt-dlp*.
+- *The player could not open the media: yt-dlp: …* on a link: yt-dlp's own reason
+  follows; often it is too old (`yt-dlp -U`, or update it with your package manager). Run
+  `yt-dlp <the link>` in a terminal to see more.
 
 ### VLC
 

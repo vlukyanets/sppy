@@ -308,3 +308,16 @@ async fn vlc_opens_a_link_itself_without_ytdlp() {
         "{ev:?}"
     );
 }
+
+#[tokio::test]
+async fn a_link_vlc_cannot_open_without_ytdlp_names_ytdlp() {
+    let Some(mut v) = launch_with(PathBuf::from("/nonexistent/yt-dlp")).await else { return };
+    let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
+    let url = serve_file(clip).await.replace("clip.mkv", "missing.mkv");
+    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    let ev = wait_for(&mut v.player, 15, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
+    assert!(
+        matches!(&ev, PlayerEvent::LoadFailed { message } if message.contains("yt-dlp is not installed")),
+        "{ev:?}"
+    );
+}

@@ -63,6 +63,38 @@ pub fn mpv_args(setup: &YtDlpSetup) -> Vec<String> {
     args
 }
 
+/// Says that yt-dlp is missing, for both players.
+pub const MISSING: &str = "yt-dlp is not installed or not found: install it, or set its path \
+                           in Settings → yt-dlp.";
+
+/// The reason from yt-dlp's error output, short enough for a status line.
+pub fn error_message(stderr: &str) -> String {
+    let line = stderr
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("ERROR:"))
+        .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()))
+        .unwrap_or("failed");
+    let line = line.strip_prefix("ERROR:").unwrap_or(line).trim();
+    let mut msg: String = line.chars().take(200).collect();
+    if line.chars().count() > 200 {
+        msg.push('…');
+    }
+    msg
+}
+
+/// Why mpv could not open a link, from what its ytdl_hook logged while loading it; `None`
+/// when yt-dlp was not the problem (or not involved).
+pub fn mpv_failure(ytdl_log: &str) -> Option<String> {
+    if ytdl_log.contains("not found or not enough permissions") {
+        Some(MISSING.to_owned())
+    } else if ytdl_log.lines().any(|l| l.starts_with("ERROR:")) {
+        Some(format!("yt-dlp: {}", error_message(ytdl_log)))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +144,24 @@ mod tests {
         let stray = raw_options(&strings(&["firefox"])).unwrap_err();
         assert!(stray.contains("firefox"), "{stray}");
         assert!(raw_options(&strings(&["--"])).is_err(), "a bare -- names nothing");
+    }
+
+    /// What mpv's ytdl_hook logged when a link would not open (mpv 0.41).
+    #[test]
+    fn mpv_link_failures_say_why() {
+        let missing = "Subprocess failed: init\n\nyoutube-dl failed: not found or not enough \
+                       permissions\n";
+        let text = mpv_failure(missing).unwrap();
+        assert!(text.contains("yt-dlp is not installed"), "{text}");
+        assert!(text.contains("Settings"), "says where to set the path: {text}");
+
+        let unavailable = "ERROR: [youtube] aaaaaaaaaaa: This video is unavailable\n\
+                           youtube-dl failed: unexpected error occurred\n";
+        assert_eq!(
+            mpv_failure(unavailable).as_deref(),
+            Some("yt-dlp: [youtube] aaaaaaaaaaa: This video is unavailable")
+        );
+        assert_eq!(mpv_failure(""), None, "not a link, or nothing logged");
     }
 
     #[test]

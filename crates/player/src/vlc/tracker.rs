@@ -96,6 +96,8 @@ pub struct Tracker {
     cache_low_since: Option<u64>,
     buffering: bool,
     last_reported: Option<u64>,
+    /// The link went to VLC as it is, yt-dlp being missing: the likely reason it fails.
+    without_ytdlp: bool,
 }
 
 impl Default for Tracker {
@@ -115,6 +117,7 @@ impl Default for Tracker {
             cache_low_since: None,
             buffering: false,
             last_reported: None,
+            without_ytdlp: false,
         }
     }
 }
@@ -144,6 +147,21 @@ impl Tracker {
             requested_speed,
             ..Tracker::default()
         };
+    }
+
+    /// The item just sent is a link yt-dlp could not resolve, as it is not installed.
+    pub fn without_ytdlp(&mut self) {
+        self.without_ytdlp = true;
+    }
+
+    /// VLC could not open what it got.
+    fn cannot_open(&mut self) -> Vec<Action> {
+        let message = if self.without_ytdlp {
+            format!("VLC could not open the link. {}", crate::ytdl::MISSING)
+        } else {
+            "VLC could not open the media".into()
+        };
+        self.fail(message)
     }
 
     /// A seek was sent. Returns `true` when the item has ended and VLC has nothing open:
@@ -190,7 +208,7 @@ impl Tracker {
             Some(s) => match s.state {
                 InputState::Ended => self.input_gone(now_ms),
                 InputState::Error => match self.phase {
-                    Phase::Loading { .. } => self.fail("VLC could not open the media".into()),
+                    Phase::Loading { .. } => self.cannot_open(),
                     _ => self.input_gone(now_ms),
                 },
                 InputState::Opening => Vec::new(),
@@ -204,7 +222,7 @@ impl Tracker {
             Phase::Idle | Phase::Resolving | Phase::Ended | Phase::Failed => Vec::new(),
             Phase::Loading { since_ms, .. } => {
                 if now_ms.saturating_sub(since_ms) >= LOAD_FAIL_MS {
-                    self.fail("VLC could not open the media".into())
+                    self.cannot_open()
                 } else {
                     Vec::new()
                 }
@@ -575,6 +593,28 @@ mod tests {
             vec![PlayerEvent::LoadFailed { message: "VLC could not open the media".into() }]
         );
         assert_eq!(t.observe(LOAD_FAIL_MS + 100, None), vec![]);
+    }
+
+    /// Without yt-dlp a link goes to VLC as it is; when VLC cannot open it either, the
+    /// missing yt-dlp is the reason to tell.
+    #[test]
+    fn a_link_vlc_cannot_open_without_ytdlp_names_ytdlp() {
+        let mut t = Tracker::new();
+        t.load_sent(0);
+        t.without_ytdlp();
+        let [PlayerEvent::LoadFailed { message }] = &events(t.observe(LOAD_FAIL_MS, None))[..]
+        else {
+            panic!("no failure");
+        };
+        assert!(message.contains("yt-dlp is not installed"), "{message}");
+
+        t.load_sent(0);
+        let [PlayerEvent::LoadFailed { message }] =
+            &events(t.observe(50, Some(&st(0, InputState::Error))))[..]
+        else {
+            panic!("no failure");
+        };
+        assert_eq!(message, "VLC could not open the media", "a new load forgets it");
     }
 
     #[test]

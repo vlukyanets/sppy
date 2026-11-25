@@ -70,21 +70,7 @@ pub fn parse(json: &str) -> Result<Resolved, String> {
     })
 }
 
-/// The reason from yt-dlp's error output, short enough for a status line.
-pub fn error_message(stderr: &str) -> String {
-    let line = stderr
-        .lines()
-        .rev()
-        .find(|l| l.starts_with("ERROR:"))
-        .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()))
-        .unwrap_or("failed");
-    let line = line.strip_prefix("ERROR:").unwrap_or(line).trim();
-    let mut msg: String = line.chars().take(200).collect();
-    if line.chars().count() > 200 {
-        msg.push('…');
-    }
-    msg
-}
+pub use crate::ytdl::error_message;
 
 /// VLC item options for a resolved link.
 pub fn item_options(r: &Resolved) -> Vec<String> {

@@ -573,6 +573,7 @@ impl Driver {
             Err(ResolveError::NotInstalled) => {
                 tracing::warn!("yt-dlp not found; VLC opens the link with its own scripts");
                 self.open(url, String::new(), Vec::new(), subtitles).await?;
+                self.tracker.without_ytdlp();
             }
             Err(ResolveError::Failed(reason)) => {
                 return Ok(self.tracker.fail(format!("yt-dlp: {reason}")));

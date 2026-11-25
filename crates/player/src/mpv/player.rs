@@ -190,6 +190,8 @@ impl MpvPlayer {
         for (id, name) in OBSERVED.iter().enumerate() {
             ipc.command(vec![json!("observe_property"), json!(id + 1), json!(name)]).await?;
         }
+        // Why a link fails is only in the log of mpv's ytdl_hook.
+        ipc.command(vec![json!("request_log_messages"), json!("warn")]).await?;
 
         let (tx, events) = mpsc::unbounded_channel();
         let pending_subs: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -267,8 +269,19 @@ async fn pump(
     let mut seeking = false;
     let mut cache_ms = 0u64;
     let mut cache_eof = false;
+    // What ytdl_hook logged since the current file started loading.
+    let mut ytdl_log = String::new();
     while let Some(msg) = raw.recv().await {
-        let MpvIncoming::Event { event, name, data, reason } = msg else { continue };
+        let (event, name, data, reason) = match msg {
+            MpvIncoming::Event { event, name, data, reason } => (event, name, data, reason),
+            MpvIncoming::Log { prefix, text } => {
+                if prefix == "ytdl_hook" {
+                    ytdl_log.push_str(&text);
+                }
+                continue;
+            }
+            MpvIncoming::Reply { .. } => continue,
+        };
         let out = match event.as_str() {
             "property-change" => match (name.as_deref().unwrap_or(""), data.unwrap_or(Value::Null))
             {
@@ -322,8 +335,14 @@ async fn pump(
                     title: title.ok().and_then(|v| v.as_str().map(str::to_owned)),
                 })
             }
+            "start-file" => {
+                ytdl_log.clear();
+                None
+            }
             "end-file" if reason.as_deref() == Some("error") => {
-                Some(PlayerEvent::LoadFailed { message: "mpv could not open the media".into() })
+                let message = crate::ytdl::mpv_failure(&ytdl_log)
+                    .unwrap_or_else(|| "mpv could not open the media".into());
+                Some(PlayerEvent::LoadFailed { message })
             }
             _ => None,
         };
