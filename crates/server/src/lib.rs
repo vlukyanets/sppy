@@ -92,11 +92,8 @@ pub async fn start_with(
     data_dir: PathBuf,
     options: StartOptions,
 ) -> Result<ServerHandle, ServerError> {
-    let (tokens, created) = tokens::load_or_create(&data_dir)?;
-    if created {
-        tracing::info!("host token: {}", tokens.host);
-        tracing::info!("invite token: {}", tokens.invite);
-    }
+    // Not logged: the app shows the links, sppy-server prints them on every start.
+    let (tokens, _) = tokens::load_or_create(&data_dir)?;
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|source| ServerError::Bind { addr: config.listen, source })?;

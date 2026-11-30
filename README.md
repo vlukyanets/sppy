@@ -144,8 +144,8 @@ the room go on without you. Only `http` and `https` links are ever opened.
 ## Headless server
 
 ```sh
-sppy-server print-tokens          # creates the tokens, prints them and ready links
-sppy-server                       # runs with ~/.config/sppy/server.toml
+sppy-server                       # runs and prints the invite and host links
+sppy-server print-tokens          # prints the links without running the server
 ```
 
 ```toml
@@ -168,6 +168,9 @@ path = "/srv/media/movies"
 # allow_remote_media_changes = true
 ```
 
+The config is optional: without it the server listens on port 8740 with the defaults
+above. The first start creates the tokens; every start prints the links to join.
+
 Invite link: `sppy://mybox.tailnet.ts.net:8740/<invite token>`. Behind a TLS reverse
 proxy use `sppys://…` (see [Encryption](#encryption)). Connecting with the host token instead
 (`sppy://mybox.tailnet.ts.net:8740/<host token>`) makes you the host: you control the
@@ -186,7 +189,7 @@ docker build -f sppy-server.Dockerfile -t sppy-server .
 mkdir sppy                                    # server.toml and data/ go here
 docker run -d --name sppy --restart unless-stopped --user "$(id -u):$(id -g)" \
   -p 8740:8740 -v ./sppy:/sppy -v /srv/media:/media:ro sppy-server
-docker exec sppy sppy-server --config /sppy/server.toml --data-dir /sppy/data print-tokens
+docker logs sppy                              # the invite and host links
 ```
 
 Inside the container the config is `/sppy/server.toml` and the state is `/sppy/data/`.

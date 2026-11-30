@@ -2,7 +2,7 @@
 #
 #   docker build -f sppy-server.Dockerfile -t sppy-server .
 #   docker run -d --name sppy -p 8740:8740 -v sppy:/sppy -v /srv/media:/media:ro sppy-server
-#   docker exec sppy sppy-server --config /sppy/server.toml --data-dir /sppy/data print-tokens
+#   docker logs sppy      # the invite and host links, printed on every start
 #
 # /sppy holds server.toml (optional; the host's folder changes are saved there) and
 # data/ (tokens, playlist, position). Media folders are mounted anywhere, e.g. /media,

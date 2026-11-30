@@ -96,7 +96,12 @@ async fn main() -> anyhow::Result<()> {
                 config_file: Some(config_path),
                 require_media_root: true,
             };
+            let shown = config.clone();
             let handle = sppy_server::start_with(config, data_dir, options).await?;
+            // Every start, not only the first: the links are how anyone gets in.
+            let tokens =
+                tokens::Tokens { host: handle.host_token.clone(), invite: handle.invite_token() };
+            print_tokens(&ServerConfig { listen: handle.local_addr, ..shown }, &tokens);
             tokio::signal::ctrl_c().await.context("cannot wait for Ctrl-C")?;
             tracing::info!("shutting down");
             handle.shutdown().await;

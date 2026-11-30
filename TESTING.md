@@ -207,7 +207,7 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 ## Manual: headless server over Tailscale
 
 1. On the server: create `~/.config/sppy/server.toml` with a `[[media]]` folder, run
-   `sppy-server`, note the invite token (`sppy-server print-tokens`).
+   `sppy-server`: it prints the invite and host links, on later starts too.
 2. On two other machines, connect with `sppy://<tailscale-name>:8740/<invite>`.
 3. Repeat steps 2–5 above in stream mode, then in preload mode.
 4. Connect with the host token instead of the invite (`sppy://<name>:8740/<host token>`):
@@ -226,7 +226,7 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 
 1. Build and run as in README → *In Docker*, with a folder of videos mounted at `/media`
    and `public_address` set to this machine's address in `sppy/server.toml`.
-   `print-tokens` prints links to that address.
+   `docker logs sppy` shows links to that address.
 2. Connect from the app with the host link: Settings → *Server folders* adds
    `/media/<folder>` (with `media_root = "/media"`); its files appear in the Library and
    play.

@@ -4325,6 +4325,7 @@ dependencies = [
  "clap",
  "sppy-common",
  "sppy-server",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

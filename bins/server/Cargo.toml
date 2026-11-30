@@ -21,3 +21,6 @@ tracing-subscriber.workspace = true
 # the Windows target as well.
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
