@@ -62,17 +62,24 @@ fn links(
 }
 
 fn print_tokens(config: &ServerConfig, t: &tokens::Tokens) {
-    let (invite, host) = links(config, t, link::first_non_loopback_ip());
-    println!("host token:   {}", t.host);
-    println!("invite token: {}", t.invite);
-    println!();
-    println!("Invite link (for friends):  {invite}");
-    println!("Host link (keep it secret): {host}");
+    print!("{}", tokens_text(config, t, link::first_non_loopback_ip()));
+}
+
+fn tokens_text(config: &ServerConfig, t: &tokens::Tokens, ip: Option<IpAddr>) -> String {
+    let (invite, host) = links(config, t, ip);
+    let mut text = format!(
+        "invite token: {}\nhost token:   {}\n\n\
+         Invite link (for friends):  {invite}\n\
+         Host link (keep it secret): {host}\n",
+        t.invite, t.host
+    );
     if config.public_address.is_none() {
-        println!();
-        println!("If others reach this server by another name or address (e.g. a Tailscale");
-        println!("name), set public_address in the config to put it into the links.");
+        text.push_str(
+            "\nIf others reach this server by another name or address (e.g. a Tailscale\n\
+             name), set public_address in the config to put it into the links.\n",
+        );
     }
+    text
 }
 
 #[tokio::main]
@@ -116,6 +123,23 @@ mod tests {
 
     fn tokens() -> tokens::Tokens {
         tokens::Tokens { host: "HOST".into(), invite: "INV".into() }
+    }
+
+    #[test]
+    fn tokens_and_links_come_in_the_same_order() {
+        let text = tokens_text(&ServerConfig::default(), &tokens(), None);
+        let labels: Vec<&str> =
+            text.lines().filter_map(|l| l.split(':').next()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(
+            labels[..4],
+            [
+                "invite token",
+                "host token",
+                "Invite link (for friends)",
+                "Host link (keep it secret)"
+            ],
+            "{text}"
+        );
     }
 
     #[test]
