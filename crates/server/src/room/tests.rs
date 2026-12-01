@@ -2144,3 +2144,109 @@ mod playlist_modes {
         assert_eq!(watched(&r), [false]);
     }
 }
+
+/// What one participant sends cannot make the room send everyone a lot.
+mod amplification {
+    use super::*;
+
+    fn denied_code(effects: &[Effect]) -> Option<ErrorCode> {
+        effects.iter().find_map(|e| match e {
+            Effect::Send { msg: ServerMsg::Denied { code, .. }, .. } => Some(code.clone()),
+            _ => None,
+        })
+    }
+
+    fn rooms(effects: &[Effect]) -> usize {
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Room(_) }))
+            .count()
+    }
+
+    fn with_item() -> (Room, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/a".into() }], None);
+        (r, h, g)
+    }
+
+    #[test]
+    fn reported_texts_are_one_short_line() {
+        let (mut r, _, g) = with_item();
+        let message = format!("bad\nline\u{202E}{}", "x".repeat(10_000));
+        status(&mut r, 0, g, 1, MediaStatus::Failed { message });
+        let Some(MediaStatus::Failed { message }) = participant(&r, g).map(|p| p.status) else {
+            panic!("failed status kept")
+        };
+        assert_eq!(message.chars().count(), MAX_REPORTED_CHARS);
+        assert!(message.starts_with("bad linex"), "{message:?}");
+
+        let title = Some(format!("A\tB{}", "t".repeat(10_000)));
+        status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(u64::MAX), title });
+        let item = &r.state().playlist[0];
+        assert!(item.title.starts_with("A B") && item.title.chars().count() == MAX_REPORTED_CHARS);
+        assert_eq!(item.duration_ms, None, "a length of ages is no length");
+    }
+
+    #[test]
+    fn the_same_status_again_changes_nothing() {
+        let (mut r, _, g) = with_item();
+        status(&mut r, 0, g, 1, ready());
+        r.tick(250);
+        assert!(status(&mut r, 300, g, 1, ready()).is_empty());
+        assert_eq!(rooms(&r.tick(500)), 0);
+    }
+
+    /// Statuses and Ready go out with the next tick, once, however often they change.
+    #[test]
+    fn status_and_ready_changes_go_out_once_a_tick() {
+        let (mut r, _, g) = with_item();
+        r.tick(0);
+        let mut effects = Vec::new();
+        for i in 0..20u64 {
+            let s = if i % 2 == 0 { MediaStatus::Stalled } else { ready() };
+            effects.extend(status(&mut r, 10 + i, g, 1, s));
+            effects.extend(r.command(10 + i, g, ClientMsg::SetReady { ready: i % 2 == 0 }));
+        }
+        assert_eq!(rooms(&effects), 0, "not at once");
+        assert_eq!(rooms(&r.tick(250)), 1);
+        assert_eq!(rooms(&r.tick(500)), 0);
+    }
+
+    #[test]
+    fn ready_flipped_too_often_is_ignored() {
+        let (mut r, _, g) = with_item();
+        let notices = (0..100u64)
+            .map(|i| r.command(i, g, ClientMsg::SetReady { ready: i % 2 == 0 }))
+            .filter(|e| has_notice(e, |a| matches!(a, NoticeAction::ReadyChanged { .. })))
+            .count();
+        assert_eq!(notices, CHANGE_BURST as usize);
+        // Later, one more is fine.
+        assert!(!participant(&r, g).unwrap().ready, "the last flip taken was to not ready");
+        let later = r.command(100_000, g, ClientMsg::SetReady { ready: true });
+        assert!(has_notice(&later, |a| matches!(a, NoticeAction::ReadyChanged { .. })));
+    }
+
+    #[test]
+    fn playlist_changes_too_fast_are_refused() {
+        let (mut r, h, _) = with_item();
+        let mut refused = 0;
+        for i in 0..(CHANGE_BURST + 5) {
+            let effects = r.command(0, h, ClientMsg::SetRepeat { req_id: i, repeat: Repeat::All });
+            if denied_code(&effects) == Some(ErrorCode::TooManyRequests) {
+                refused += 1;
+            }
+        }
+        // The add of the item took one change already.
+        assert_eq!(refused, 6);
+    }
+
+    #[test]
+    fn the_library_is_sent_at_most_once_a_second() {
+        let (mut r, _, g) = with_item();
+        let granted = (0..10).filter(|_| r.library_request(0, g)).count();
+        assert_eq!(granted, LIBRARY_BURST as usize);
+        assert!(r.library_request(1_000, g));
+    }
+}

@@ -96,21 +96,22 @@ async fn a_client_that_stops_reading_is_disconnected() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     });
-    // Every add sends the whole playlist to everyone: megabytes the stuck one never reads.
-    let long = |i: u32| format!("https://example.org/{i}/{}", "a".repeat(4000));
+    // Every change sends the whole playlist to everyone: megabytes the stuck one never
+    // reads. Few changes, each with many long links, stay within the change limit.
+    let long = |i: u32, j: u32| format!("https://example.org/{i}/{j}/{}", "a".repeat(4000));
     let gone = |m: &ServerMsg| matches!(m, ServerMsg::Room(r) if r.participants.iter().any(|p| p.nickname == "s" && !p.connected));
     let mut disconnected = false;
-    for req in 1..=150 {
+    for req in 1..=15 {
         host.send(ClientMsg::PlaylistAdd {
             req_id: req,
-            sources: vec![Source::Url { url: long(req) }],
+            sources: (0..60).map(|j| Source::Url { url: long(req, j) }).collect(),
             after: None,
         })
         .await;
         host.send(ClientMsg::Ping { client_time_ms: 0 }).await;
         let room = host
             .recv_until(|m| {
-                gone(m) || matches!(m, ServerMsg::Room(r) if r.playlist.len() == req as usize)
+                gone(m) || matches!(m, ServerMsg::Room(r) if r.playlist.len() == 60 * req as usize)
             })
             .await;
         if gone(&room) {
@@ -128,5 +129,42 @@ async fn a_client_that_stops_reading_is_disconnected() {
         );
     }
     stuck.abort();
+    server.shutdown().await;
+}
+
+/// A guest without any rights flips Ready as fast as it may send: the others get the
+/// room a few times, not once per flip (with a big playlist, megabytes each time).
+#[tokio::test]
+async fn flipping_ready_does_not_flood_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let addr = server.local_addr;
+    let (mut host, _) =
+        TestClient::join(addr, Auth::Host { token: server.host_token.clone() }, "h").await;
+    host.send(ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly }).await;
+    for req in 2..4 {
+        let sources = (0..100)
+            .map(|j| Source::Url {
+                url: format!("https://example.org/{req}/{j}/{}", "a".repeat(2000)),
+            })
+            .collect();
+        host.send(ClientMsg::PlaylistAdd { req_id: req, sources, after: None }).await;
+    }
+    host.recv_until(|m| matches!(m, ServerMsg::Room(r) if r.playlist.len() == 200)).await;
+    let (mut guest, _) =
+        TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "g").await;
+    let (mut carol, _) =
+        TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "c").await;
+    while tokio::time::timeout(Duration::from_millis(400), carol.recv()).await.is_ok() {}
+
+    for i in 0..190 {
+        guest.send(ClientMsg::SetReady { ready: i % 2 == 0 }).await;
+    }
+    let mut rooms = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while let Ok(m) = tokio::time::timeout_at(deadline, carol.recv()).await {
+        rooms += usize::from(matches!(m, ServerMsg::Room(_)));
+    }
+    assert!(rooms <= 10, "carol got the room {rooms} times for 190 flips");
     server.shutdown().await;
 }

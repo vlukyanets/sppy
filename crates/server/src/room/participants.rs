@@ -5,7 +5,10 @@ use sppy_proto::{
     ParticipantId,
 };
 
-use super::{CHAT_BURST, CHAT_REFILL_MS, Effect, Member, Room};
+use super::{
+    CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, LIBRARY_BURST,
+    LIBRARY_REFILL_MS, Member, Room,
+};
 use crate::rate::TokenBucket;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +66,8 @@ impl Room {
             session_token: req.session_token,
             disconnected_at: None,
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
+            change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
+            library_rate: TokenBucket::new(now_ms, LIBRARY_BURST, LIBRARY_REFILL_MS),
         });
         let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
         effects.push(Self::notice(Some(pid), NoticeAction::Joined));

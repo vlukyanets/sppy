@@ -80,7 +80,7 @@ async fn connection(socket: WebSocket, state: AppState, pending: OwnedSemaphoreP
     }
 
     let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out_rx) = mpsc::channel(crate::hub::OUTBOUND_QUEUE);
     let (reply_tx, reply_rx) = oneshot::channel();
     let join = HubInput::Join { auth, nickname, conn_id, out: out_tx, reply: reply_tx };
     if state.hub.send(join).is_err() {

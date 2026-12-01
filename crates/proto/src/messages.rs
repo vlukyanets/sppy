@@ -214,6 +214,8 @@ pub enum ErrorCode {
     PlaylistFull {
         max_items: u32,
     },
+    /// Too many changes in a short time: try again in a moment.
+    TooManyRequests,
     /// A media folder change was refused.
     MediaFolder {
         problem: MediaFolderProblem,

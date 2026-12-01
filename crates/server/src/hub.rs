@@ -24,7 +24,10 @@ const TICK: Duration = Duration::from_millis(250);
 const SAVE_MIN_INTERVAL_MS: u64 = 5_000;
 const SAVE_PLAYING_INTERVAL_MS: u64 = 10_000;
 
-pub type Outbound = mpsc::UnboundedSender<ServerMsg>;
+pub type Outbound = mpsc::Sender<ServerMsg>;
+/// Messages waiting for one participant. Beyond this it is not reading: it is let go,
+/// instead of the server keeping everything for it.
+pub const OUTBOUND_QUEUE: usize = 256;
 
 /// A participant of one of the rooms: the room's index in the hub, and their id there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,13 +104,23 @@ pub struct RoomSlot {
     pub dir: PathBuf,
     pub tokens: SharedTokens,
     conns: HashMap<ParticipantId, (u64, Outbound)>,
+    /// Participants whose queue is full, to be let go ([`RoomSlot::drop_overflowed`]).
+    overflowed: Vec<ParticipantId>,
     dirty: bool,
     last_save_ms: Option<u64>,
 }
 
 impl RoomSlot {
     pub fn new(room: Room, dir: PathBuf, tokens: SharedTokens) -> RoomSlot {
-        RoomSlot { room, dir, tokens, conns: HashMap::new(), dirty: false, last_save_ms: None }
+        RoomSlot {
+            room,
+            dir,
+            tokens,
+            conns: HashMap::new(),
+            overflowed: Vec::new(),
+            dirty: false,
+            last_save_ms: None,
+        }
     }
 
     fn invite(&self) -> String {
@@ -118,9 +131,11 @@ impl RoomSlot {
         self.conns.keys().copied().filter(|pid| self.room.is_host(*pid)).collect()
     }
 
-    fn send(&self, to: ParticipantId, msg: ServerMsg) {
-        if let Some((_, out)) = self.conns.get(&to) {
-            let _ = out.send(msg);
+    fn send(&mut self, to: ParticipantId, msg: ServerMsg) {
+        if let Some((_, out)) = self.conns.get(&to)
+            && let Err(mpsc::error::TrySendError::Full(_)) = out.try_send(msg)
+        {
+            self.overflowed.push(to);
         }
     }
 
@@ -129,16 +144,31 @@ impl RoomSlot {
             match effect {
                 Effect::Send { to, msg } => self.send(to, msg),
                 Effect::Broadcast { msg } => {
-                    for (_, out) in self.conns.values() {
-                        let _ = out.send(msg.clone());
+                    for (pid, (_, out)) in &self.conns {
+                        if let Err(mpsc::error::TrySendError::Full(_)) = out.try_send(msg.clone()) {
+                            self.overflowed.push(*pid);
+                        }
                     }
                 }
                 Effect::Close { to, reason } => {
                     if let Some((_, out)) = self.conns.remove(&to) {
-                        let _ = out.send(ServerMsg::Closing { reason });
+                        // Best effort: a full queue is closed all the same.
+                        let _ = out.try_send(ServerMsg::Closing { reason });
                     }
                 }
                 Effect::Persist => self.dirty = true,
+            }
+        }
+    }
+
+    /// Let go of the participants who do not read: dropping their queue ends their
+    /// connection, and the room keeps their place for a resume, as after any drop.
+    fn drop_overflowed(&mut self, now: u64) {
+        while let Some(pid) = self.overflowed.pop() {
+            if self.conns.remove(&pid).is_some() {
+                tracing::info!(participant = pid.0, "not reading; disconnecting");
+                let effects = self.room.disconnected(now, pid);
+                self.apply(effects);
             }
         }
     }
@@ -232,6 +262,7 @@ impl Hub {
                     }
                     Some(input) => {
                         self.handle(input);
+                        self.drop_overflowed();
                         self.sync_sessions();
                     }
                     None => return,
@@ -243,9 +274,17 @@ impl Hub {
                         slot.apply(effects);
                         slot.maybe_save(now);
                     }
+                    self.drop_overflowed();
                     self.sync_sessions();
                 }
             }
+        }
+    }
+
+    fn drop_overflowed(&mut self) {
+        let now = self.clock.now_ms();
+        for slot in &mut self.slots {
+            slot.drop_overflowed(now);
         }
     }
 
@@ -287,8 +326,10 @@ impl Hub {
                 match msg {
                     ClientMsg::RotateInvite { req_id } => self.rotate_invite(seat, req_id),
                     ClientMsg::GetLibrary => {
-                        let roots = self.media.library.read().expect("library lock").tree();
-                        slot.send(pid, ServerMsg::Library { roots });
+                        if slot.room.library_request(now, pid) {
+                            let roots = self.media.library.read().expect("library lock").tree();
+                            slot.send(pid, ServerMsg::Library { roots });
+                        }
                     }
                     ClientMsg::AddMediaFolder { req_id, path, name } => {
                         let result = self.check_change(seat).and_then(|()| {
@@ -474,7 +515,7 @@ impl Hub {
         self.folders.roots = roots;
         self.spawn_scan();
         let msg = self.folders_msg();
-        let main = &self.slots[MAIN];
+        let main = &mut self.slots[MAIN];
         for pid in main.hosts() {
             main.send(pid, msg.clone());
         }
@@ -536,7 +577,7 @@ impl Hub {
         for slot in &mut self.slots {
             slot.save(now);
             for (_, (_, out)) in slot.conns.drain() {
-                let _ = out.send(ServerMsg::Closing { reason: CloseReason::ServerShutdown });
+                let _ = out.try_send(ServerMsg::Closing { reason: CloseReason::ServerShutdown });
             }
         }
     }
@@ -564,5 +605,38 @@ fn reject_message(code: &ErrorCode) -> String {
         ErrorCode::RoomFull => "room is full".into(),
         ErrorCode::InvalidRequest => "invalid nickname".into(),
         other => format!("{other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sppy_proto::{RoomId, RoomSettings};
+
+    /// A participant whose messages pile up unread is let go: the room counts it as
+    /// disconnected (it may resume), and its queue no longer grows.
+    #[test]
+    fn a_full_queue_disconnects_its_participant() {
+        let config = RoomConfig {
+            room_id: RoomId::main(),
+            max_participants: 8,
+            resume_grace_ms: 60_000,
+            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+            motd: None,
+        };
+        let mut room = Room::new(config);
+        let request =
+            JoinRequest { nickname: "s".into(), role: JoinRole::Guest, session_token: "t".into() };
+        let pid = room.join(0, request).unwrap().participant_id;
+        let tokens = SharedTokens { host: "h".into(), invite: Arc::new(RwLock::new("i".into())) };
+        let mut slot = RoomSlot::new(room, PathBuf::new(), tokens);
+        let (out, _unread) = mpsc::channel(2);
+        slot.conns.insert(pid, (1, out));
+        let msg = ServerMsg::InviteToken { token: "x".into() };
+        slot.apply((0..3).map(|_| Effect::Broadcast { msg: msg.clone() }).collect());
+        slot.drop_overflowed(10);
+        assert!(slot.conns.is_empty());
+        let me = slot.room.state().participants.into_iter().find(|p| p.id == pid).unwrap();
+        assert!(!me.connected);
     }
 }

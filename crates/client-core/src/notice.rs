@@ -207,6 +207,7 @@ pub fn denied_text(code: &sppy_proto::ErrorCode) -> String {
         ErrorCode::NotPermitted => crate::session::NO_PERMISSION.to_owned(),
         ErrorCode::NotHost => "Only the host can do that".to_owned(),
         ErrorCode::MediaFolder { problem } => folder_problem_text(*problem).to_owned(),
+        ErrorCode::TooManyRequests => "Too many changes at once: wait a moment".to_owned(),
         ErrorCode::PlaylistFull { max_items } => {
             format!("The playlist is full ({max_items} items). Remove some items first")
         }

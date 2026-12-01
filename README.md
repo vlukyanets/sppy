@@ -205,9 +205,11 @@ host link changes the server's media folders (⚙ Settings → *Server folders*)
 shows the room's name at the top. *Become host* in the app always has one room.
 
 Built-in limits keep one participant from spoiling the room for the others: the playlist
-holds up to 1000 items, chat allows a burst of 10 messages and then one a second, a
-connection that floods the server with messages or stops reading is dropped, and at
-most 32 connections may wait to join at once (the rest get HTTP 503).
+holds up to 1000 items; chat allows a burst of 10 messages and then one a second;
+playlist changes and Ready allow a burst of 20 and then about three a second ("Too many
+changes at once"); texts players report (a failure, a link's title) are cut to 200
+characters; a connection that floods the server with messages or stops reading is
+dropped; and at most 32 connections may wait to join at once (the rest get HTTP 503).
 
 ### As a service (systemd)
 

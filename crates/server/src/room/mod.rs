@@ -6,6 +6,7 @@ mod persist;
 mod playback;
 mod playlist;
 mod status;
+pub(crate) mod text;
 
 use std::collections::{HashMap, VecDeque};
 
@@ -29,6 +30,17 @@ const MAX_URL_CHARS: usize = sppy_common::weblink::MAX_LINK_CHARS;
 /// Chat messages a participant may send at once; after that one per [`CHAT_REFILL_MS`].
 const CHAT_BURST: u32 = 10;
 const CHAT_REFILL_MS: u64 = 1000;
+/// Changes (playlist edits, Ready) a participant may make at once; after that one per
+/// [`CHANGE_REFILL_MS`]. Each goes to everyone, so they are kept far below the message rate.
+pub(crate) const CHANGE_BURST: u32 = 20;
+const CHANGE_REFILL_MS: u64 = 300;
+/// Library trees a participant may ask for at once; after that one a second.
+pub(crate) const LIBRARY_BURST: u32 = 3;
+const LIBRARY_REFILL_MS: u64 = 1000;
+/// Texts players report (a failure, a link's title) are cut to this many characters.
+pub(crate) const MAX_REPORTED_CHARS: usize = 200;
+/// A reported length beyond this is no length.
+const MAX_REPORTED_DURATION_MS: u64 = 24 * 3600 * 1000;
 
 /// Static room configuration, derived from the server config.
 #[derive(Debug, Clone)]
@@ -57,6 +69,8 @@ struct Member {
     session_token: String,
     disconnected_at: Option<u64>,
     chat_rate: TokenBucket,
+    change_rate: TokenBucket,
+    library_rate: TokenBucket,
 }
 
 /// The whole pure state of the single room.
@@ -81,6 +95,8 @@ pub struct Room {
     last_progress_ms: Option<u64>,
     /// Who reported the end of the current item (counts only without a server duration).
     ended: std::collections::HashSet<ParticipantId>,
+    /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
+    room_dirty: bool,
 }
 
 impl Room {
@@ -112,6 +128,7 @@ impl Room {
             progress_dirty: false,
             last_progress_ms: None,
             ended: Default::default(),
+            room_dirty: false,
         }
     }
 
@@ -149,7 +166,11 @@ impl Room {
 
     /// Periodic housekeeping (every 250 ms from the I/O layer).
     pub fn tick(&mut self, now_ms: u64) -> Vec<Effect> {
-        let mut effects = self.expire_disconnected(now_ms);
+        let mut effects = Vec::new();
+        if std::mem::take(&mut self.room_dirty) {
+            effects.push(self.broadcast_room());
+        }
+        effects.extend(self.expire_disconnected(now_ms));
         effects.extend(self.check_stalls(now_ms));
         effects.extend(self.follow_slowest(now_ms));
         effects.extend(self.flush_progress(now_ms));
@@ -157,8 +178,37 @@ impl Room {
         effects
     }
 
+    /// Whether `pid` may have the library tree now (it can be large).
+    pub fn library_request(&mut self, now_ms: u64, pid: ParticipantId) -> bool {
+        self.member_mut(pid).is_some_and(|m| m.library_rate.try_take(now_ms))
+    }
+
+    /// Whether `pid` may make one more change now ([`CHANGE_BURST`]).
+    fn take_change(&mut self, now_ms: u64, pid: ParticipantId) -> bool {
+        self.member_mut(pid).is_some_and(|m| m.change_rate.try_take(now_ms))
+    }
+
     /// Handle a room-level client request from `pid`.
     pub fn command(&mut self, now_ms: u64, pid: ParticipantId, msg: ClientMsg) -> Vec<Effect> {
+        use ClientMsg::*;
+        let change = matches!(
+            msg,
+            PlaylistAdd { .. }
+                | PlaylistRemove { .. }
+                | PlaylistMove { .. }
+                | PlaylistSelect { .. }
+                | PlaylistShuffle { .. }
+                | SetWatched { .. }
+                | SetRepeat { .. }
+                | SetReady { .. }
+        );
+        if change && !self.take_change(now_ms, pid) {
+            return match msg.req_id() {
+                Some(req_id) => self.denied(pid, req_id, ErrorCode::TooManyRequests),
+                // Ready flipped too often: the app shows the room's own value anyway.
+                None => Vec::new(),
+            };
+        }
         match msg {
             ClientMsg::Play { req_id, position_ms } => {
                 self.playback_command(now_ms, pid, req_id, PlaybackCmd::Play(position_ms))

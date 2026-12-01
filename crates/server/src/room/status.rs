@@ -17,6 +17,22 @@ const LATE_END_MS: u64 = 10_000;
 /// With an unknown duration, `ItemEnded` before this position is a stale report.
 const MIN_PLAYED_MS: u64 = 3000;
 
+/// A player's report, as everyone is shown it: texts one short line, a length of ages none.
+fn bounded(status: MediaStatus) -> MediaStatus {
+    use super::text::one_line;
+    use super::{MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS};
+    match status {
+        MediaStatus::Failed { message } => {
+            MediaStatus::Failed { message: one_line(&message, MAX_REPORTED_CHARS) }
+        }
+        MediaStatus::Ready { duration_ms, title } => MediaStatus::Ready {
+            duration_ms: duration_ms.filter(|d| *d <= MAX_REPORTED_DURATION_MS),
+            title: title.map(|t| one_line(&t, MAX_REPORTED_CHARS)).filter(|t| !t.is_empty()),
+        },
+        other => other,
+    }
+}
+
 impl Room {
     pub(super) fn set_status(
         &mut self,
@@ -28,10 +44,14 @@ impl Room {
         if self.playback.item_id != Some(item_id) {
             return Vec::new();
         }
+        let status = bounded(status);
         let was_active = self.is_active(pid);
         let Some(m) = self.member_mut(pid) else {
             return Vec::new();
         };
+        if m.info.status == status {
+            return Vec::new();
+        }
         m.info.status = status.clone();
         let joined_the_start = !was_active && self.is_active(pid) && self.join_item_start(pid);
         match status {
@@ -70,7 +90,8 @@ impl Room {
             effects.push(Effect::Persist);
             return effects;
         }
-        let mut effects = vec![self.broadcast_room()];
+        self.room_dirty = true;
+        let mut effects = Vec::new();
         if joined_the_start {
             effects.push(self.broadcast_playback());
         }
@@ -106,10 +127,8 @@ impl Room {
             return Vec::new();
         }
         m.info.ready = ready;
-        let mut effects = vec![
-            self.broadcast_room(),
-            Self::notice(Some(pid), NoticeAction::ReadyChanged { ready }),
-        ];
+        self.room_dirty = true;
+        let mut effects = vec![Self::notice(Some(pid), NoticeAction::ReadyChanged { ready })];
         effects.extend(self.reevaluate_hold(now_ms));
         effects
     }
