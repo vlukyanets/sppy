@@ -93,8 +93,8 @@ impl Room {
         }
     }
 
-    /// Pressed Ready, or took it back. Only the start of an item waits for it (with the
-    /// room's ready check on).
+    /// Pressed Ready, or took it back. With the room's ready check on, the start of an item
+    /// and a resume wait for it.
     pub(super) fn set_ready(
         &mut self,
         now_ms: u64,
@@ -119,12 +119,14 @@ impl Room {
         let Some(hold) = &self.playback.hold else {
             return Vec::new();
         };
-        let wants_ready = hold.reason == HoldReason::ItemStart
+        let wants_ready = hold.reason.wants_ready()
             && sppy_proto::ready_needed(self.ready_check, self.members.iter().map(|m| &m.info));
+        // A resume waits only for Ready: the players are already in the item.
+        let wants_loaded = hold.reason != HoldReason::Resume;
         let still_waiting = hold.waiting_for.iter().any(|pid| {
             self.member(*pid).is_some_and(|m| {
                 self.is_active(m.info.id)
-                    && (!matches!(m.info.status, MediaStatus::Ready { .. })
+                    && ((wants_loaded && !matches!(m.info.status, MediaStatus::Ready { .. }))
                         || (wants_ready && !m.info.ready))
             })
         });

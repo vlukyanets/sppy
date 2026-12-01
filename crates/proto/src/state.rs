@@ -47,6 +47,15 @@ pub struct Hold {
 pub enum HoldReason {
     ItemStart,
     Stalled,
+    /// Play was pressed while someone had taken their Ready back (room ready check on).
+    Resume,
+}
+
+impl HoldReason {
+    /// Whether this hold waits for Ready (when [`ready_needed`]), not only for the players.
+    pub fn wants_ready(self) -> bool {
+        matches!(self, HoldReason::ItemStart | HoldReason::Resume)
+    }
 }
 
 /// Which request produced a playback change.

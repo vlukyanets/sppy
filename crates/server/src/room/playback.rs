@@ -1,8 +1,8 @@
 //! Playback commands: play, pause, seek, speed (spec §6.1).
 
 use sppy_proto::{
-    Cause, ErrorCode, FOLLOW_SLOWEST_MS, LagPolicy, MediaStatus, NoticeAction, ParticipantId,
-    ReqId, ServerMsg,
+    Cause, ErrorCode, FOLLOW_SLOWEST_MS, Hold, HoldReason, LagPolicy, MediaStatus, NoticeAction,
+    ParticipantId, ReqId, ServerMsg,
 };
 
 use super::{Effect, Room};
@@ -37,15 +37,21 @@ impl Room {
             return self.denied(pid, req_id, ErrorCode::InvalidRequest);
         }
         let current = self.playback.expected_position_ms(now_ms);
+        let mut ready_changed = false;
         let action = match cmd {
             PlaybackCmd::Play(pos) => {
                 self.rebase(now_ms, pos.unwrap_or(current));
                 self.playback.paused = false;
+                ready_changed = self.wait_for_ready(pid);
                 NoticeAction::Resumed
             }
             PlaybackCmd::Pause(pos) => {
                 self.rebase(now_ms, pos.unwrap_or(current));
                 self.playback.paused = true;
+                // Paused again: nothing to wait for any more.
+                if self.playback.hold.as_ref().is_some_and(|h| h.reason == HoldReason::Resume) {
+                    self.playback.hold = None;
+                }
                 NoticeAction::Paused
             }
             PlaybackCmd::Seek(pos) => {
@@ -60,7 +66,38 @@ impl Room {
         };
         self.playback_changed();
         self.playback.cause = Some(Cause { participant_id: pid, req_id });
-        vec![self.broadcast_playback(), Self::notice(Some(pid), action), Effect::Persist]
+        let mut effects = Vec::new();
+        if ready_changed {
+            effects.push(self.broadcast_room());
+        }
+        effects.extend([
+            self.broadcast_playback(),
+            Self::notice(Some(pid), action),
+            Effect::Persist,
+        ]);
+        effects
+    }
+
+    /// With the ready check, a resume (not the start of an item, which has its own hold):
+    /// whoever presses Play is ready, and the room does not go on without those who took
+    /// their Ready back (a `Resume` hold until they tick it again). Whether the presser's
+    /// Ready changed.
+    fn wait_for_ready(&mut self, pid: ParticipantId) -> bool {
+        let members = self.members.iter().map(|m| &m.info);
+        if !sppy_proto::ready_needed(self.ready_check, members) || self.playback.hold.is_some() {
+            return false;
+        }
+        let changed =
+            self.member_mut(pid).is_some_and(|m| !std::mem::replace(&mut m.info.ready, true));
+        let away: Vec<ParticipantId> = self
+            .active_ids()
+            .into_iter()
+            .filter(|id| self.member(*id).is_some_and(|m| !m.info.ready))
+            .collect();
+        if !away.is_empty() {
+            self.playback.hold = Some(Hold { reason: HoldReason::Resume, waiting_for: away });
+        }
+        changed
     }
 
     /// With [`LagPolicy::FollowSlowest`]: go back to the participant furthest behind, if

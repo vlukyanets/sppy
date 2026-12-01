@@ -64,11 +64,11 @@ pub fn waiting_line(
     progress: &std::collections::HashMap<ParticipantId, sppy_proto::ProgressEntry>,
     me: Option<ParticipantId>,
 ) -> String {
-    use sppy_proto::{Delivery, HoldReason, MediaStatus};
+    use sppy_proto::{Delivery, MediaStatus};
     if hold.waiting_for.is_empty() {
         return "Waiting for a player to open the item".into();
     }
-    let wants_ready = room.ready_needed() && hold.reason == HoldReason::ItemStart;
+    let wants_ready = room.ready_needed() && hold.reason.wants_ready();
     let line = |pid: &ParticipantId| {
         let name = if Some(*pid) == me { "you".to_owned() } else { nickname(room, *pid) };
         let p = room.participants.iter().find(|p| p.id == *pid);

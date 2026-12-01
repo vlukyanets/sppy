@@ -1,7 +1,8 @@
 //! Joining, resuming, disconnecting and leaving.
 
 use sppy_proto::{
-    ErrorCode, MAX_NICKNAME_CHARS, MediaStatus, NoticeAction, Participant, ParticipantId,
+    ErrorCode, HoldReason, MAX_NICKNAME_CHARS, MediaStatus, NoticeAction, Participant,
+    ParticipantId,
 };
 
 use super::{CHAT_BURST, CHAT_REFILL_MS, Effect, Member, Room};
@@ -44,6 +45,11 @@ impl Room {
         }
         let pid = ParticipantId(self.next_participant_id);
         self.next_participant_id += 1;
+        // Joining while an item plays, they missed its start: ready, or the next resume
+        // would wait for a Ready they were never asked for.
+        let starting =
+            self.playback.hold.as_ref().is_some_and(|h| h.reason == HoldReason::ItemStart);
+        let ready = self.playback.item_id.is_some() && !starting;
         self.members.push(Member {
             info: Participant {
                 id: pid,
@@ -52,7 +58,7 @@ impl Room {
                 can_control: false,
                 connected: true,
                 status: MediaStatus::Loading,
-                ready: false,
+                ready,
             },
             session_token: req.session_token,
             disconnected_at: None,

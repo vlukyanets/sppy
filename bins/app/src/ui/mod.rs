@@ -46,8 +46,8 @@ pub fn status_line(app: &mut SppyApp, ui: &mut egui::Ui, _snap: &Snapshot) {
 
 /// Things that need attention: the player could not start, a link to an unknown site,
 /// the room is waiting, the host has no media folders.
-/// The "I'm ready" tick while a new item waits for everyone's Ready; the new value when
-/// it was clicked.
+/// The "I'm ready" tick while a new item or a resume waits for everyone's Ready; the new
+/// value when it was clicked.
 fn ready_button(
     ui: &mut egui::Ui,
     room: &sppy_proto::RoomState,
@@ -55,7 +55,7 @@ fn ready_button(
     me: Option<sppy_proto::ParticipantId>,
 ) -> Option<bool> {
     let me = room.participants.iter().find(|p| Some(p.id) == me)?;
-    if !room.ready_needed() || hold.reason != sppy_proto::HoldReason::ItemStart {
+    if !room.ready_needed() || !hold.reason.wants_ready() {
         return None;
     }
     let mut ready = me.ready;
@@ -202,14 +202,17 @@ mod tests {
 
     #[test]
     fn ready_is_ticked_and_taken_back() {
-        let mut h = waiting(true, HoldReason::ItemStart, false);
-        h.get_by_role_and_label(Role::CheckBox, "I'm ready").click();
-        h.run();
-        assert_eq!(h.state(), &[true]);
-        let mut h = waiting(true, HoldReason::ItemStart, true);
-        h.get_by_role_and_label(Role::CheckBox, "I'm ready").click();
-        h.run();
-        assert_eq!(h.state(), &[false]);
+        // At the start of an item, and when a resume waits for someone's Ready.
+        for reason in [HoldReason::ItemStart, HoldReason::Resume] {
+            let mut h = waiting(true, reason, false);
+            h.get_by_role_and_label(Role::CheckBox, "I'm ready").click();
+            h.run();
+            assert_eq!(h.state(), &[true], "{reason:?}");
+            let mut h = waiting(true, reason, true);
+            h.get_by_role_and_label(Role::CheckBox, "I'm ready").click();
+            h.run();
+            assert_eq!(h.state(), &[false], "{reason:?}");
+        }
     }
 
     #[test]

@@ -530,7 +530,17 @@ impl<L: PlayerLauncher> Session<L> {
                 let text = render_notice(actor.as_deref(), &action, room);
                 let mine = actor_id.is_some() && actor_id == self.snap.me;
                 self.emit(UiEvent::Notice(text.clone()));
-                if crate::notice::osd_worthy(&action, mine) {
+                let waits_for_ready = action == sppy_proto::NoticeAction::Resumed
+                    && self
+                        .snap
+                        .playback
+                        .as_ref()
+                        .and_then(|p| p.hold.as_ref())
+                        .is_some_and(|h| h.reason == sppy_proto::HoldReason::Resume);
+                // A resume that waits: everyone, the one who pressed Play too, learns why.
+                if waits_for_ready && let Some(line) = self.waiting_text() {
+                    self.osd(&line).await;
+                } else if crate::notice::osd_worthy(&action, mine) {
                     self.osd(&text).await;
                 }
             }

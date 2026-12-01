@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::*;
 use sppy_client_core::api::{UiCommand, UiEvent};
-use sppy_player::fake::FakeConfig;
+use sppy_player::fake::{FakeCmd, FakeConfig};
 use support::*;
 
 fn slow() -> FakeConfig {
@@ -160,5 +160,39 @@ async fn with_the_ready_check_the_start_waits_for_everyone_to_press_ready() {
     assert!(!is_playing(&a), "b has not pressed Ready");
     b.send(UiCommand::SetReady(true));
     eventually("the room started", 5, || is_playing(&a) && is_playing(&b)).await;
+    server.shutdown().await;
+}
+
+/// Someone who took their Ready back while watching keeps the room from resuming, even
+/// when the other one resumes in the player window; both players say whom it waits for.
+#[tokio::test]
+async fn a_resume_waits_for_whoever_took_ready_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let a = host(&server, FakeConfig::default()).await;
+    let b = guest(&server, "bob", FakeConfig::default()).await;
+    a.send(UiCommand::SetReadyCheck(true));
+    eventually("the check is on for b", 5, || snap(&b.handle).room.is_some_and(|r| r.ready_check))
+        .await;
+    a.send(UiCommand::PlaylistAdd(vec![url("u1")]));
+    a.send(UiCommand::Play);
+    a.send(UiCommand::SetReady(true));
+    b.send(UiCommand::SetReady(true));
+    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+
+    b.send(UiCommand::SetReady(false));
+    a.remote().user_pause(true);
+    eventually("room paused", 3, || !is_playing(&b) && b.remote().paused()).await;
+    a.remote().user_pause(false);
+    let waits = |p: &Peer| {
+        p.remote().commands().iter().any(
+            |c| matches!(c, FakeCmd::Osd(t) if t.contains("Waiting for") && t.contains("not ready")),
+        )
+    };
+    eventually("both players say whom the room waits for", 3, || waits(&a) && waits(&b)).await;
+    eventually("a's player stands still again", 3, || a.remote().paused()).await;
+    assert!(!is_playing(&a));
+    b.send(UiCommand::SetReady(true));
+    eventually("the room goes on", 5, || is_playing(&a) && !a.remote().paused()).await;
     server.shutdown().await;
 }
