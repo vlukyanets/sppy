@@ -9,6 +9,7 @@ pub mod participants;
 pub mod playlist;
 pub mod settings;
 pub mod theme;
+pub mod updates;
 
 use egui::Color32;
 use sppy_client_core::api::{Snapshot, UiCommand};
@@ -67,6 +68,7 @@ fn ready_button(
 }
 
 pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
+    updates::banner(app, ui);
     if let Some(problem) = app.ui.player_problem.clone() {
         theme::callout(ui, RED, |ui| {
             ui.colored_label(RED, problem);

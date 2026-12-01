@@ -134,6 +134,8 @@ pub struct ClientConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_dir: Option<PathBuf>,
     pub cache_limit_gb: u64,
+    /// Ask GitHub at start whether a newer sppy is out (off unless the person turns it on).
+    pub check_updates: bool,
     pub servers: Vec<SavedServer>,
     pub player: PlayerConfig,
     pub advanced: SyncParams,
@@ -163,6 +165,7 @@ impl Default for ClientConfig {
             trusted_sites: Vec::new(),
             cache_dir: None,
             cache_limit_gb: 20,
+            check_updates: false,
             servers: Vec::new(),
             player: PlayerConfig::default(),
             advanced: SyncParams::default(),

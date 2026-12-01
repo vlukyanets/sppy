@@ -4244,6 +4244,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_ignored",
+ "serde_json",
  "sppy-common",
  "sppy-player",
  "sppy-proto",

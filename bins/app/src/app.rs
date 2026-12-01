@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use sppy_client_core::config::{ClientConfig, ClientPaths, SavedServer};
 use sppy_client_core::netaddr::{self, InviteHost, LocalIp};
+use sppy_client_core::update::UpdateCheck;
 use sppy_player::any::{AnyLauncher, PlayerSetup};
 use sppy_server::ServerHandle;
 use tokio::runtime::Runtime;
@@ -72,6 +73,10 @@ pub struct UiState {
     pub number_drafts: std::collections::HashMap<&'static str, crate::ui::numbers::Draft>,
     /// Sync thresholds in client.toml that were set back to their defaults on start.
     pub config_problems: Vec<String>,
+    /// The last answer to "is there a newer sppy?".
+    pub update: Option<UpdateCheck>,
+    /// The banner about a newer version was closed.
+    pub update_dismissed: bool,
 }
 
 pub struct SppyApp {
@@ -91,6 +96,11 @@ pub struct SppyApp {
     host_starting: Option<std::sync::mpsc::Receiver<Result<ServerHandle, String>>>,
     /// Invite links handed over by later starts of the app.
     links: std::sync::mpsc::Receiver<String>,
+    /// Where the update check asks (GitHub; tests put a local server here).
+    pub update_url: String,
+    update_check: Option<std::sync::mpsc::Receiver<UpdateCheck>>,
+    /// The check at start (when turned on) was made.
+    start_check_done: bool,
 }
 
 impl SppyApp {
@@ -159,6 +169,8 @@ impl SppyApp {
             link_handler_error: None,
             number_drafts: Default::default(),
             config_problems: Vec::new(),
+            update: None,
+            update_dismissed: false,
         };
         let events = handle.subscribe_events();
         SppyApp {
@@ -173,6 +185,9 @@ impl SppyApp {
             host: None,
             host_starting: None,
             links,
+            update_url: sppy_client_core::update::LATEST_RELEASE_URL.into(),
+            update_check: None,
+            start_check_done: false,
         }
     }
 
@@ -286,6 +301,46 @@ impl SppyApp {
         }
     }
 
+    /// Ask whether a newer sppy is out; the answer lands in `ui.update`.
+    pub fn check_for_updates(&mut self, ctx: &egui::Context) {
+        if self.update_check.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (url, ctx) = (self.update_url.clone(), ctx.clone());
+        self.rt.spawn(async move {
+            let found = sppy_client_core::update::check(&url, sppy_client_core::update::CURRENT);
+            let _ = tx.send(found.await);
+            ctx.request_repaint();
+        });
+        self.update_check = Some(rx);
+    }
+
+    pub fn checking_for_updates(&self) -> bool {
+        self.update_check.is_some()
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        if !self.start_check_done {
+            self.start_check_done = true;
+            if self.config.check_updates {
+                self.check_for_updates(ctx);
+            }
+        }
+        let Some(rx) = &self.update_check else { return };
+        match rx.try_recv() {
+            Ok(found) => {
+                if let UpdateCheck::Failed(e) = &found {
+                    tracing::info!("update check failed: {e}");
+                }
+                self.update_check = None;
+                self.ui.update = Some(found);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.update_check = None,
+        }
+    }
+
     pub fn host_starting(&self) -> bool {
         self.host_starting.is_some()
     }
@@ -384,6 +439,7 @@ impl eframe::App for SppyApp {
         self.drain_events();
         self.take_links(ctx);
         self.poll_host();
+        self.poll_update(ctx);
         self.refresh_local_ips();
         if self.host_starting.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));

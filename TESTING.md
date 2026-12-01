@@ -191,6 +191,15 @@ Needs VLC 3 with its window (the automated tests only run it headless).
    adding a link shows no console window.
 9. Close VLC's window → the app shows the player as closed, like with mpv.
 
+## Manual: updates
+
+1. Fresh config → no request to GitHub at start (nothing about updates on screen).
+2. Settings → *Updates* → **Check now** → "Checking…", then "You have the latest version
+   (…)" (or "sppy … is available" with **Download** when a newer release is out). Offline →
+   "Could not check: cannot reach GitHub: …".
+3. Tick *Check for updates when sppy starts*, **Save**, restart: with a newer release out, a
+   banner says "sppy … is available (you have …)" with **Download** and **Dismiss**.
+
 ## Manual: reset to defaults
 
 1. Change the player (VLC), its arguments, the yt-dlp quality, *Dead band* and the port;

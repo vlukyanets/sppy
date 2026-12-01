@@ -27,6 +27,9 @@ trusted_sites = []
 # cache_dir = "/path/to/cache"   # default: the system's cache folder for sppy
 cache_limit_gb = 20
 
+# Ask GitHub at start whether a newer sppy is out (only the app's version is sent).
+check_updates = false
+
 # Host put into the invite links you hand out while hosting: a local address or the
 # public one. Unset: the best guess.
 # invite_host = "192.168.1.10"

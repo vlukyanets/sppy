@@ -11,3 +11,4 @@ pub mod media;
 pub mod netaddr;
 pub mod notice;
 mod session;
+pub mod update;

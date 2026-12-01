@@ -87,6 +87,11 @@ opens and the video starts. If not:
   follows; often it is too old (`yt-dlp -U`, or update it with your package manager). Run
   `yt-dlp <the link>` in a terminal to see more.
 
+**Updates.** ⚙ Settings → *Updates* → **Check now** asks GitHub whether a newer sppy is
+out; tick *Check for updates when sppy starts* to have it asked at every start (off by
+default). Only the app's version is sent. Update before your friends do (or together): a
+different protocol version cannot join.
+
 ### VLC
 
 Like Syncplay, sppy controls VLC through a small Lua interface module: it puts `sppy.lua`
