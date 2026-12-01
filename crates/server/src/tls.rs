@@ -3,16 +3,19 @@
 //! without a domain, a certificate authority or a proxy. Plain connections share the
 //! port (LAN links, a TLS proxy in front): the first byte tells them apart.
 
+use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::ServerError;
 
@@ -22,6 +25,9 @@ const KEY_FILE: &str = "tls-key.der";
 const TLS_HANDSHAKE: u8 = 0x16;
 /// A connection that sends nothing, or does not finish the handshake, is dropped.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connections open at once, whoever they are from: the server keeps file handles for
+/// its own work, and an operating system gives a process only so many.
+pub const MAX_CONNECTIONS: usize = 512;
 
 pub struct ServerTls {
     pub acceptor: tokio_rustls::TlsAcceptor,
@@ -65,16 +71,115 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServerTls, ServerError> {
 pub trait Conn: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Conn for T {}
 
+/// How many connections are open, in all and per address; a connection counts until its
+/// socket closes (also after a WebSocket upgrade).
+struct Counts {
+    total: Arc<Semaphore>,
+    per_ip: Mutex<HashMap<IpAddr, usize>>,
+    /// 0 = no limit per address.
+    max_per_ip: usize,
+}
+
+impl Counts {
+    /// A place for one more connection from `ip`, if there is one.
+    fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Place> {
+        let permit = self.total.clone().try_acquire_owned().ok()?;
+        let mut per_ip = self.per_ip.lock().expect("connection counts");
+        let n = per_ip.entry(ip).or_default();
+        if self.max_per_ip > 0 && *n >= self.max_per_ip {
+            return None;
+        }
+        *n += 1;
+        Some(Place { counts: self.clone(), ip, _permit: permit })
+    }
+}
+
+/// One connection's place in [`Counts`], given back when it is dropped.
+struct Place {
+    counts: Arc<Counts>,
+    ip: IpAddr,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut per_ip = self.counts.per_ip.lock().expect("connection counts");
+        if let Some(n) = per_ip.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                per_ip.remove(&self.ip);
+            }
+        }
+    }
+}
+
+/// A connection that holds its place while its socket is open.
+pub struct Counted {
+    io: Box<dyn Conn>,
+    _place: Place,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+}
+
 /// Hands the HTTP server connections that are ready: TLS ones after their handshake,
-/// which runs in its own task so that a slow client holds up nobody.
+/// which runs in its own task so that a slow client holds up nobody. Beyond
+/// [`MAX_CONNECTIONS`], or `max_per_ip` from one address, new connections are closed
+/// at once.
 pub struct Listener {
-    ready: mpsc::Receiver<(Box<dyn Conn>, SocketAddr)>,
+    ready: mpsc::Receiver<(Counted, SocketAddr)>,
     local_addr: SocketAddr,
 }
 
 impl Listener {
-    pub fn new(tcp: TcpListener, acceptor: tokio_rustls::TlsAcceptor) -> io::Result<Listener> {
+    pub fn new(
+        tcp: TcpListener,
+        acceptor: tokio_rustls::TlsAcceptor,
+        max_per_ip: usize,
+    ) -> io::Result<Listener> {
         let local_addr = tcp.local_addr()?;
+        let counts = Arc::new(Counts {
+            total: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            per_ip: Mutex::default(),
+            max_per_ip,
+        });
         let (tx, ready) = mpsc::channel(64);
         tokio::spawn(async move {
             loop {
@@ -90,11 +195,15 @@ impl Listener {
                     // The HTTP server is gone: stop listening.
                     _ = tx.closed() => return,
                 };
+                let Some(place) = counts.admit(peer.ip()) else {
+                    tracing::debug!("too many connections (from {}); closing one", peer.ip());
+                    continue;
+                };
                 let (tx, acceptor) = (tx.clone(), acceptor.clone());
                 tokio::spawn(async move {
                     match tokio::time::timeout(HANDSHAKE_TIMEOUT, open(stream, acceptor)).await {
-                        Ok(Ok(conn)) => {
-                            let _ = tx.send((conn, peer)).await;
+                        Ok(Ok(io)) => {
+                            let _ = tx.send((Counted { io, _place: place }, peer)).await;
                         }
                         Ok(Err(e)) => tracing::debug!("connection from {peer} dropped: {e}"),
                         Err(_) => tracing::debug!("connection from {peer} timed out"),
@@ -122,11 +231,9 @@ async fn open(stream: TcpStream, acceptor: tokio_rustls::TlsAcceptor) -> io::Res
     }
 }
 
-impl axum::serve::Listener for Listener {
-    type Io = Box<dyn Conn>;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+impl Listener {
+    /// The next connection ready for HTTP.
+    pub async fn accept(&mut self) -> (Counted, SocketAddr) {
         match self.ready.recv().await {
             Some(conn) => conn,
             // The accepting task never stops while this side lives.
@@ -134,7 +241,7 @@ impl axum::serve::Listener for Listener {
         }
     }
 
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        Ok(self.local_addr)
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
     }
 }

@@ -22,6 +22,8 @@ futures-util = "0.3.34"
 
 # server
 axum = { version = "0.8.9", features = ["ws"] }
+hyper = { version = "1.12.0", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs", "trace"] }
 

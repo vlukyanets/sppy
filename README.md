@@ -209,7 +209,9 @@ holds up to 1000 items; chat allows a burst of 10 messages and then one a second
 playlist changes and Ready allow a burst of 20 and then about three a second ("Too many
 changes at once"); texts players report (a failure, a link's title) are cut to 200
 characters; a connection that floods the server with messages or stops reading is
-dropped; and at most 32 connections may wait to join at once (the rest get HTTP 503).
+dropped; at most 32 connections may wait to join at once (the rest get HTTP 503); one
+address may have 64 connections open (`max_connections_per_ip`), the server 512 in all;
+and a request's headers must arrive within 10 seconds.
 
 ### As a service (systemd)
 
@@ -301,6 +303,7 @@ In `server.toml` listen only locally, so that nobody bypasses the proxy, and put
 ```toml
 listen = "127.0.0.1:8740"
 public_address = "sppys://watch.example.org:443"
+max_connections_per_ip = 0   # everyone comes from the proxy's address
 ```
 
 Links then look like `sppys://watch.example.org:443/<token>`. The port has to be written

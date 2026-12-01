@@ -1,0 +1,59 @@
+//! Serving HTTP/1.1 on the connections the listener hands over. `axum::serve` cannot
+//! limit how long a request's headers may take: without that, a connection that sends
+//! half a request and stops holds its place for ever.
+
+use std::time::Duration;
+
+use axum::Router;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinSet;
+
+use crate::tls::Listener;
+
+/// Serve until `stop` fires; then every connection finishes its current request and
+/// closes (WebSockets end with the hub). The caller bounds how long that may take.
+pub async fn serve(
+    mut listener: Listener,
+    app: Router,
+    header_timeout: Duration,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let (stopping_tx, stopping) = watch::channel(false);
+    let mut conns = JoinSet::new();
+    loop {
+        tokio::select! {
+            (io, peer) = listener.accept() => {
+                let service = TowerToHyperService::new(app.clone());
+                let mut stopping = stopping.clone();
+                conns.spawn(async move {
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    builder.timer(TokioTimer::new()).header_read_timeout(header_timeout);
+                    let conn = builder.serve_connection(TokioIo::new(io), service).with_upgrades();
+                    tokio::pin!(conn);
+                    let result = tokio::select! {
+                        result = conn.as_mut() => result,
+                        () = stopped(&mut stopping) => {
+                            conn.as_mut().graceful_shutdown();
+                            conn.await
+                        }
+                    };
+                    if let Err(e) = result {
+                        tracing::debug!("connection from {peer} ended: {e}");
+                    }
+                });
+            }
+            Some(_) = conns.join_next(), if !conns.is_empty() => {}
+            _ = &mut stop => break,
+        }
+    }
+    let _ = stopping_tx.send(true);
+    while conns.join_next().await.is_some() {}
+}
+
+/// Returns once the server is stopping.
+async fn stopped(stopping: &mut watch::Receiver<bool>) {
+    // A dropped sender also means stopping.
+    let _ = stopping.wait_for(|s| *s).await;
+}

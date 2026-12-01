@@ -154,15 +154,9 @@ pub async fn start_with(
     };
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let app = http::router(state);
-    let listener = tls::Listener::new(listener, tls.acceptor)?;
-    let http_task = tokio::spawn(async move {
-        let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
-            let _ = stop_rx.await;
-        });
-        if let Err(e) = serve.await {
-            tracing::error!("http server error: {e}");
-        }
-    });
+    let listener = tls::Listener::new(listener, tls.acceptor, config.max_connections_per_ip)?;
+    let header_timeout = std::time::Duration::from_millis(config.header_timeout_ms);
+    let http_task = tokio::spawn(http::serve::serve(listener, app, header_timeout, stop_rx));
     tracing::info!("listening on {local_addr}");
     Ok(ServerHandle {
         local_addr,

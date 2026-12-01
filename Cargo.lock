@@ -4428,6 +4428,8 @@ dependencies = [
  "blake3",
  "directories",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "rand 0.10.3",
  "rcgen",
  "reqwest",

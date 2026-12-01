@@ -34,6 +34,9 @@ pub struct ServerConfig {
     /// Shown to everyone who joins, in their chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub motd: Option<String>,
+    /// Connections one address may have open at once; 0 = no limit (behind a proxy, all
+    /// come from the proxy's address).
+    pub max_connections_per_ip: usize,
     /// Undocumented; tests delay the background fingerprint pass with it.
     #[doc(hidden)]
     #[serde(skip_serializing_if = "is_zero")]
@@ -42,9 +45,18 @@ pub struct ServerConfig {
     #[doc(hidden)]
     #[serde(skip_serializing_if = "is_default_ping_timeout")]
     pub ping_timeout_ms: u64,
+    /// Undocumented; tests shorten it. How long a request's headers may take.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "is_default_header_timeout")]
+    pub header_timeout_ms: u64,
 }
 
 const DEFAULT_PING_TIMEOUT_MS: u64 = 10_000;
+const DEFAULT_HEADER_TIMEOUT_MS: u64 = 10_000;
+
+fn is_default_header_timeout(v: &u64) -> bool {
+    *v == DEFAULT_HEADER_TIMEOUT_MS
+}
 
 fn is_zero(v: &u64) -> bool {
     *v == 0
@@ -67,8 +79,10 @@ impl Default for ServerConfig {
             allow_remote_media_changes: true,
             media_root: None,
             motd: None,
+            max_connections_per_ip: 64,
             hash_delay_ms: 0,
             ping_timeout_ms: DEFAULT_PING_TIMEOUT_MS,
+            header_timeout_ms: DEFAULT_HEADER_TIMEOUT_MS,
         }
     }
 }

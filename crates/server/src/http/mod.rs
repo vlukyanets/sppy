@@ -1,6 +1,7 @@
 //! HTTP layer: one axum router on one port.
 
 mod media;
+pub mod serve;
 mod ws;
 
 pub use ws::{MAX_MESSAGE_BURST, MAX_PENDING_CONNECTIONS};

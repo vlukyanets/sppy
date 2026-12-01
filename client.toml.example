@@ -110,6 +110,8 @@ resume_grace_secs = 60
 stall_hold_secs = 10
 # How much video a player must have ahead before it counts as ready, in seconds.
 resume_buffer_secs = 10
+# Connections one address may have open at once; 0 = no limit.
+max_connections_per_ip = 64
 # Let someone who joined with the host link add and remove shared folders from their app.
 allow_remote_media_changes = true
 # Folders added from the app must be inside this one.

@@ -168,3 +168,63 @@ async fn flipping_ready_does_not_flood_the_others() {
     assert!(rooms <= 10, "carol got the room {rooms} times for 190 flips");
     server.shutdown().await;
 }
+
+/// Whether the server closes `s` within `secs` (it reads nothing more from it).
+async fn closed_within(s: &mut tokio::net::TcpStream, secs: u64) -> bool {
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8; 256];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(secs), s.read(&mut buf)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => return true,
+            Ok(Ok(_)) => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// A request whose headers never end does not hold its connection for ever: enough of
+/// them would use up what the server may have open, for everyone.
+#[tokio::test]
+async fn headers_that_never_end_are_cut_off() {
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config = sppy_server::ServerConfig { header_timeout_ms: 300, ..test_config() };
+    let server = start_server(dir.path(), config).await;
+    let mut s = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
+    s.write_all(b"GET /ws HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+    assert!(closed_within(&mut s, 3).await, "still open");
+    server.shutdown().await;
+}
+
+/// One address may hold only so many connections; the others still get in.
+#[tokio::test]
+async fn one_address_cannot_take_every_connection() {
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config = sppy_server::ServerConfig { max_connections_per_ip: 4, ..test_config() };
+    let server = start_server(dir.path(), config).await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(tokio::net::TcpStream::connect(server.local_addr).await.unwrap());
+    }
+    let mut extra = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
+    assert!(closed_within(&mut extra, 2).await, "a fifth connection is let in");
+    drop(held.pop());
+    // Once one is gone, a request gets through again.
+    let mut s = None;
+    for _ in 0..50 {
+        let mut c = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
+        c.write_all(b"GET /media/x HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        let mut buf = [0u8; 12];
+        use tokio::io::AsyncReadExt;
+        if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(500), c.read(&mut buf)).await
+            && n > 0
+        {
+            s = Some(String::from_utf8_lossy(&buf[..n]).into_owned());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(s.as_deref(), Some("HTTP/1.1 401"));
+    server.shutdown().await;
+}
