@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ServerError;
 
-const FILE_NAME: &str = "tokens.toml";
+pub const TOKENS_FILE: &str = "tokens.toml";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
@@ -26,7 +26,7 @@ pub fn generate_token() -> String {
 
 /// Load tokens, creating them on first start. Returns `(tokens, created)`.
 pub fn load_or_create(data_dir: &Path) -> Result<(Tokens, bool), ServerError> {
-    let path = data_dir.join(FILE_NAME);
+    let path = data_dir.join(TOKENS_FILE);
     match fs::read_to_string(&path) {
         Ok(text) => {
             let tokens = toml::from_str(&text)
@@ -65,7 +65,7 @@ pub fn token_eq(a: &str, b: &str) -> bool {
 fn save(data_dir: &Path, tokens: &Tokens) -> Result<(), ServerError> {
     fs::create_dir_all(data_dir)?;
     let text = toml::to_string(tokens).expect("tokens always serialize");
-    write_private_atomic(&data_dir.join(FILE_NAME), text.as_bytes())?;
+    write_private_atomic(&data_dir.join(TOKENS_FILE), text.as_bytes())?;
     Ok(())
 }
 

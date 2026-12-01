@@ -1,4 +1,5 @@
-//! The room actor: one task owns the `Room` and every participant's outbound channel.
+//! The room actor: one task owns the server's rooms and every participant's outbound
+//! channel. The rooms share the library; the main room's host is the server's admin.
 
 use sppy_common::config::MediaRoot;
 use std::collections::HashMap;
@@ -16,8 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::clock::ServerClock;
 use crate::library::Library;
 use crate::media::{SharedMedia, scan_with_fingerprints};
-use crate::room::{Effect, JoinRequest, JoinRole, Joined, Room};
-use crate::tokens;
+use crate::room::{Effect, JoinRequest, JoinRole, Joined, Room, RoomConfig};
+use crate::{rooms, tokens};
 
 const TICK: Duration = Duration::from_millis(250);
 const SAVE_MIN_INTERVAL_MS: u64 = 5_000;
@@ -25,24 +26,34 @@ const SAVE_PLAYING_INTERVAL_MS: u64 = 10_000;
 
 pub type Outbound = mpsc::UnboundedSender<ServerMsg>;
 
+/// A participant of one of the rooms: the room's index in the hub, and their id there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seat {
+    pub room: usize,
+    pub pid: ParticipantId,
+}
+
+/// The main room: the first, always there.
+const MAIN: usize = 0;
+
 pub enum HubInput {
     Join {
         auth: Auth,
         nickname: String,
         conn_id: u64,
         out: Outbound,
-        reply: oneshot::Sender<Result<ParticipantId, ServerMsg>>,
+        reply: oneshot::Sender<Result<Seat, ServerMsg>>,
     },
     Msg {
-        pid: ParticipantId,
+        seat: Seat,
         msg: ClientMsg,
     },
     Disconnected {
-        pid: ParticipantId,
+        seat: Seat,
         conn_id: u64,
     },
     Bye {
-        pid: ParticipantId,
+        seat: Seat,
     },
     Shutdown {
         done: oneshot::Sender<()>,
@@ -83,44 +94,108 @@ pub struct SharedTokens {
     pub invite: Arc<RwLock<String>>,
 }
 
-pub struct Hub {
-    room: Room,
-    clock: ServerClock,
-    data_dir: PathBuf,
-    tokens: SharedTokens,
+/// One room with its tokens, its participants' connections and its saving.
+pub struct RoomSlot {
+    pub room: Room,
+    /// Its tokens and state live here.
+    pub dir: PathBuf,
+    pub tokens: SharedTokens,
     conns: HashMap<ParticipantId, (u64, Outbound)>,
+    dirty: bool,
+    last_save_ms: Option<u64>,
+}
+
+impl RoomSlot {
+    pub fn new(room: Room, dir: PathBuf, tokens: SharedTokens) -> RoomSlot {
+        RoomSlot { room, dir, tokens, conns: HashMap::new(), dirty: false, last_save_ms: None }
+    }
+
+    fn invite(&self) -> String {
+        self.tokens.invite.read().expect("invite lock").clone()
+    }
+
+    fn hosts(&self) -> Vec<ParticipantId> {
+        self.conns.keys().copied().filter(|pid| self.room.is_host(*pid)).collect()
+    }
+
+    fn send(&self, to: ParticipantId, msg: ServerMsg) {
+        if let Some((_, out)) = self.conns.get(&to) {
+            let _ = out.send(msg);
+        }
+    }
+
+    fn apply(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Send { to, msg } => self.send(to, msg),
+                Effect::Broadcast { msg } => {
+                    for (_, out) in self.conns.values() {
+                        let _ = out.send(msg.clone());
+                    }
+                }
+                Effect::Close { to, reason } => {
+                    if let Some((_, out)) = self.conns.remove(&to) {
+                        let _ = out.send(ServerMsg::Closing { reason });
+                    }
+                }
+                Effect::Persist => self.dirty = true,
+            }
+        }
+    }
+
+    /// Debounced save: on change at most every 5 s; every 10 s while playing (position).
+    fn maybe_save(&mut self, now: u64) {
+        let since = self.last_save_ms.map(|t| now.saturating_sub(t));
+        let due = match since {
+            None => self.dirty,
+            Some(since) => {
+                (self.dirty && since >= SAVE_MIN_INTERVAL_MS)
+                    || (self.room.playback().is_playing() && since >= SAVE_PLAYING_INTERVAL_MS)
+            }
+        };
+        if due {
+            self.save(now);
+        }
+    }
+
+    fn save(&mut self, now: u64) {
+        match crate::persist::save_state(&self.dir, &self.room.persisted(now)) {
+            Ok(()) => {
+                self.dirty = false;
+                self.last_save_ms = Some(now);
+            }
+            Err(e) => tracing::error!("cannot save room state: {e}"),
+        }
+    }
+}
+
+pub struct Hub {
+    /// The main room first.
+    slots: Vec<RoomSlot>,
+    clock: ServerClock,
+    /// The library cache and the other rooms live here.
+    data_dir: PathBuf,
+    /// For rooms added while the server runs (`sppy-server room add`).
+    room_config: RoomConfig,
     media: Arc<SharedMedia>,
     folders: Folders,
     scan_generation: u64,
     self_tx: mpsc::UnboundedSender<HubInput>,
-    dirty: bool,
-    last_save_ms: Option<u64>,
 }
 
 impl Hub {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        room: Room,
+        slots: Vec<RoomSlot>,
         clock: ServerClock,
         data_dir: PathBuf,
-        tokens: SharedTokens,
+        room_config: RoomConfig,
         media: Arc<SharedMedia>,
         folders: Folders,
         self_tx: mpsc::UnboundedSender<HubInput>,
     ) -> Hub {
-        Hub {
-            room,
-            clock,
-            data_dir,
-            tokens,
-            conns: HashMap::new(),
-            media,
-            folders,
-            scan_generation: 0,
-            self_tx,
-            dirty: false,
-            last_save_ms: None,
-        }
+        assert!(!slots.is_empty(), "the main room is always there");
+        Hub { slots, clock, data_dir, room_config, media, folders, scan_generation: 0, self_tx }
     }
 
     /// Hash fingerprints / rescan in the background; the result comes back as `LibraryUpdated`.
@@ -163,10 +238,12 @@ impl Hub {
                 },
                 _ = tick.tick() => {
                     let now = self.clock.now_ms();
-                    let effects = self.room.tick(now);
-                    self.apply(effects);
+                    for slot in &mut self.slots {
+                        let effects = slot.room.tick(now);
+                        slot.apply(effects);
+                        slot.maybe_save(now);
+                    }
                     self.sync_sessions();
-                    self.maybe_save(now);
                 }
             }
         }
@@ -176,31 +253,23 @@ impl Hub {
         let now = self.clock.now_ms();
         match input {
             HubInput::Join { auth, nickname, conn_id, out, reply } => {
-                let result = match auth {
-                    // A link carries one token: the host token in it makes you the host.
-                    Auth::Host { token } | Auth::Invite { token }
-                        if tokens::token_eq(&token, &self.tokens.host) =>
-                    {
-                        self.room.join(now, self.join_request(nickname, JoinRole::Host))
-                    }
-                    Auth::Invite { token } if tokens::token_eq(&token, &self.invite()) => {
-                        self.room.join(now, self.join_request(nickname, JoinRole::Guest))
-                    }
-                    Auth::Resume { session_token } => self.room.resume(now, &session_token),
-                    Auth::Host { .. } | Auth::Invite { .. } => Err(ErrorCode::BadToken),
-                };
-                match result {
-                    Ok(Joined { participant_id, effects }) => {
+                match self.join(now, auth, nickname) {
+                    Ok((room, Joined { participant_id, effects })) => {
+                        let seat = Seat { room, pid: participant_id };
+                        let slot = &mut self.slots[room];
                         // A resumed participant may still have a stale connection: replace it.
-                        self.conns.insert(participant_id, (conn_id, out));
-                        let _ = reply.send(Ok(participant_id));
-                        self.apply(effects);
-                        if self.room.is_host(participant_id) {
-                            self.send(
+                        slot.conns.insert(participant_id, (conn_id, out));
+                        let _ = reply.send(Ok(seat));
+                        slot.apply(effects);
+                        if slot.room.is_host(participant_id) {
+                            slot.send(
                                 participant_id,
-                                ServerMsg::InviteToken { token: self.invite() },
+                                ServerMsg::InviteToken { token: slot.invite() },
                             );
-                            self.send(participant_id, self.folders_msg());
+                            if room == MAIN {
+                                let msg = self.folders_msg();
+                                self.slots[MAIN].send(participant_id, msg);
+                            }
                         }
                     }
                     Err(code) => {
@@ -209,18 +278,20 @@ impl Hub {
                     }
                 }
             }
-            HubInput::Msg { pid, msg } => {
-                if !self.conns.contains_key(&pid) {
+            HubInput::Msg { seat, msg } => {
+                let Some(slot) = self.slots.get_mut(seat.room) else { return };
+                if !slot.conns.contains_key(&seat.pid) {
                     return;
                 }
+                let pid = seat.pid;
                 match msg {
-                    ClientMsg::RotateInvite { req_id } => self.rotate_invite(pid, req_id),
+                    ClientMsg::RotateInvite { req_id } => self.rotate_invite(seat, req_id),
                     ClientMsg::GetLibrary => {
                         let roots = self.media.library.read().expect("library lock").tree();
-                        self.send(pid, ServerMsg::Library { roots });
+                        slot.send(pid, ServerMsg::Library { roots });
                     }
                     ClientMsg::AddMediaFolder { req_id, path, name } => {
-                        let result = self.check_change(pid).and_then(|()| {
+                        let result = self.check_change(seat).and_then(|()| {
                             let path = std::path::Path::new(&path);
                             match &self.folders.adding {
                                 Adding::Anywhere => {}
@@ -233,10 +304,10 @@ impl Hub {
                             roots.push(root);
                             Ok(roots)
                         });
-                        self.change_folders(pid, req_id, result);
+                        self.change_folders(seat, req_id, result);
                     }
                     ClientMsg::RemoveMediaFolder { req_id, name } => {
-                        let result = self.check_change(pid).and_then(|()| {
+                        let result = self.check_change(seat).and_then(|()| {
                             let mut roots = self.folders.roots.clone();
                             let before = roots.len();
                             roots.retain(|r| r.name != name);
@@ -247,33 +318,34 @@ impl Hub {
                             }
                             Ok(roots)
                         });
-                        self.change_folders(pid, req_id, result);
+                        self.change_folders(seat, req_id, result);
                     }
                     ClientMsg::RescanLibrary { req_id } => {
-                        if self.room.is_host(pid) {
+                        if self.is_admin(seat) {
                             self.spawn_scan();
                         } else {
-                            let effects = self.room.denied(pid, req_id, ErrorCode::NotHost);
-                            self.apply(effects);
+                            self.deny(seat, req_id, ErrorCode::NotHost);
                         }
                     }
                     msg => {
-                        let effects = self.room.command(now, pid, msg);
-                        self.apply(effects);
+                        let effects = slot.room.command(now, pid, msg);
+                        slot.apply(effects);
                     }
                 }
             }
-            HubInput::Disconnected { pid, conn_id } => {
-                if self.conns.get(&pid).is_some_and(|(id, _)| *id == conn_id) {
-                    self.conns.remove(&pid);
-                    let effects = self.room.disconnected(now, pid);
-                    self.apply(effects);
+            HubInput::Disconnected { seat, conn_id } => {
+                let Some(slot) = self.slots.get_mut(seat.room) else { return };
+                if slot.conns.get(&seat.pid).is_some_and(|(id, _)| *id == conn_id) {
+                    slot.conns.remove(&seat.pid);
+                    let effects = slot.room.disconnected(now, seat.pid);
+                    slot.apply(effects);
                 }
             }
-            HubInput::Bye { pid } => {
-                self.conns.remove(&pid);
-                let effects = self.room.leave(now, pid);
-                self.apply(effects);
+            HubInput::Bye { seat } => {
+                let Some(slot) = self.slots.get_mut(seat.room) else { return };
+                slot.conns.remove(&seat.pid);
+                let effects = slot.room.leave(now, seat.pid);
+                slot.apply(effects);
             }
             HubInput::SetMediaFolders(roots) => self.set_folders(roots),
             HubInput::LibraryUpdated { generation, library: lib } => {
@@ -283,17 +355,92 @@ impl Hub {
                 let infos = lib.file_infos();
                 let roots = lib.tree();
                 *self.media.library.write().expect("library lock") = lib;
-                let effects = self.room.set_library(now, infos);
-                self.apply(effects);
-                self.apply(vec![Effect::Broadcast { msg: ServerMsg::Library { roots } }]);
+                for slot in &mut self.slots {
+                    let effects = slot.room.set_library(now, infos.clone());
+                    slot.apply(effects);
+                    let msg = ServerMsg::Library { roots: roots.clone() };
+                    slot.apply(vec![Effect::Broadcast { msg }]);
+                }
             }
             HubInput::Shutdown { .. } => unreachable!("handled in run"),
         }
     }
 
-    /// Hosts may change folders only when the server allows it.
-    fn check_change(&self, pid: ParticipantId) -> Result<(), ErrorCode> {
-        if !self.room.is_host(pid) {
+    /// The room whose link carries `auth`, and the join to it. A token no room knows may
+    /// belong to a room added since the start: the rooms are looked for once more.
+    fn join(
+        &mut self,
+        now: u64,
+        auth: Auth,
+        nickname: String,
+    ) -> Result<(usize, Joined), ErrorCode> {
+        if let Auth::Resume { session_token } = &auth {
+            for (i, slot) in self.slots.iter_mut().enumerate() {
+                match slot.room.resume(now, session_token) {
+                    Err(ErrorCode::SessionExpired) => continue,
+                    other => return other.map(|joined| (i, joined)),
+                }
+            }
+            return Err(ErrorCode::SessionExpired);
+        }
+        let found = |slots: &[RoomSlot], auth: &Auth| {
+            slots.iter().enumerate().find_map(|(i, slot)| match auth {
+                // A link carries one token: the host token in it makes you the host.
+                Auth::Host { token } | Auth::Invite { token }
+                    if tokens::token_eq(token, &slot.tokens.host) =>
+                {
+                    Some((i, JoinRole::Host))
+                }
+                Auth::Invite { token } if tokens::token_eq(token, &slot.invite()) => {
+                    Some((i, JoinRole::Guest))
+                }
+                _ => None,
+            })
+        };
+        let place = match found(&self.slots, &auth) {
+            Some(place) => Some(place),
+            None => {
+                self.open_new_rooms();
+                found(&self.slots, &auth)
+            }
+        };
+        let (i, role) = place.ok_or(ErrorCode::BadToken)?;
+        let request = JoinRequest { nickname, role, session_token: tokens::generate_token() };
+        self.slots[i].room.join(now, request).map(|joined| (i, joined))
+    }
+
+    /// Open the rooms added (`sppy-server room add`) since they were last looked for.
+    fn open_new_rooms(&mut self) {
+        for name in rooms::list(&self.data_dir) {
+            let id = sppy_proto::RoomId(name.clone());
+            if self.slots.iter().any(|s| s.room.state().room_id == id) {
+                continue;
+            }
+            let dir = rooms::room_dir(&self.data_dir, &name);
+            match open_room(&dir, RoomConfig { room_id: id, ..self.room_config.clone() }) {
+                Ok(slot) => {
+                    tracing::info!("room {name} opened");
+                    self.slots.push(slot);
+                }
+                Err(e) => tracing::warn!("cannot open room {name}: {e}"),
+            }
+        }
+    }
+
+    /// The main room's host: changes the shared folders and rescans the library.
+    fn is_admin(&self, seat: Seat) -> bool {
+        seat.room == MAIN && self.slots[MAIN].room.is_host(seat.pid)
+    }
+
+    fn deny(&mut self, seat: Seat, req_id: sppy_proto::ReqId, code: ErrorCode) {
+        let slot = &mut self.slots[seat.room];
+        let effects = slot.room.denied(seat.pid, req_id, code);
+        slot.apply(effects);
+    }
+
+    /// The admin may change folders only when the server allows it.
+    fn check_change(&self, seat: Seat) -> Result<(), ErrorCode> {
+        if !self.is_admin(seat) {
             return Err(ErrorCode::NotHost);
         }
         if !self.folders.editable {
@@ -305,7 +452,7 @@ impl Hub {
     /// Save the new folder list (if there is a config file), then use it.
     fn change_folders(
         &mut self,
-        pid: ParticipantId,
+        seat: Seat,
         req_id: sppy_proto::ReqId,
         roots: Result<Vec<MediaRoot>, ErrorCode>,
     ) {
@@ -318,10 +465,7 @@ impl Hub {
         });
         match saved {
             Ok(roots) => self.set_folders(roots),
-            Err(code) => {
-                let effects = self.room.denied(pid, req_id, code);
-                self.apply(effects);
-            }
+            Err(code) => self.deny(seat, req_id, code),
         }
     }
 
@@ -330,10 +474,9 @@ impl Hub {
         self.folders.roots = roots;
         self.spawn_scan();
         let msg = self.folders_msg();
-        let hosts: Vec<ParticipantId> =
-            self.conns.keys().copied().filter(|pid| self.room.is_host(*pid)).collect();
-        for pid in hosts {
-            self.send(pid, msg.clone());
+        let main = &self.slots[MAIN];
+        for pid in main.hosts() {
+            main.send(pid, msg.clone());
         }
     }
 
@@ -358,103 +501,59 @@ impl Hub {
         ServerMsg::MediaFolders { folders, editable: self.folders.editable, adding }
     }
 
-    /// Keep the `/media` token set equal to the room's sessions.
+    /// Keep the `/media` token set equal to the sessions of all rooms.
     fn sync_sessions(&self) {
         let current: std::collections::HashSet<String> =
-            self.room.session_tokens().map(str::to_owned).collect();
+            self.slots.iter().flat_map(|s| s.room.session_tokens().map(str::to_owned)).collect();
         let mut shared = self.media.sessions.write().expect("sessions lock");
         if *shared != current {
             *shared = current;
         }
     }
 
-    fn join_request(&self, nickname: String, role: JoinRole) -> JoinRequest {
-        JoinRequest { nickname, role, session_token: tokens::generate_token() }
-    }
-
-    fn invite(&self) -> String {
-        self.tokens.invite.read().expect("invite lock").clone()
-    }
-
-    fn rotate_invite(&mut self, pid: ParticipantId, req_id: u32) {
-        if !self.room.is_host(pid) {
-            let effects = self.room.denied(pid, req_id, ErrorCode::NotHost);
-            self.apply(effects);
+    fn rotate_invite(&mut self, seat: Seat, req_id: u32) {
+        let slot = &mut self.slots[seat.room];
+        if !slot.room.is_host(seat.pid) {
+            self.deny(seat, req_id, ErrorCode::NotHost);
             return;
         }
-        match tokens::rotate_invite(&self.data_dir) {
+        match tokens::rotate_invite(&slot.dir) {
             Ok(t) => {
-                *self.tokens.invite.write().expect("invite lock") = t.invite.clone();
-                let hosts: Vec<ParticipantId> =
-                    self.conns.keys().copied().filter(|p| self.room.is_host(*p)).collect();
-                for h in hosts {
-                    self.send(h, ServerMsg::InviteToken { token: t.invite.clone() });
+                *slot.tokens.invite.write().expect("invite lock") = t.invite.clone();
+                for h in slot.hosts() {
+                    slot.send(h, ServerMsg::InviteToken { token: t.invite.clone() });
                 }
             }
             Err(e) => {
                 tracing::error!("cannot rotate invite token: {e}");
-                let effects = self.room.denied(pid, req_id, ErrorCode::InvalidRequest);
-                self.apply(effects);
+                self.deny(seat, req_id, ErrorCode::InvalidRequest);
             }
-        }
-    }
-
-    fn apply(&mut self, effects: Vec<Effect>) {
-        for effect in effects {
-            match effect {
-                Effect::Send { to, msg } => self.send(to, msg),
-                Effect::Broadcast { msg } => {
-                    for (_, out) in self.conns.values() {
-                        let _ = out.send(msg.clone());
-                    }
-                }
-                Effect::Close { to, reason } => {
-                    if let Some((_, out)) = self.conns.remove(&to) {
-                        let _ = out.send(ServerMsg::Closing { reason });
-                    }
-                }
-                Effect::Persist => self.dirty = true,
-            }
-        }
-    }
-
-    fn send(&self, to: ParticipantId, msg: ServerMsg) {
-        if let Some((_, out)) = self.conns.get(&to) {
-            let _ = out.send(msg);
-        }
-    }
-
-    /// Debounced save: on change at most every 5 s; every 10 s while playing (position).
-    fn maybe_save(&mut self, now: u64) {
-        let since = self.last_save_ms.map(|t| now.saturating_sub(t));
-        let due = match since {
-            None => self.dirty,
-            Some(since) => {
-                (self.dirty && since >= SAVE_MIN_INTERVAL_MS)
-                    || (self.room.playback().is_playing() && since >= SAVE_PLAYING_INTERVAL_MS)
-            }
-        };
-        if due {
-            self.save(now);
-        }
-    }
-
-    fn save(&mut self, now: u64) {
-        match crate::persist::save_state(&self.data_dir, &self.room.persisted(now)) {
-            Ok(()) => {
-                self.dirty = false;
-                self.last_save_ms = Some(now);
-            }
-            Err(e) => tracing::error!("cannot save room state: {e}"),
         }
     }
 
     fn shutdown(&mut self) {
-        self.save(self.clock.now_ms());
-        for (_, (_, out)) in self.conns.drain() {
-            let _ = out.send(ServerMsg::Closing { reason: CloseReason::ServerShutdown });
+        let now = self.clock.now_ms();
+        for slot in &mut self.slots {
+            slot.save(now);
+            for (_, (_, out)) in slot.conns.drain() {
+                let _ = out.send(ServerMsg::Closing { reason: CloseReason::ServerShutdown });
+            }
         }
     }
+}
+
+/// A room from its directory: its tokens and its saved state.
+pub fn open_room(
+    dir: &std::path::Path,
+    config: RoomConfig,
+) -> Result<RoomSlot, crate::ServerError> {
+    let (t, _) = tokens::load_or_create(dir)?;
+    let room = match crate::persist::load_state(dir) {
+        Some(saved) => Room::restore(config, saved),
+        None => Room::new(config),
+    };
+    let shared = SharedTokens { host: t.host, invite: Arc::new(RwLock::new(t.invite)) };
+    Ok(RoomSlot::new(room, dir.to_path_buf(), shared))
 }
 
 fn reject_message(code: &ErrorCode) -> String {

@@ -263,6 +263,21 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 3. Restart A's app and host again → the same pin: old links still work.
 4. A plain `sppy://<address>:8740/<token>` link to the same server still connects.
 
+## Manual: several rooms
+
+1. `sppy-server room add movies` → links for room movies. Start the server: it prints the
+   main room's links and then room movies'.
+2. A joins with the main invite link, B with movies' → B's window shows "room movies" at
+   the top, A's nothing. A playlist change in one room does not show in the other; the
+   library is the same in both.
+3. B with movies' host link: Settings → *Server folders* offers no way to add (not the
+   admin); A with the main host link can add and remove folders, and both rooms see the
+   new files.
+4. While the server runs: `sppy-server room add late` → its invite link joins at once.
+5. Restart the server → both rooms have their playlists and positions back.
+6. `sppy-server room remove movies` → after a restart its links are refused ("This invite
+   link is not valid any more").
+
 ## Manual: behind a TLS proxy
 
 1. Run the server with `listen = "127.0.0.1:8740"` and

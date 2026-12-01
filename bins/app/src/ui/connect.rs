@@ -120,6 +120,11 @@ fn custom_host_edit(app: &mut SppyApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The room's name when the server has several and this is not the main one.
+fn room_name(room: &sppy_proto::RoomState) -> Option<&str> {
+    (room.room_id != sppy_proto::RoomId::main()).then_some(room.room_id.0.as_str())
+}
+
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let online = matches!(snap.connection, ConnState::Connected | ConnState::Reconnecting { .. });
     if online {
@@ -129,6 +134,10 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             ui.colored_label(color, "●");
             ui.label(egui::RichText::new(&app.ui.nickname).strong());
             ui.label(egui::RichText::new(state_text(&snap.connection)).color(theme::MUTED));
+            if let Some(name) = snap.room.as_ref().and_then(room_name) {
+                theme::pill(ui, format!("room {name}"), theme::ACCENT)
+                    .on_hover_text("One of the rooms on this server");
+            }
             if app.host.is_none() && unencrypted(&app.ui.address) {
                 unencrypted_badge(ui);
             }
@@ -371,6 +380,35 @@ mod tests {
             ),
             "{sent:?}"
         );
+    }
+
+    /// On a server with several rooms, the room's name is in view (the main one goes
+    /// without saying).
+    #[test]
+    fn the_room_is_named_unless_it_is_the_main_one() {
+        use sppy_client_core::api::Snapshot;
+        use sppy_proto::*;
+        for (id, named) in [(RoomId("movies".into()), true), (RoomId::main(), false)] {
+            let mut app = testing::app(testing::config());
+            let room = RoomState {
+                room_id: id,
+                participants: vec![],
+                control_mode: ControlMode::Everyone,
+                lag_policy: LagPolicy::default(),
+                ready_check: false,
+                repeat: Repeat::Off,
+                playlist: vec![],
+                settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+            };
+            let snap = Snapshot {
+                connection: ConnState::Connected,
+                room: Some(room),
+                ..Snapshot::default()
+            };
+            app.ends.state.send(snap).unwrap();
+            app.harness.run();
+            assert_eq!(app.harness.query_by_label("room movies").is_some(), named);
+        }
     }
 
     #[test]

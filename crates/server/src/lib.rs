@@ -11,6 +11,7 @@ pub mod paths;
 mod persist;
 mod rate;
 pub mod room;
+pub mod rooms;
 pub mod tls;
 pub mod tokens;
 
@@ -27,8 +28,7 @@ pub use error::ServerError;
 pub use http::{MAX_MESSAGE_BURST, MAX_PENDING_CONNECTIONS};
 
 use crate::clock::ServerClock;
-use crate::hub::{Hub, HubInput, SharedTokens};
-use crate::room::Room;
+use crate::hub::{Hub, HubInput};
 
 const HTTP_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -94,8 +94,15 @@ pub async fn start_with(
     data_dir: PathBuf,
     options: StartOptions,
 ) -> Result<ServerHandle, ServerError> {
-    // Not logged: the app shows the links, sppy-server prints them on every start.
-    let (tokens, _) = tokens::load_or_create(&data_dir)?;
+    // Tokens are not logged: the app shows the links, sppy-server prints them on every start.
+    let room_config = config::room_config(&config, sppy_proto::RoomId::main());
+    let mut slots = vec![hub::open_room(&data_dir, room_config.clone())?];
+    for name in rooms::list(&data_dir) {
+        let id = sppy_proto::RoomId(name.clone());
+        let dir = rooms::room_dir(&data_dir, &name);
+        slots.push(hub::open_room(&dir, room::RoomConfig { room_id: id, ..room_config.clone() })?);
+    }
+    let main_tokens = slots[0].tokens.clone();
     let tls = tls::load_or_create(&data_dir)?;
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
@@ -103,27 +110,23 @@ pub async fn start_with(
     let local_addr = listener.local_addr()?;
 
     let clock = ServerClock::new();
-    let invite = Arc::new(RwLock::new(tokens.invite.clone()));
-    let shared = SharedTokens { host: tokens.host.clone(), invite: invite.clone() };
-    let mut room = match persist::load_state(&data_dir) {
-        Some(saved) => Room::restore(config::room_config(&config), saved),
-        None => Room::new(config::room_config(&config)),
-    };
     // Quick scan now (no hashing); fingerprints follow in the background.
     let roots = config.media.clone();
     let library = tokio::task::spawn_blocking(move || library::Library::scan(&roots))
         .await
         .map_err(|e| ServerError::State(format!("library scan failed: {e}")))?;
-    let _ = room.set_library(clock.now_ms(), library.file_infos());
+    for slot in &mut slots {
+        let _ = slot.room.set_library(clock.now_ms(), library.file_infos());
+    }
     let media =
         Arc::new(media::SharedMedia { library: RwLock::new(library), ..Default::default() });
 
     let (hub_tx, hub_rx) = mpsc::unbounded_channel();
     let mut hub = Hub::new(
-        room,
+        slots,
         clock,
         data_dir,
-        shared,
+        room_config,
         media.clone(),
         hub::Folders {
             roots: config.media.clone(),
@@ -163,9 +166,9 @@ pub async fn start_with(
     tracing::info!("listening on {local_addr}");
     Ok(ServerHandle {
         local_addr,
-        host_token: tokens.host,
+        host_token: main_tokens.host,
         cert_pin: tls.pin,
-        invite,
+        invite: main_tokens.invite,
         hub: hub_tx,
         stop_http: stop_tx,
         http_task,

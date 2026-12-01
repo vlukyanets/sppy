@@ -87,10 +87,10 @@ async fn connection(socket: WebSocket, state: AppState, pending: OwnedSemaphoreP
         close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ServerShutdown }).await;
         return;
     }
-    let pid = match reply_rx.await {
-        Ok(Ok(pid)) => {
+    let seat = match reply_rx.await {
+        Ok(Ok(seat)) => {
             drop(pending);
-            pid
+            seat
         }
         Ok(Err(reject)) => {
             close_with(&mut sink, reject).await;
@@ -113,7 +113,7 @@ async fn connection(socket: WebSocket, state: AppState, pending: OwnedSemaphoreP
                 Some(msg) => {
                     let closing = matches!(msg, ServerMsg::Closing { .. });
                     if !send_within(&mut sink, &msg, ping_timeout).await {
-                        tracing::info!(participant = pid.0, "not reading; disconnecting");
+                        tracing::info!(room = seat.room, participant = seat.pid.0, "not reading; disconnecting");
                         break;
                     }
                     if closing {
@@ -126,7 +126,7 @@ async fn connection(socket: WebSocket, state: AppState, pending: OwnedSemaphoreP
             frame = stream.next() => {
                 let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 if frame.is_some() && !rate.try_take(elapsed) {
-                    tracing::warn!(participant = pid.0, "too many messages; disconnecting");
+                    tracing::warn!(room = seat.room, participant = seat.pid.0, "too many messages; disconnecting");
                     close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ProtocolError }).await;
                     break;
                 }
@@ -141,7 +141,7 @@ async fn connection(socket: WebSocket, state: AppState, pending: OwnedSemaphoreP
                     }
                     Ok(ClientMsg::Bye) => {
                         said_bye = true;
-                        let _ = state.hub.send(HubInput::Bye { pid });
+                        let _ = state.hub.send(HubInput::Bye { seat });
                         break;
                     }
                     Ok(ClientMsg::Hello { .. }) | Err(_) => {
@@ -149,7 +149,7 @@ async fn connection(socket: WebSocket, state: AppState, pending: OwnedSemaphoreP
                         break;
                     }
                     Ok(msg) => {
-                        let _ = state.hub.send(HubInput::Msg { pid, msg });
+                        let _ = state.hub.send(HubInput::Msg { seat, msg });
                     }
                 },
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
@@ -157,12 +157,12 @@ async fn connection(socket: WebSocket, state: AppState, pending: OwnedSemaphoreP
                 }
             },
             _ = tokio::time::sleep_until(deadline) => {
-                tracing::info!(participant = pid.0, "ping timeout");
+                tracing::info!(room = seat.room, participant = seat.pid.0, "ping timeout");
                 break;
             }
         }
     }
     if !said_bye {
-        let _ = state.hub.send(HubInput::Disconnected { pid, conn_id });
+        let _ = state.hub.send(HubInput::Disconnected { seat, conn_id });
     }
 }

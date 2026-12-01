@@ -26,12 +26,49 @@ struct Cli {
 enum Command {
     /// Run the server (default).
     Run,
-    /// Print the host and invite tokens.
-    PrintTokens,
+    /// Print the host and invite tokens and links.
+    PrintTokens {
+        /// Of this room instead of the main one.
+        #[arg(long)]
+        room: Option<String>,
+    },
     /// Generate a new host token.
-    RotateHostToken,
+    RotateHostToken {
+        /// Of this room instead of the main one.
+        #[arg(long)]
+        room: Option<String>,
+    },
     /// Generate a new invite token.
-    RotateInvite,
+    RotateInvite {
+        /// Of this room instead of the main one.
+        #[arg(long)]
+        room: Option<String>,
+    },
+    /// Rooms besides the main one: each has its own links, people and playlist; all share
+    /// the media folders, which only the main room's host changes.
+    #[command(subcommand)]
+    Room(RoomCommand),
+}
+
+#[derive(Subcommand)]
+enum RoomCommand {
+    /// List the rooms with their links.
+    List,
+    /// Add a room (letters, digits, - and _); a running server opens it at once.
+    Add { name: String },
+    /// Remove a room: its links stop working, its playlist is gone.
+    Remove { name: String },
+}
+
+/// The directory of `room` (the main one when `None`), which must exist.
+fn room_dir(data_dir: &Path, room: Option<&str>) -> anyhow::Result<PathBuf> {
+    match room {
+        None | Some(sppy_server::rooms::MAIN) => Ok(data_dir.to_path_buf()),
+        Some(name) if sppy_server::rooms::list(data_dir).iter().any(|r| r == name) => {
+            Ok(sppy_server::rooms::room_dir(data_dir, name))
+        }
+        Some(name) => anyhow::bail!("no room {name:?} (see: sppy-server room list)"),
+    }
 }
 
 fn load_config(path: &Path) -> anyhow::Result<ServerConfig> {
@@ -62,8 +99,30 @@ fn links(
     (link(&t.invite), link(&t.host))
 }
 
-fn print_tokens(config: &ServerConfig, t: &tokens::Tokens, pin: &str) {
+/// The tokens and links of one room, headed by its name unless it is the main one.
+fn print_room(config: &ServerConfig, room: Option<&str>, t: &tokens::Tokens, pin: &str) {
+    if let Some(name) = room.filter(|r| *r != sppy_server::rooms::MAIN) {
+        println!("Room {name}:");
+    }
     print!("{}", tokens_text(config, t, link::first_non_loopback_ip(), Some(pin)));
+}
+
+fn print_address_hint(config: &ServerConfig) {
+    if config.public_address.is_none() {
+        println!();
+        println!("If others reach this server by another name or address (e.g. a Tailscale");
+        println!("name), set public_address in the config to put it into the links.");
+    }
+}
+
+/// Every room besides the main one, with its links.
+fn print_other_rooms(config: &ServerConfig, data_dir: &Path, pin: &str) -> anyhow::Result<()> {
+    for name in sppy_server::rooms::list(data_dir) {
+        let dir = sppy_server::rooms::room_dir(data_dir, &name);
+        println!();
+        print_room(config, Some(&name), &tokens::load_or_create(&dir)?.0, pin);
+    }
+    Ok(())
 }
 
 fn tokens_text(
@@ -73,19 +132,12 @@ fn tokens_text(
     pin: Option<&str>,
 ) -> String {
     let (invite, host) = links(config, t, ip, pin);
-    let mut text = format!(
+    format!(
         "invite token: {}\nhost token:   {}\n\n\
          Invite link (for friends):  {invite}\n\
          Host link (keep it secret): {host}\n",
         t.invite, t.host
-    );
-    if config.public_address.is_none() {
-        text.push_str(
-            "\nIf others reach this server by another name or address (e.g. a Tailscale\n\
-             name), set public_address in the config to put it into the links.\n",
-        );
-    }
-    text
+    )
 }
 
 #[tokio::main]
@@ -100,17 +152,42 @@ async fn main() -> anyhow::Result<()> {
     let config_path = cli.config.unwrap_or_else(paths::default_config_path);
     let config = load_config(&config_path)?;
     match cli.command.unwrap_or(Command::Run) {
-        Command::PrintTokens => {
-            let pin = tls::load_or_create(&data_dir)?.pin;
-            print_tokens(&config, &tokens::load_or_create(&data_dir)?.0, &pin)
+        Command::PrintTokens { room } => {
+            let (dir, pin) =
+                (room_dir(&data_dir, room.as_deref())?, tls::load_or_create(&data_dir)?.pin);
+            print_room(&config, room.as_deref(), &tokens::load_or_create(&dir)?.0, &pin);
+            print_address_hint(&config);
         }
-        Command::RotateHostToken => {
-            let pin = tls::load_or_create(&data_dir)?.pin;
-            print_tokens(&config, &tokens::rotate_host(&data_dir)?, &pin)
+        Command::RotateHostToken { room } => {
+            let (dir, pin) =
+                (room_dir(&data_dir, room.as_deref())?, tls::load_or_create(&data_dir)?.pin);
+            print_room(&config, room.as_deref(), &tokens::rotate_host(&dir)?, &pin);
+            print_address_hint(&config);
         }
-        Command::RotateInvite => {
+        Command::RotateInvite { room } => {
+            let (dir, pin) =
+                (room_dir(&data_dir, room.as_deref())?, tls::load_or_create(&data_dir)?.pin);
+            print_room(&config, room.as_deref(), &tokens::rotate_invite(&dir)?, &pin);
+            print_address_hint(&config);
+        }
+        Command::Room(RoomCommand::List) => {
+            if sppy_server::rooms::list(&data_dir).is_empty() {
+                println!("No rooms besides the main one. Add one: sppy-server room add <name>");
+            } else {
+                let pin = tls::load_or_create(&data_dir)?.pin;
+                print_other_rooms(&config, &data_dir, &pin)?;
+                print_address_hint(&config);
+            }
+        }
+        Command::Room(RoomCommand::Add { name }) => {
+            let t = sppy_server::rooms::add(&data_dir, &name)?;
             let pin = tls::load_or_create(&data_dir)?.pin;
-            print_tokens(&config, &tokens::rotate_invite(&data_dir)?, &pin)
+            print_room(&config, Some(&name), &t, &pin);
+            print_address_hint(&config);
+        }
+        Command::Room(RoomCommand::Remove { name }) => {
+            sppy_server::rooms::remove(&data_dir, &name)?;
+            println!("Room {name} removed. A running server keeps it until it restarts.");
         }
         Command::Run => {
             // Folders the host adds or removes from the app are saved into this file.
@@ -118,13 +195,15 @@ async fn main() -> anyhow::Result<()> {
                 config_file: Some(config_path),
                 require_media_root: true,
             };
-            let shown = config.clone();
+            let (shown, data_dir_shown) = (config.clone(), data_dir.clone());
             let handle = sppy_server::start_with(config, data_dir, options).await?;
             // Every start, not only the first: the links are how anyone gets in.
             let tokens =
                 tokens::Tokens { host: handle.host_token.clone(), invite: handle.invite_token() };
             let shown = ServerConfig { listen: handle.local_addr, ..shown };
-            print_tokens(&shown, &tokens, &handle.cert_pin);
+            print_room(&shown, None, &tokens, &handle.cert_pin);
+            print_other_rooms(&shown, &data_dir_shown, &handle.cert_pin)?;
+            print_address_hint(&shown);
             tokio::signal::ctrl_c().await.context("cannot wait for Ctrl-C")?;
             tracing::info!("shutting down");
             handle.shutdown().await;

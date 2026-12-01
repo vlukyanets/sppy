@@ -3,6 +3,7 @@ use sppy_proto::*;
 
 pub(super) fn config() -> RoomConfig {
     RoomConfig {
+        room_id: RoomId::main(),
         max_participants: 8,
         resume_grace_ms: 60_000,
         settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },

@@ -69,3 +69,49 @@ fn every_later_start_prints_the_links_again() {
     assert_eq!(addr.token.as_deref(), Some(invite.as_str()), "{link}");
     assert_ne!(addr.port, 0, "the port the server got, not 0: {link}");
 }
+
+fn run_cli(dir: &Path, args: &[&str]) -> (bool, String) {
+    let out = server(dir).args(args).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
+    (out.status.success(), text)
+}
+
+fn invite_links(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("Invite link (for friends):"))
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
+/// Rooms are added, listed and removed from the command line; each has its own links,
+/// and the server prints them all on start.
+#[test]
+fn rooms_from_the_command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    local_config(dir.path());
+    let (ok, added) = run_cli(dir.path(), &["room", "add", "movies"]);
+    assert!(ok, "{added}");
+    let movies = invite_links(&added);
+    assert_eq!(movies.len(), 1, "{added}");
+    let (ok, again) = run_cli(dir.path(), &["room", "add", "movies"]);
+    assert!(!ok && again.contains("already exists"), "{again}");
+
+    let (_, list) = run_cli(dir.path(), &["room", "list"]);
+    assert!(list.contains("movies") && invite_links(&list).contains(&movies[0]), "{list}");
+    let (_, printed) = run_cli(dir.path(), &["print-tokens", "--room", "movies"]);
+    assert_eq!(invite_links(&printed), movies, "{printed}");
+    let (_, rotated) = run_cli(dir.path(), &["rotate-invite", "--room", "movies"]);
+    assert_ne!(invite_links(&rotated), movies, "a new invite for that room");
+
+    // Without --room: the main room.
+    let token = |link: &str| sppy_common::link::parse_address(link).unwrap().token;
+    let link = invite_link_printed_by_run(dir.path());
+    let (_, main) = run_cli(dir.path(), &["print-tokens"]);
+    let main = invite_links(&main);
+    assert_eq!((main.len(), token(&main[0])), (1, token(&link)));
+
+    let (ok, removed) = run_cli(dir.path(), &["room", "remove", "movies"]);
+    assert!(ok, "{removed}");
+    let (_, list) = run_cli(dir.path(), &["room", "list"]);
+    assert!(!list.contains("movies"), "{list}");
+}

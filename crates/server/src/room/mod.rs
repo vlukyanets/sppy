@@ -33,6 +33,8 @@ const CHAT_REFILL_MS: u64 = 1000;
 /// Static room configuration, derived from the server config.
 #[derive(Debug, Clone)]
 pub struct RoomConfig {
+    /// Which room of the server this is.
+    pub room_id: RoomId,
     pub max_participants: usize,
     pub resume_grace_ms: u64,
     pub settings: RoomSettings,
@@ -114,7 +116,7 @@ impl Room {
     /// Snapshot of the room as sent to clients.
     pub fn state(&self) -> RoomState {
         RoomState {
-            room_id: RoomId::main(),
+            room_id: self.config.room_id.clone(),
             participants: self.members.iter().map(|m| m.info.clone()).collect(),
             control_mode: self.control_mode,
             lag_policy: self.lag_policy,

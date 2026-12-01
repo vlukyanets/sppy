@@ -182,6 +182,23 @@ instead (the host token in place of the invite token) makes you the host: you co
 room and manage the shared folders in ⚙ Settings → *Server folders*. Keep that link private. Other commands: `rotate-invite`, `rotate-host-token`.
 State (tokens, the certificate, playlist, position) lives in `~/.local/share/sppy/server/`.
 
+### Several rooms
+
+One server can hold several rooms, each with its own links, people, playlist and position;
+all of them share the media folders. The first one is the main room; add others with:
+
+```sh
+sppy-server room add movies       # prints the room's invite and host links
+sppy-server room list             # every other room with its links
+sppy-server room remove movies    # its links stop working, its playlist is gone
+sppy-server print-tokens --room movies   # also rotate-invite / rotate-host-token --room
+```
+
+A running server opens a new room as soon as someone uses its link; a removed room goes
+away when the server restarts. The host of a room controls that room; only the main room's
+host link changes the server's media folders (⚙ Settings → *Server folders*). The app
+shows the room's name at the top. *Become host* in the app always has one room.
+
 Built-in limits keep one participant from spoiling the room for the others: the playlist
 holds up to 1000 items, chat allows a burst of 10 messages and then one a second, a
 connection that floods the server with messages or stops reading is dropped, and at

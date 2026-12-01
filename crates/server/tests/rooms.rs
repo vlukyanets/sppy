@@ -1,0 +1,147 @@
+//! Several rooms on one server: each with its own links, people, playlist and state; the
+//! library is shared, and only the main room's host (the admin link) changes its folders.
+
+mod common;
+
+use common::*;
+use sppy_proto::*;
+use sppy_server::{MediaRoot, ServerConfig, rooms};
+
+fn invite(t: &sppy_server::tokens::Tokens) -> Auth {
+    Auth::Invite { token: t.invite.clone() }
+}
+
+fn host(t: &sppy_server::tokens::Tokens) -> Auth {
+    Auth::Host { token: t.host.clone() }
+}
+
+fn item_urls(room: &RoomState) -> Vec<String> {
+    room.playlist
+        .iter()
+        .filter_map(|i| match &i.source {
+            Source::Url { url } => Some(url.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn rooms_are_kept_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = rooms::add(dir.path(), "movies").unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let main_invite = Auth::Invite { token: server.invite_token() };
+
+    let (mut a, wa) = TestClient::join(server.local_addr, main_invite, "ann").await;
+    let (mut b, wb) = TestClient::join(server.local_addr, invite(&movies), "ann").await;
+    assert_eq!(wa.room.room_id, RoomId::main());
+    assert_eq!(wb.room.room_id, RoomId("movies".into()), "the same nickname in another room");
+
+    let req = b.req();
+    b.send(ClientMsg::PlaylistAdd {
+        req_id: req,
+        sources: vec![Source::Url { url: "https://example.org/v".into() }],
+        after: None,
+    })
+    .await;
+    b.recv_until(|m| matches!(m, ServerMsg::Room(r) if item_urls(r).len() == 1)).await;
+    // Nothing of it reaches the main room.
+    let quiet = std::time::Duration::from_millis(300);
+    while let Ok(msg) = tokio::time::timeout(quiet, a.recv()).await {
+        assert!(!matches!(&msg, ServerMsg::Room(r) if !r.playlist.is_empty()), "{msg:?}");
+    }
+    let (_c, wc) = TestClient::join(server.local_addr, invite(&movies), "cid").await;
+    assert_eq!(item_urls(&wc.room), ["https://example.org/v"]);
+    server.shutdown().await;
+
+    // Each room keeps its playlist across a restart.
+    let server = start_server(dir.path(), test_config()).await;
+    let (_d, wd) = TestClient::join(server.local_addr, invite(&movies), "dan").await;
+    assert_eq!(item_urls(&wd.room), ["https://example.org/v"]);
+    let (_e, we) =
+        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "eve")
+            .await;
+    assert!(item_urls(&we.room).is_empty());
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_room_added_while_the_server_runs_opens_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let late = rooms::add(dir.path(), "late").unwrap();
+    let (_c, w) = TestClient::join(server.local_addr, invite(&late), "ann").await;
+    assert_eq!(w.room.room_id, RoomId("late".into()));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_resumes_in_its_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = rooms::add(dir.path(), "movies").unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let (c, w) = TestClient::join(server.local_addr, invite(&movies), "ann").await;
+    drop(c);
+    let (_c, again) = TestClient::join(
+        server.local_addr,
+        Auth::Resume { session_token: w.session_token.clone() },
+        "ann",
+    )
+    .await;
+    assert_eq!(
+        (again.room.room_id, again.participant_id),
+        (RoomId("movies".into()), w.participant_id)
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_library_is_shared_but_only_the_admin_changes_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    std::fs::create_dir(media.path().join("extra")).unwrap();
+    std::fs::write(media.path().join("Movie.mkv"), b"x").unwrap();
+    let movies = rooms::add(dir.path(), "movies").unwrap();
+    let cfg = ServerConfig {
+        media: vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }],
+        media_root: Some(media.path().to_path_buf()),
+        ..test_config()
+    };
+    let server = start_server(dir.path(), cfg).await;
+    let (mut room_host, _) = TestClient::join(server.local_addr, host(&movies), "rh").await;
+    room_host.send(ClientMsg::GetLibrary).await;
+    let lib = room_host.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await;
+    assert!(matches!(lib, ServerMsg::Library { roots } if !roots.is_empty()), "shared library");
+
+    let path = media.path().join("extra").to_string_lossy().into_owned();
+    let req = room_host.req();
+    room_host.send(ClientMsg::AddMediaFolder { req_id: req, path: path.clone(), name: None }).await;
+    let denied = room_host.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
+    assert!(
+        matches!(denied, ServerMsg::Denied { code: ErrorCode::NotHost, .. }),
+        "a room's host is not the server's admin: {denied:?}"
+    );
+
+    let admin = Auth::Host { token: server.host_token.clone() };
+    let (mut admin, _) = TestClient::join(server.local_addr, admin, "admin").await;
+    let req = admin.req();
+    admin.send(ClientMsg::AddMediaFolder { req_id: req, path, name: None }).await;
+    admin
+        .recv_until(|m| matches!(m, ServerMsg::MediaFolders { folders, .. } if folders.len() == 2))
+        .await;
+    server.shutdown().await;
+}
+
+#[test]
+fn room_names_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad in ["", "main", "a b", "../up", "x".repeat(33).as_str(), "кино"] {
+        assert!(rooms::add(dir.path(), bad).is_err(), "{bad:?}");
+    }
+    rooms::add(dir.path(), "Movies_2-b").unwrap();
+    assert!(rooms::add(dir.path(), "Movies_2-b").is_err(), "already there");
+    assert_eq!(rooms::list(dir.path()), ["Movies_2-b"]);
+    rooms::remove(dir.path(), "Movies_2-b").unwrap();
+    assert!(rooms::list(dir.path()).is_empty());
+    assert!(rooms::remove(dir.path(), "Movies_2-b").is_err(), "no such room");
+}
