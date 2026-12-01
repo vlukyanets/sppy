@@ -25,7 +25,14 @@ pub async fn serve(
     loop {
         tokio::select! {
             (io, peer) = listener.accept() => {
-                let service = TowerToHyperService::new(app.clone());
+                // Handlers may ask where a request comes from (`ConnectInfo`).
+                let service = TowerToHyperService::new(tower::ServiceExt::map_request(
+                    app.clone(),
+                    move |mut req: axum::http::Request<hyper::body::Incoming>| {
+                        req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+                        req
+                    },
+                ));
                 let mut stopping = stopping.clone();
                 conns.spawn(async move {
                     let mut builder = hyper::server::conn::http1::Builder::new();

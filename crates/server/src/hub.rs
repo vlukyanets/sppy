@@ -23,6 +23,9 @@ use crate::{rooms, tokens};
 const TICK: Duration = Duration::from_millis(250);
 const SAVE_MIN_INTERVAL_MS: u64 = 5_000;
 const SAVE_PLAYING_INTERVAL_MS: u64 = 10_000;
+/// Rooms added while the server runs are looked for at most this often: every wrong
+/// token would make the server read the rooms folder.
+const ROOMS_LOOKUP_MS: u64 = 1_000;
 
 pub type Outbound = mpsc::Sender<ServerMsg>;
 /// Messages waiting for one participant. Beyond this it is not reading: it is let go,
@@ -211,6 +214,8 @@ pub struct Hub {
     folders: Folders,
     scan_generation: u64,
     self_tx: mpsc::UnboundedSender<HubInput>,
+    /// When the rooms folder was last looked at for new rooms.
+    rooms_looked_up: Option<u64>,
 }
 
 impl Hub {
@@ -225,7 +230,17 @@ impl Hub {
         self_tx: mpsc::UnboundedSender<HubInput>,
     ) -> Hub {
         assert!(!slots.is_empty(), "the main room is always there");
-        Hub { slots, clock, data_dir, room_config, media, folders, scan_generation: 0, self_tx }
+        Hub {
+            slots,
+            clock,
+            data_dir,
+            room_config,
+            media,
+            folders,
+            scan_generation: 0,
+            self_tx,
+            rooms_looked_up: None,
+        }
     }
 
     /// Hash fingerprints / rescan in the background; the result comes back as `LibraryUpdated`.
@@ -440,10 +455,15 @@ impl Hub {
         };
         let place = match found(&self.slots, &auth) {
             Some(place) => Some(place),
-            None => {
+            None if self
+                .rooms_looked_up
+                .is_none_or(|t| now.saturating_sub(t) >= ROOMS_LOOKUP_MS) =>
+            {
+                self.rooms_looked_up = Some(now);
                 self.open_new_rooms();
                 found(&self.slots, &auth)
             }
+            None => None,
         };
         let (i, role) = place.ok_or(ErrorCode::BadToken)?;
         let request = JoinRequest { nickname, role, session_token: tokens::generate_token() };

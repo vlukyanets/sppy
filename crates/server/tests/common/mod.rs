@@ -32,6 +32,33 @@ impl TestClient {
         TestClient { ws, next_req: 1 }
     }
 
+    /// [`Self::connect_raw`] from another local address (`127.0.0.<n>`), as a second
+    /// machine would.
+    pub async fn connect_raw_from(addr: SocketAddr, n: u8) -> TestClient {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, n], 0))).unwrap();
+        let tcp = socket.connect(addr).await.unwrap();
+        let (ws, _) =
+            tokio_tungstenite::client_async(format!("ws://{addr}/ws"), MaybeTlsStream::Plain(tcp))
+                .await
+                .unwrap();
+        TestClient { ws, next_req: 1 }
+    }
+
+    /// A WebSocket handshake from `127.0.0.<n>`: the HTTP status the server answers with.
+    pub async fn handshake_status_from(addr: SocketAddr, n: u8) -> u16 {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, n], 0))).unwrap();
+        let tcp = socket.connect(addr).await.unwrap();
+        match tokio_tungstenite::client_async(format!("ws://{addr}/ws"), tcp).await {
+            Ok((_, response)) => response.status().as_u16(),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                response.status().as_u16()
+            }
+            Err(e) => panic!("handshake failed: {e}"),
+        }
+    }
+
     pub async fn hello(addr: SocketAddr, auth: Auth, nickname: &str) -> (TestClient, ServerMsg) {
         let mut c = Self::connect_raw(addr).await;
         c.send(ClientMsg::Hello {

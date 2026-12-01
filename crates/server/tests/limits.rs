@@ -6,22 +6,20 @@ use std::time::Duration;
 
 use common::*;
 use sppy_proto::*;
-use sppy_server::{MAX_MESSAGE_BURST, MAX_PENDING_CONNECTIONS};
+use sppy_server::{MAX_MESSAGE_BURST, MAX_PENDING_CONNECTIONS, MAX_PENDING_PER_IP};
 
 /// Connections that never say Hello hold a slot for a while; there are only so many slots.
 #[tokio::test]
 async fn silent_connections_cannot_pile_up() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
+    // From several addresses, as no one address may take them all.
     let mut silent = Vec::new();
-    for _ in 0..MAX_PENDING_CONNECTIONS {
-        silent.push(TestClient::connect_raw(server.local_addr).await);
+    for i in 0..MAX_PENDING_CONNECTIONS {
+        let from = 2 + (i / MAX_PENDING_PER_IP) as u8;
+        silent.push(TestClient::connect_raw_from(server.local_addr, from).await);
     }
-    let refused = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.local_addr)).await;
-    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = refused else {
-        panic!("expected an HTTP refusal, got {refused:?}");
-    };
-    assert_eq!(response.status(), 503);
+    assert_eq!(TestClient::handshake_status_from(server.local_addr, 100).await, 503);
 
     // A closed one frees its slot.
     drop(silent.pop());
@@ -49,6 +47,20 @@ async fn silent_connections_cannot_pile_up() {
         let (c, _) = TestClient::join(server.local_addr, invite.clone(), &format!("p{i}")).await;
         members.push(c);
     }
+    server.shutdown().await;
+}
+
+/// One address cannot hold the slots of those waiting to join: others still get in.
+#[tokio::test]
+async fn one_address_cannot_keep_everyone_from_joining() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let mut silent = Vec::new();
+    for _ in 0..MAX_PENDING_PER_IP {
+        silent.push(TestClient::connect_raw_from(server.local_addr, 7).await);
+    }
+    assert_eq!(TestClient::handshake_status_from(server.local_addr, 7).await, 503);
+    assert_eq!(TestClient::handshake_status_from(server.local_addr, 8).await, 101);
     server.shutdown().await;
 }
 

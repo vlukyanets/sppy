@@ -209,7 +209,8 @@ holds up to 1000 items; chat allows a burst of 10 messages and then one a second
 playlist changes and Ready allow a burst of 20 and then about three a second ("Too many
 changes at once"); texts players report (a failure, a link's title) are cut to 200
 characters; a connection that floods the server with messages or stops reading is
-dropped; at most 32 connections may wait to join at once (the rest get HTTP 503); one
+dropped; at most 32 connections may wait to join at once, 4 from one address (the rest get
+HTTP 503); one
 address may have 64 connections open (`max_connections_per_ip`), the server 512 in all;
 and a request's headers must arrive within 10 seconds.
 

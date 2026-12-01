@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 
 pub use config::{MediaRoot, ServerConfig};
 pub use error::ServerError;
-pub use http::{MAX_MESSAGE_BURST, MAX_PENDING_CONNECTIONS};
+pub use http::{MAX_MESSAGE_BURST, MAX_PENDING_CONNECTIONS, MAX_PENDING_PER_IP};
 
 use crate::clock::ServerClock;
 use crate::hub::{Hub, HubInput};
@@ -151,6 +151,7 @@ pub async fn start_with(
         next_conn_id: Arc::new(AtomicU64::new(1)),
         media,
         pending: Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_CONNECTIONS)),
+        pending_per_ip: Arc::default(),
     };
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let app = http::router(state);

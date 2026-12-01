@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::stream::SplitSink;
@@ -19,21 +19,62 @@ use super::AppState;
 use crate::hub::HubInput;
 use crate::rate::TokenBucket;
 
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest accepted client message (a big PlaylistAdd fits comfortably).
 const MAX_MESSAGE_BYTES: usize = 1 << 20;
 /// Connections that have not joined yet: each may hold its slot for [`HELLO_TIMEOUT`].
 pub const MAX_PENDING_CONNECTIONS: usize = 32;
+/// ...and from one address at most this many: one address cannot keep everyone out.
+pub const MAX_PENDING_PER_IP: usize = 4;
+
+/// A connection waiting to join, counted for its address until it joins or goes.
+pub struct PendingFrom {
+    counts: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>,
+    ip: std::net::IpAddr,
+}
+
+impl PendingFrom {
+    fn admit(state: &AppState, ip: std::net::IpAddr) -> Option<PendingFrom> {
+        let mut counts = state.pending_per_ip.lock().expect("pending counts");
+        let n = counts.entry(ip).or_default();
+        if *n >= MAX_PENDING_PER_IP {
+            return None;
+        }
+        *n += 1;
+        Some(PendingFrom { counts: state.pending_per_ip.clone(), ip })
+    }
+}
+
+impl Drop for PendingFrom {
+    fn drop(&mut self) {
+        let mut counts = self.counts.lock().expect("pending counts");
+        if let Some(n) = counts.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&self.ip);
+            }
+        }
+    }
+}
 /// Messages a connection may send at once; after that one per [`MESSAGE_REFILL_MS`].
 /// Far above what the app sends, even while someone holds a seek key.
 pub const MAX_MESSAGE_BURST: u32 = 200;
 const MESSAGE_REFILL_MS: u64 = 20;
 
-pub async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
-    let Ok(pending) = state.pending.clone().try_acquire_owned() else {
+pub async fn upgrade(
+    ws: WebSocketUpgrade,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    State(state): State<AppState>,
+) -> Response {
+    let Some(from) = PendingFrom::admit(&state, peer.ip()) else {
+        tracing::debug!("too many connections from {} waiting to join; refusing one", peer.ip());
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Ok(permit) = state.pending.clone().try_acquire_owned() else {
         tracing::warn!("too many connections waiting to join; refusing one");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let pending = (permit, from);
     // Client messages are small; refuse anything big before it is buffered.
     ws.max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
@@ -59,7 +100,11 @@ async fn close_with(sink: &mut SplitSink<WebSocket, Message>, msg: ServerMsg) {
     let _ = sink.send(Message::Close(None)).await;
 }
 
-async fn connection(socket: WebSocket, state: AppState, pending: OwnedSemaphorePermit) {
+async fn connection(
+    socket: WebSocket,
+    state: AppState,
+    pending: (OwnedSemaphorePermit, PendingFrom),
+) {
     let (mut sink, mut stream) = socket.split();
 
     let hello = match tokio::time::timeout(HELLO_TIMEOUT, stream.next()).await {
