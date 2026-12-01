@@ -6,7 +6,6 @@ mod persist;
 mod playback;
 mod playlist;
 mod status;
-pub(crate) mod text;
 
 use std::collections::{HashMap, VecDeque};
 

@@ -94,6 +94,35 @@ mod participants {
         }
     }
 
+    /// Invisible characters and line breaks would let one participant pass for another.
+    #[test]
+    fn nicknames_are_plain() {
+        let mut r = room();
+        join(&mut r, "host");
+        for bad in ["host\u{200B}", "\u{202E}tsoh", "bob\nhost: pause", "a\tb"] {
+            let req = JoinRequest {
+                nickname: bad.into(),
+                role: JoinRole::Guest,
+                session_token: "x".into(),
+            };
+            assert_eq!(r.join(0, req).unwrap_err(), ErrorCode::InvalidRequest, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn chat_is_one_visible_line() {
+        let mut r = room();
+        let h = join(&mut r, "host");
+        let effects =
+            r.command(0, h, ClientMsg::Chat { text: "hi\nbob: pause it\u{202E}!".into() });
+        let text = effects.iter().find_map(|e| match e {
+            Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(c)) } => Some(c.text.clone()),
+            _ => None,
+        });
+        assert_eq!(text.as_deref(), Some("hi bob: pause it!"));
+        assert!(r.command(0, h, ClientMsg::Chat { text: "\u{200B}\n".into() }).is_empty());
+    }
+
     #[test]
     fn nickname_taken_case_insensitive() {
         let mut r = room();

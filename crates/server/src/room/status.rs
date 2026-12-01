@@ -19,8 +19,8 @@ const MIN_PLAYED_MS: u64 = 3000;
 
 /// A player's report, as everyone is shown it: texts one short line, a length of ages none.
 fn bounded(status: MediaStatus) -> MediaStatus {
-    use super::text::one_line;
     use super::{MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS};
+    use sppy_common::text::one_line;
     match status {
         MediaStatus::Failed { message } => {
             MediaStatus::Failed { message: one_line(&message, MAX_REPORTED_CHARS) }
@@ -322,7 +322,12 @@ impl Room {
     }
 
     pub(super) fn chat(&mut self, now_ms: u64, pid: ParticipantId, text: String) -> Vec<Effect> {
-        if text.trim().is_empty() || text.chars().count() > MAX_CHAT_CHARS {
+        if text.chars().count() > MAX_CHAT_CHARS {
+            return Vec::new();
+        }
+        // One visible line: a line break would let a message pass for someone else's.
+        let text = sppy_common::text::one_line(&text, MAX_CHAT_CHARS);
+        if text.is_empty() {
             return Vec::new();
         }
         let Some(m) = self.members.iter_mut().find(|m| m.info.id == pid) else {

@@ -19,12 +19,16 @@ pub fn state_text(c: &ConnState) -> String {
     }
 }
 
-/// Why the server would refuse this nickname as too long (it counts characters after
-/// trimming). The field stops at the limit; a longer one can still come from client.toml.
-fn nickname_too_long(nickname: &str) -> Option<String> {
+/// Why the server would refuse this nickname (`None` also while it is empty). The field
+/// stops at the limit; a longer one can still come from client.toml.
+fn nickname_problem(nickname: &str) -> Option<String> {
     let len = nickname.trim().chars().count();
     let max = sppy_proto::MAX_NICKNAME_CHARS;
-    (len > max).then(|| format!("A nickname is up to {max} characters (this one has {len})."))
+    if len > max {
+        return Some(format!("A nickname is up to {max} characters (this one has {len})."));
+    }
+    (len > 0 && sppy_common::text::nickname(nickname).is_none())
+        .then(|| "A nickname cannot have line breaks or invisible characters.".to_owned())
 }
 
 /// Whether this link would carry the room over the internet unencrypted.
@@ -239,9 +243,9 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         .hint_text("How others see you")
         .char_limit(sppy_proto::MAX_NICKNAME_CHARS);
     field(ui, "Nickname", nickname);
-    let too_long = nickname_too_long(&app.ui.nickname);
-    let nick_ok = !app.ui.nickname.trim().is_empty() && too_long.is_none();
-    if let Some(problem) = too_long {
+    let problem = nickname_problem(&app.ui.nickname);
+    let nick_ok = !app.ui.nickname.trim().is_empty() && problem.is_none();
+    if let Some(problem) = problem {
         ui.colored_label(super::RED, problem);
     }
     if unencrypted(&app.ui.address) {
@@ -409,6 +413,14 @@ mod tests {
             app.harness.run();
             assert_eq!(app.harness.query_by_label("room movies").is_some(), named);
         }
+    }
+
+    #[test]
+    fn a_nickname_with_invisible_characters_is_caught_by_the_form() {
+        assert_eq!(nickname_problem(""), None);
+        assert_eq!(nickname_problem("Анна"), None);
+        let problem = nickname_problem("host\u{200B}").unwrap();
+        assert!(problem.contains("invisible"), "{problem}");
     }
 
     #[test]

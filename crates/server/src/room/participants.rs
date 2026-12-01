@@ -1,9 +1,6 @@
 //! Joining, resuming, disconnecting and leaving.
 
-use sppy_proto::{
-    ErrorCode, HoldReason, MAX_NICKNAME_CHARS, MediaStatus, NoticeAction, Participant,
-    ParticipantId,
-};
+use sppy_proto::{ErrorCode, HoldReason, MediaStatus, NoticeAction, Participant, ParticipantId};
 
 use super::{
     CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, LIBRARY_BURST,
@@ -34,11 +31,9 @@ pub struct Joined {
 
 impl Room {
     pub fn join(&mut self, now_ms: u64, req: JoinRequest) -> Result<Joined, ErrorCode> {
-        let nick = req.nickname.trim().to_owned();
-        let len = nick.chars().count();
-        if len == 0 || len > MAX_NICKNAME_CHARS {
+        let Some(nick) = sppy_common::text::nickname(&req.nickname).map(str::to_owned) else {
             return Err(ErrorCode::InvalidRequest);
-        }
+        };
         let lower = nick.to_lowercase();
         if self.members.iter().any(|m| m.info.nickname.to_lowercase() == lower) {
             return Err(ErrorCode::NicknameTaken);

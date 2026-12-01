@@ -192,7 +192,7 @@ pub fn reject_text(code: &sppy_proto::ErrorCode, server_message: &str) -> String
         ErrorCode::RoomFull => "The room is full. Ask the host when there is room again.".into(),
         // The only thing a join can get wrong.
         ErrorCode::InvalidRequest => format!(
-            "The server did not take this nickname. Use 1 to {} characters.",
+            "The server did not take this nickname. Use 1 to {} visible characters on one line.",
             sppy_proto::MAX_NICKNAME_CHARS
         ),
         other if server_message.is_empty() => format!("The server refused: {other:?}."),
