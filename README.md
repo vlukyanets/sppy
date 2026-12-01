@@ -127,7 +127,10 @@ over a local connection only. Compared with mpv:
 4. Add files from **Library** (or a URL) and press **Play**. Pause and seek either in the
    window or directly in the player — everyone follows. Someone clicked the wrong spot?
    For 30 s after a jump, **Back to 12:34** under the transport takes the room back.
-5. **Stop hosting** (top right) leaves the room and stops the server; if others are still
+5. To remove someone, the host opens ⋯ next to their name in *Participants* → **Remove
+   from the room…**. They can come back with the invite link they have, unless *Also change the invite link* is
+   ticked: then everyone still in the room stays, and newcomers need the new link.
+6. **Stop hosting** (top right) leaves the room and stops the server; if others are still
    in the room, the app asks first.
 
 When an episode ends the room moves on to the next one by itself. For library files the

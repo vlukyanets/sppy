@@ -45,6 +45,8 @@ pub struct UiState {
     pub audio_languages: String,
     pub subtitle_languages: String,
     pub confirm_kick: Option<(sppy_proto::ParticipantId, String)>,
+    /// Kick and also change the invite link, so that the old one no longer lets them back.
+    pub kick_new_link: bool,
     /// "Stop hosting" was clicked while others are in the room.
     pub confirm_stop_hosting: bool,
     /// The player could not start (shown as a banner with a Settings button).
@@ -153,6 +155,7 @@ impl SppyApp {
             audio_languages: config.player.audio_languages.join(", "),
             subtitle_languages: config.player.subtitle_languages.join(", "),
             confirm_kick: None,
+            kick_new_link: false,
             confirm_stop_hosting: false,
             player_problem: None,
             local_ips: Vec::new(),

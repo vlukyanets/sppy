@@ -150,9 +150,16 @@ pub fn kick_dialog(app: &mut SppyApp, ctx: &egui::Context) {
     let Some((pid, name)) = app.ui.confirm_kick.clone() else { return };
     egui::Window::new("Remove participant").collapsible(false).resizable(false).show(ctx, |ui| {
         ui.label(format!("Remove {name} from the room?"));
+        ui.checkbox(&mut app.ui.kick_new_link, "Also change the invite link").on_hover_text(
+            "Otherwise they can come back with the link they have. Those in the room stay; \
+                 others need the new link.",
+        );
         ui.horizontal(|ui| {
             if ui.button("Remove").clicked() {
                 app.send(UiCommand::Kick(pid));
+                if app.ui.kick_new_link {
+                    app.send(UiCommand::RotateInvite);
+                }
                 app.ui.confirm_kick = None;
             }
             if ui.button("Cancel").clicked() {
@@ -181,6 +188,30 @@ mod tests {
     fn a_loaded_file_is_not_called_ready() {
         let loaded = MediaStatus::Ready { duration_ms: None, title: None };
         assert_eq!(status_text(&loaded), ("loaded", GREEN, None));
+    }
+
+    /// A kicked participant still has the invite link: the host can change it at once.
+    #[test]
+    fn a_kick_can_also_change_the_invite_link() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        use sppy_proto::ParticipantId;
+        for new_link in [false, true] {
+            let mut app = crate::testing::app(crate::testing::config());
+            app.harness.state_mut().ui.confirm_kick = Some((ParticipantId(2), "bob".into()));
+            app.harness.run();
+            if new_link {
+                app.harness
+                    .get_by_role_and_label(Role::CheckBox, "Also change the invite link")
+                    .click();
+                app.harness.run();
+            }
+            app.harness.get_by_role_and_label(Role::Button, "Remove").click();
+            app.harness.run();
+            let sent = app.sent();
+            assert!(sent.contains(&UiCommand::Kick(ParticipantId(2))), "{sent:?}");
+            assert_eq!(sent.contains(&UiCommand::RotateInvite), new_link, "{sent:?}");
+        }
     }
 
     #[test]
