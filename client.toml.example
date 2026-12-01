@@ -110,6 +110,8 @@ resume_buffer_secs = 10
 allow_remote_media_changes = true
 # Folders added from the app must be inside this one.
 # media_root = "/srv/media"
+# Shown in the chat of everyone who joins.
+# motd = "Movie night on Fridays at 9"
 
 # My media folders: played from your disk instead of downloaded, and shared while you
 # host, under the name given. One [[host.media]] block per folder.

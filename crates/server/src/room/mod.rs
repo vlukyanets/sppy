@@ -38,6 +38,8 @@ pub struct RoomConfig {
     pub max_participants: usize,
     pub resume_grace_ms: u64,
     pub settings: RoomSettings,
+    /// Sent to everyone who joins.
+    pub motd: Option<String>,
 }
 
 /// Something the I/O layer must do after the room handled an input.
@@ -289,6 +291,7 @@ impl Room {
                 room: self.state(),
                 playback: self.playback.clone(),
                 chat_history: self.chat.iter().cloned().collect(),
+                motd: self.config.motd.clone(),
             }),
         }
     }

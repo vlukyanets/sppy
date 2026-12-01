@@ -71,3 +71,37 @@ async fn closed_player_not_reopened_after_reconnect() {
     assert_eq!(b.launcher.launches(), 1, "a player the user closed stays closed");
     server.shutdown().await;
 }
+
+/// The server's message of the day greets a join once, not every reconnect.
+#[tokio::test]
+async fn the_message_of_the_day_is_shown_once_per_join() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = ServerConfig { motd: Some("Movie night at 9".into()), ..test_config() };
+    let server = start_server(dir.path(), cfg).await;
+    let proxy = Proxy::start(server.local_addr).await;
+    let launcher = sppy_player::fake::FakeLauncher::new(FakeConfig::default());
+    let handle = sppy_client_core::api::spawn_client(config("bob"), launcher.clone());
+    handle
+        .commands
+        .send(UiCommand::Connect {
+            address: format!("sppy://{}/{}", proxy.addr, server.invite_token()),
+            nickname: "bob".into(),
+        })
+        .unwrap();
+    let mut b = Peer { handle, launcher };
+    eventually("b connected", 5, || snap(&b.handle).connection == ConnState::Connected).await;
+    proxy.cut();
+    eventually("b lost the connection", 10, || {
+        matches!(snap(&b.handle).connection, ConnState::Reconnecting { .. })
+    })
+    .await;
+    eventually("b back", 10, || snap(&b.handle).connection == ConnState::Connected).await;
+    let mut greetings = Vec::new();
+    while let Ok(ev) = b.handle.events.try_recv() {
+        if let sppy_client_core::api::UiEvent::Motd(text) = ev {
+            greetings.push(text);
+        }
+    }
+    assert_eq!(greetings, ["Movie night at 9"]);
+    server.shutdown().await;
+}

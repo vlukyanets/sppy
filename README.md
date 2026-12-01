@@ -161,6 +161,7 @@ max_participants = 8
 resume_grace_secs = 60
 stall_hold_secs = 10        # 0 = never pause the room for a buffering participant
 resume_buffer_secs = 10
+motd = "Movie night on Fridays at 9"   # optional, shown in the chat of everyone who joins
 
 [[media]]
 name = "Movies"

@@ -31,6 +31,9 @@ pub struct ServerConfig {
     /// to add any without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_root: Option<PathBuf>,
+    /// Shown to everyone who joins, in their chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motd: Option<String>,
     /// Undocumented; tests delay the background fingerprint pass with it.
     #[doc(hidden)]
     #[serde(skip_serializing_if = "is_zero")]
@@ -63,6 +66,7 @@ impl Default for ServerConfig {
             media: Vec::new(),
             allow_remote_media_changes: true,
             media_root: None,
+            motd: None,
             hash_delay_ms: 0,
             ping_timeout_ms: DEFAULT_PING_TIMEOUT_MS,
         }
@@ -95,6 +99,7 @@ mod tests {
         assert!(c.media.is_empty());
         assert!(c.allow_remote_media_changes);
         assert_eq!(c.ping_timeout_ms, 10_000);
+        assert_eq!(c.motd, None);
     }
 
     #[test]
@@ -104,6 +109,7 @@ mod tests {
             listen = "127.0.0.1:9000"
             public_address = "box.ts.net:9000"
             stall_hold_secs = 0
+            motd = "Movie night at 9"
 
             [[media]]
             name = "Movies"
@@ -118,6 +124,7 @@ mod tests {
         assert_eq!(c.listen.port(), 9000);
         assert_eq!(c.public_address.as_deref(), Some("box.ts.net:9000"));
         assert_eq!(c.stall_hold_secs, 0);
+        assert_eq!(c.motd.as_deref(), Some("Movie night at 9"));
         assert_eq!(
             c.media,
             vec![

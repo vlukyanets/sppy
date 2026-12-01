@@ -416,6 +416,7 @@ impl SppyApp {
                 }
                 Ok(UiEvent::Notice(t)) => self.push_log(LogKind::Notice, t),
                 Ok(UiEvent::Error(t)) => self.push_log(LogKind::Error, t),
+                Ok(UiEvent::Motd(t)) => self.push_log(LogKind::Motd, t),
                 Ok(UiEvent::PlayerUnavailable(t)) => {
                     self.ui.player_problem = Some(t.clone());
                     self.push_log(LogKind::Error, t);

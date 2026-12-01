@@ -82,5 +82,6 @@ expression: msg
       "text": "hi",
       "at_server_ms": 1000
     }
-  ]
+  ],
+  "motd": "Movie night at 9"
 }

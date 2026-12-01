@@ -241,6 +241,7 @@ async fn hostile_server_cannot_break_the_client() {
         ]),
         playback: playback(Some(1), 0, u64::MAX, 1.0),
         chat_history: vec![],
+        motd: None,
     });
     let (addr, fake) = start_fake(welcome, hostile_script()).await;
 

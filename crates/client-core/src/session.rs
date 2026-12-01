@@ -463,6 +463,10 @@ impl<L: PlayerLauncher> Session<L> {
                 self.snap.playback = Some(welcome.playback);
                 self.snap.chat_history = welcome.chat_history;
                 let token_changed = self.session_token.as_ref() != Some(&welcome.session_token);
+                // A new session is a new join; a resumed one has seen it already.
+                if token_changed && let Some(motd) = welcome.motd {
+                    self.emit(UiEvent::Motd(motd));
+                }
                 self.session_token = Some(welcome.session_token);
                 self.awaiting = None;
                 if self.player.is_none() {

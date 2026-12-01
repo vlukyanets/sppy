@@ -7,6 +7,8 @@ pub enum LogKind {
     Chat,
     Notice,
     Error,
+    /// The server owner's message of the day.
+    Motd,
 }
 
 #[derive(Debug, Clone, PartialEq)]

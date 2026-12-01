@@ -264,6 +264,9 @@ pub struct Welcome {
     pub room: RoomState,
     pub playback: PlaybackState,
     pub chat_history: Vec<ChatMessage>,
+    /// The server owner's message to everyone who joins (`motd` in its config).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motd: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

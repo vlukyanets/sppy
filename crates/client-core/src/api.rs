@@ -173,6 +173,8 @@ pub enum UiEvent {
     Chat(ChatMessage),
     Notice(String),
     Error(String),
+    /// The server owner's message of the day, once per join.
+    Motd(String),
     /// The player could not be started (e.g. mpv not installed): show it prominently.
     PlayerUnavailable(String),
 }

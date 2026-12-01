@@ -7,6 +7,7 @@ pub(super) fn config() -> RoomConfig {
         max_participants: 8,
         resume_grace_ms: 60_000,
         settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+        motd: None,
     }
 }
 
@@ -69,6 +70,27 @@ mod participants {
                 })
             }
         ));
+    }
+
+    #[test]
+    fn the_welcome_carries_the_message_of_the_day() {
+        let mut r = Room::new(RoomConfig { motd: Some("Movie night at 9".into()), ..config() });
+        let joined = r
+            .join(
+                0,
+                JoinRequest {
+                    nickname: "a".into(),
+                    role: JoinRole::Guest,
+                    session_token: "s".into(),
+                },
+            )
+            .unwrap();
+        match &joined.effects[0] {
+            Effect::Send { msg: ServerMsg::Welcome(w), .. } => {
+                assert_eq!(w.motd.as_deref(), Some("Movie night at 9"));
+            }
+            other => panic!("expected Welcome, got {other:?}"),
+        }
     }
 
     #[test]

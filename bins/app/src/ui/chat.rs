@@ -57,6 +57,11 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                                     egui::RichText::new(e.display()).small().color(theme::MUTED),
                                 );
                             }
+                            LogKind::Motd => {
+                                ui.add(egui::Label::new(
+                                    egui::RichText::new(e.display()).italics().color(theme::ACCENT),
+                                ));
+                            }
                             LogKind::Error => {
                                 ui.colored_label(ui.visuals().error_fg_color, e.display());
                             }
@@ -79,5 +84,41 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         }
         app.ui.chat.clear();
         r.request_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+    use sppy_client_core::api::{ConnState, Snapshot, UiEvent};
+    use sppy_proto::*;
+
+    use crate::testing;
+
+    /// The server's greeting stays in view even with the events hidden.
+    #[test]
+    fn the_message_of_the_day_is_in_the_chat() {
+        let mut app = testing::app(testing::config());
+        app.harness.state_mut().ui.show_events = false;
+        let room = RoomState {
+            room_id: RoomId::main(),
+            participants: vec![],
+            control_mode: ControlMode::Everyone,
+            lag_policy: LagPolicy::default(),
+            ready_check: false,
+            repeat: Repeat::Off,
+            playlist: vec![],
+            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+        };
+        let snap = Snapshot {
+            connection: ConnState::Connected,
+            me: Some(ParticipantId(1)),
+            room: Some(room),
+            ..Snapshot::default()
+        };
+        app.ends.state.send(snap).unwrap();
+        app.ends.events.send(UiEvent::Motd("Movie night at 9".into())).unwrap();
+        app.harness.run();
+        app.harness.get_by_label("Movie night at 9");
     }
 }

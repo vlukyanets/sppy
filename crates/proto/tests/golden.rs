@@ -159,6 +159,7 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
                 room: room(),
                 playback: playback(),
                 chat_history: vec![chat()],
+                motd: Some("Movie night at 9".into()),
             }),
         ),
         (

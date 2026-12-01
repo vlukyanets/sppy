@@ -235,7 +235,10 @@ Needs VLC 3 with its window (the automated tests only run it headless).
    (✕, confirm) → gone from both. A relative, missing or outside path (`/etc`,
    `/srv/media/..`) shows the reason. With `allow_remote_media_changes = false` the list
    is read-only.
-5. Tailscale names and addresses show no warning. Type `sppy://example.org/x` into the
+5. Set `motd = "Hello"` in `server.toml` and restart: everyone who joins sees *Hello* in
+   the chat, also with *events* unticked; a dropped connection that comes back does not
+   show it again.
+6. Tailscale names and addresses show no warning. Type `sppy://example.org/x` into the
    invite link field → a yellow *Not encrypted* note appears under it; `sppys://…` does
    not show it.
 
