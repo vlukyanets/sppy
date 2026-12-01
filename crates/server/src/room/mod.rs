@@ -97,6 +97,8 @@ pub struct Room {
     ended: std::collections::HashSet<ParticipantId>,
     /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
     room_dirty: bool,
+    /// When the room last went back for a participant behind.
+    went_back_at: Option<u64>,
 }
 
 impl Room {
@@ -129,6 +131,7 @@ impl Room {
             last_progress_ms: None,
             ended: Default::default(),
             room_dirty: false,
+            went_back_at: None,
         }
     }
 

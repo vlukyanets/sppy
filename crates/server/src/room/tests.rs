@@ -1,3 +1,4 @@
+use super::playback::{GO_BACK_EVERY_MS, MAX_GO_BACK_MS};
 use super::*;
 use sppy_proto::*;
 
@@ -1687,6 +1688,30 @@ mod lag_policy {
         drift(&mut r, 10_000, g, -2_000);
         r.tick(10_000);
         assert_eq!(r.playback().position_ms, 10_000);
+    }
+
+    /// Someone without rights cannot rewind the room at will by reporting a lag.
+    #[test]
+    fn a_claimed_lag_moves_the_room_back_little_and_seldom() {
+        let (mut r, h, g) = playing_room();
+        r.command(0, h, ClientMsg::SetControlMode { req_id: 8, mode: ControlMode::HostOnly });
+        follow_slowest(&mut r, h);
+        // An hour behind is no lag: such a player jumps, or buffers.
+        drift(&mut r, 60_000, g, -3_600_000);
+        r.tick(60_000);
+        assert_eq!(r.playback().expected_position_ms(60_000), 60_000);
+        // Far behind: back by at most MAX_GO_BACK_MS.
+        drift(&mut r, 60_000, g, -30_000);
+        r.tick(60_000);
+        assert_eq!(r.playback().expected_position_ms(60_000), 60_000 - MAX_GO_BACK_MS);
+        // And not again right away.
+        drift(&mut r, 61_000, g, -2_000);
+        r.tick(61_000);
+        assert_eq!(r.playback().expected_position_ms(61_000), 61_000 - MAX_GO_BACK_MS);
+        drift(&mut r, 60_000 + GO_BACK_EVERY_MS, g, -2_000);
+        r.tick(60_000 + GO_BACK_EVERY_MS);
+        let now = 60_000 + GO_BACK_EVERY_MS;
+        assert_eq!(r.playback().expected_position_ms(now), now - MAX_GO_BACK_MS - 2_000);
     }
 
     #[test]

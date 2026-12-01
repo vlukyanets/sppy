@@ -8,6 +8,12 @@ use sppy_proto::{
 use super::{Effect, Room};
 
 const MIN_SPEED: f64 = 0.25;
+/// The room goes back by at most this much at a time for a participant behind...
+pub(super) const MAX_GO_BACK_MS: u64 = 5_000;
+/// ...and at most this often.
+pub(super) const GO_BACK_EVERY_MS: u64 = 5_000;
+/// A reported lag beyond this is not believed.
+const MAX_PLAUSIBLE_LAG_MS: i64 = 60_000;
 const MAX_SPEED: f64 = 4.0;
 
 pub(super) enum PlaybackCmd {
@@ -121,12 +127,18 @@ impl Room {
                         .is_some_and(|m| matches!(m.info.status, MediaStatus::Ready { .. }))
             })
             .filter_map(|e| e.drift_ms.map(|d| (e.participant_id, d)))
+            // An hour behind is no lag: a player that far off jumps, or buffers. Anyone
+            // can report a lag, so such reports would rewind the room at will.
+            .filter(|&(_, d)| d >= -MAX_PLAUSIBLE_LAG_MS)
             .min_by_key(|&(_, d)| d);
         let Some((pid, drift)) = slowest else { return Vec::new() };
-        let back_ms = drift.unsigned_abs();
-        if drift >= 0 || back_ms <= FOLLOW_SLOWEST_MS {
+        let back_ms = drift.unsigned_abs().min(MAX_GO_BACK_MS);
+        let recently =
+            self.went_back_at.is_some_and(|t| now_ms.saturating_sub(t) < GO_BACK_EVERY_MS);
+        if drift >= 0 || back_ms <= FOLLOW_SLOWEST_MS || recently {
             return Vec::new();
         }
+        self.went_back_at = Some(now_ms);
         let position = self.playback.expected_position_ms(now_ms).saturating_sub(back_ms);
         self.rebase(now_ms, position);
         // Forgets the drifts measured against the old position.

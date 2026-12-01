@@ -357,7 +357,9 @@ joins jumps straight to where the room is.
 - **They catch up** (default) — the room plays on; the one behind speeds up a little or
   jumps ahead.
 - **Room waits** — when someone falls more than a second behind, the room goes back
-  to them and the others slow down or jump back, as in Syncplay. Someone buffering does not
+  to them and the others slow down or jump back, as in Syncplay. It goes back by at most
+  5 s at a time and at most every 5 s, and not for someone a minute or more behind
+  (that player jumps), so that nobody can rewind the room at will by claiming a lag. Someone buffering does not
   pull the room back; after `stall_hold_secs` the room pauses for them as usual.
 
 A new item starts as soon as everyone has loaded it. With *Start* **on Ready** (host, under
