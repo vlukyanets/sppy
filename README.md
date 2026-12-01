@@ -24,6 +24,12 @@ other sites.
 administrator rights, adds sppy to the Start menu and updates an older install; remove
 sppy in *Settings → Apps*. Or take `sppy-…-windows-x86_64.zip` and unpack it anywhere.
 
+sppy is not signed with a code signing certificate, so for a file downloaded with a
+browser Windows may show *Windows protected your PC* (SmartScreen) with an unknown
+publisher. Click **More info**, check that the file is `sppy-…-windows-x86_64.msi` (or
+`sppy.exe`), then **Run anyway**. Windows asks only on the first run of each downloaded
+file. To make sure the file is the one from Releases, compare its checksum (below).
+
 **Linux.** On Arch Linux and its derivatives sppy is in the AUR: `paru -S sppy` (or any
 other AUR helper). Elsewhere download `sppy-…-linux-x86_64.tar.gz` from
 [Releases](https://github.com/vlukyanets/sppy/releases), unpack it and run `sppy`.
