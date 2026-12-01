@@ -21,7 +21,7 @@ fn shuffle<T>(items: &mut [T], seed: u64) {
     }
 }
 
-use super::{Effect, MAX_PLAYLIST_ITEMS, MAX_URL_CHARS, Room};
+use super::{Effect, MAX_PLAYLIST_ITEMS, Room};
 
 /// What the room needs to know about a library file.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,10 +71,19 @@ impl Room {
         if !self.can_control(pid) {
             return self.denied(pid, req_id, ErrorCode::NotPermitted);
         }
-        let too_long = |s: &Source| matches!(s, Source::Url { url } if url.len() > MAX_URL_CHARS);
-        if sources.is_empty() || sources.iter().any(too_long) {
+        // Links only in the form every client reads the same way (see `web_link`).
+        let sources: Option<Vec<Source>> = sources
+            .into_iter()
+            .map(|s| match s {
+                Source::Url { url } => {
+                    sppy_common::weblink::web_link(&url).map(|url| Source::Url { url })
+                }
+                file => Some(file),
+            })
+            .collect();
+        let Some(sources) = sources.filter(|s| !s.is_empty()) else {
             return self.denied(pid, req_id, ErrorCode::InvalidRequest);
-        }
+        };
         if self.playlist.len().saturating_add(sources.len()) > MAX_PLAYLIST_ITEMS {
             let max_items = u32::try_from(MAX_PLAYLIST_ITEMS).unwrap_or(u32::MAX);
             return self.denied(pid, req_id, ErrorCode::PlaylistFull { max_items });

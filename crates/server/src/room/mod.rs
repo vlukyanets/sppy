@@ -24,8 +24,8 @@ use crate::rate::TokenBucket;
 
 /// The playlist is saved and sent to everyone on every change, so it has a size limit.
 const MAX_PLAYLIST_ITEMS: usize = 1000;
-/// Longer links are not real video links.
-const MAX_URL_CHARS: usize = 4096;
+#[cfg(test)]
+const MAX_URL_CHARS: usize = sppy_common::weblink::MAX_LINK_CHARS;
 /// Chat messages a participant may send at once; after that one per [`CHAT_REFILL_MS`].
 const CHAT_BURST: u32 = 10;
 const CHAT_REFILL_MS: u64 = 1000;

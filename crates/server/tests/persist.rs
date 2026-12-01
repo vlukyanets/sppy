@@ -16,7 +16,10 @@ async fn state_survives_restart() {
     h.send(ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly }).await;
     h.send(ClientMsg::PlaylistAdd {
         req_id: 2,
-        sources: vec![Source::Url { url: "u1".into() }, Source::Url { url: "u2".into() }],
+        sources: vec![
+            Source::Url { url: "https://example.org/u1".into() },
+            Source::Url { url: "https://example.org/u2".into() },
+        ],
         after: None,
     })
     .await;
@@ -31,7 +34,13 @@ async fn state_survives_restart() {
     let (_h, w) =
         TestClient::join(server.local_addr, Auth::Host { token: host_token }, "host").await;
     let urls: Vec<_> = w.room.playlist.iter().map(|i| i.source.clone()).collect();
-    assert_eq!(urls, vec![Source::Url { url: "u1".into() }, Source::Url { url: "u2".into() }]);
+    assert_eq!(
+        urls,
+        vec![
+            Source::Url { url: "https://example.org/u1".into() },
+            Source::Url { url: "https://example.org/u2".into() }
+        ]
+    );
     assert_eq!(w.room.control_mode, ControlMode::HostOnly);
     assert_eq!(w.playback.item_id, Some(ItemId(1)));
     assert!(w.playback.paused);

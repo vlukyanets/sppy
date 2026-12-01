@@ -66,7 +66,8 @@ Run each instance with its own home so they do not share config and cache:
 6. Chat in both directions; messages and notices also appear as OSD in mpv.
    B: add a link to an unknown site (e.g. a direct `.mp4` on some server) → B plays it,
    A sees "B added a link to …" with Play / Always allow / Skip; mpv shows a hint. Skip →
-   the room plays on without A. Always allow → it plays and the site is listed in
+   the room plays on without A. Typing `https://youtube.com\@example.org/v` into the link
+   field → a red note and **Add link** is off. Always allow → it plays and the site is listed in
    Settings; ✕ there and Save → asked again next time. A YouTube link plays at once.
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
    …"; B sees it too. A clicks it → both players return there, and A is offered no undo

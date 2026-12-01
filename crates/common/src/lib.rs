@@ -6,3 +6,4 @@ pub mod folders;
 pub mod link;
 pub mod media;
 pub mod natural;
+pub mod weblink;

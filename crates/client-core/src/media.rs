@@ -22,12 +22,12 @@ pub enum Resolved {
     Rejected { reason: String },
 }
 
-/// Whether a playlist URL may be opened by the player: only http and https.
-/// Other schemes (local paths, `edl://`, `av://`, `file://`, …) would let any controller
-/// make everyone's player open arbitrary local resources.
+/// Whether a playlist URL may be opened by the player: only plain http and https links
+/// ([`sppy_common::weblink::web_link`]). Other schemes (local paths, `edl://`, `av://`,
+/// `file://`, …) would let any controller make everyone's player open arbitrary local
+/// resources; links read differently by the player could open sites nobody was asked about.
 pub fn is_allowed_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    sppy_common::weblink::web_link(url).is_some()
 }
 
 /// Video sites whose links play without asking (with their subdomains).
@@ -45,8 +45,7 @@ pub const KNOWN_VIDEO_SITES: &[&str] = &[
 
 /// The site a link leads to (lowercase host), as the player will see it.
 pub fn link_site(url: &str) -> Option<String> {
-    let url = reqwest::Url::parse(url.trim()).ok()?;
-    Some(url.host_str()?.trim_end_matches('.').to_ascii_lowercase()).filter(|h| !h.is_empty())
+    sppy_common::weblink::link_host(url)
 }
 
 /// Whether links to `site` play without asking: a known video site, one the user trusts,
@@ -155,12 +154,14 @@ pub fn stream_source(base: &str, item: &Item, session_token: &str) -> Resolved {
                 .map(|s| MediaSource::Url(subtitle_url(base, &file_id.0, s.index, session_token)))
                 .collect(),
         },
-        Source::Url { url } if !is_allowed_url(url) => {
-            Resolved::Rejected { reason: format!("Only http(s) links can be played: {url}") }
-        }
-        Source::Url { url } => Resolved::Stream {
-            media: MediaSource::Link(url.trim().to_owned()),
-            subtitles: Vec::new(),
+        // The player gets the link in the form that was checked.
+        Source::Url { url } => match sppy_common::weblink::web_link(url) {
+            Some(link) => {
+                Resolved::Stream { media: MediaSource::Link(link), subtitles: Vec::new() }
+            }
+            None => Resolved::Rejected {
+                reason: format!("Only plain http(s) links can be played: {url}"),
+            },
         },
     }
 }
@@ -225,6 +226,22 @@ mod tests {
         );
     }
 
+    /// A link the server let through (an older one, or an old playlist) is checked again,
+    /// and the player gets it in the form that was checked.
+    #[test]
+    fn the_player_gets_the_link_as_checked() {
+        let bad = item(Source::Url { url: "https://youtube.com\\@evil.example/v".into() }, 0);
+        assert!(matches!(stream_source("http://h:1", &bad, "t"), Resolved::Rejected { .. }));
+        let ok = item(Source::Url { url: "HTTPS://Example.org:443/v".into() }, 0);
+        assert_eq!(
+            stream_source("http://h:1", &ok, "t"),
+            Resolved::Stream {
+                media: MediaSource::Link("https://example.org/v".into()),
+                subtitles: vec![]
+            }
+        );
+    }
+
     #[test]
     fn only_http_urls_are_opened() {
         for bad in [
@@ -249,11 +266,8 @@ mod tests {
             Some("www.youtube.com")
         );
         assert_eq!(link_site(" http://example.org:8080/a ").as_deref(), Some("example.org"));
-        // What comes before `@` is a user name, not the site.
-        assert_eq!(
-            link_site("https://youtube.com@evil.example/v").as_deref(),
-            Some("evil.example")
-        );
+        // A user name in a link hides the site: such links lead nowhere.
+        assert_eq!(link_site("https://youtube.com@evil.example/v"), None);
         assert_eq!(link_site("https://203.0.113.5/v").as_deref(), Some("203.0.113.5"));
         assert_eq!(link_site("https://[2001:db8::1]/v").as_deref(), Some("[2001:db8::1]"));
         assert_eq!(link_site("not a link"), None);

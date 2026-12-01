@@ -145,7 +145,9 @@ A link someone else added plays right away if it leads to a well-known video sit
 (YouTube, Vimeo, Twitch, Dailymotion, Rutube, VK Video, Bilibili, SoundCloud). For any
 other site the app asks first, since your player would connect to it: **Play** once,
 **Always allow** the site (listed in Settings, where ✕ takes it back), or **Skip** and let
-the room go on without you. Only `http` and `https` links are ever opened.
+the room go on without you. Only plain `http` and `https` links are ever opened: the server
+refuses links with spaces, backslashes or a user name in them (`https://youtube.com\@other.site`),
+which a player could read as a link to another site than the one asked about.
 
 ## Headless server
 

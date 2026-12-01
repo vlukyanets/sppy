@@ -126,6 +126,13 @@ fn undo_jump(ui: &mut egui::Ui, snap: &Snapshot) -> bool {
     clicked
 }
 
+/// Something typed into the link field that will not be taken (empty is not refused).
+fn link_refused(typed: &str) -> bool {
+    let typed = typed.trim();
+    !typed.is_empty()
+        && sppy_common::weblink::web_link(&sppy_client_core::media::normalize_url(typed)).is_none()
+}
+
 fn repeat_text(r: Repeat) -> &'static str {
     match r {
         Repeat::Off => "No repeat",
@@ -248,13 +255,23 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     .hint_text("Paste a link (YouTube, …)")
                     .desired_width((ui.available_width() - 110.0).max(160.0)),
             );
-            let url = app.ui.url.trim().to_owned();
-            if ui.add_enabled(!url.is_empty(), egui::Button::new("Add link")).clicked() {
-                let url = sppy_client_core::media::normalize_url(&url);
+            let typed = app.ui.url.trim().to_owned();
+            let link =
+                sppy_common::weblink::web_link(&sppy_client_core::media::normalize_url(&typed));
+            if ui.add_enabled(link.is_some(), egui::Button::new("Add link")).clicked()
+                && let Some(url) = link.clone()
+            {
                 app.send(UiCommand::PlaylistAdd(vec![Source::Url { url }]));
                 app.ui.url.clear();
             }
         });
+        if link_refused(&app.ui.url) {
+            ui.colored_label(
+                super::RED,
+                "Not a link players can open: only plain http(s) links, without spaces, \
+                 backslashes or a user name",
+            );
+        }
     }
 }
 
@@ -376,6 +393,16 @@ mod tests {
         assert!(h.query_by_role_and_label(Role::Button, "Back to 12:34").is_none(), "not mine");
         let h = undo(Snapshot { undo_seek: None, ..jumped(ControlMode::Everyone) });
         assert!(h.query_by_role(Role::Button).is_none());
+    }
+
+    #[test]
+    fn a_link_that_would_be_refused_is_named_before_adding() {
+        assert!(!link_refused(""));
+        assert!(!link_refused("youtube.com/watch?v=x"), "https:// is added");
+        assert!(!link_refused(" https://example.org/v "));
+        assert!(link_refused("https://youtube.com\\@evil.example/v"));
+        assert!(link_refused("file:///etc/passwd"));
+        assert!(link_refused("two words"));
     }
 
     #[test]

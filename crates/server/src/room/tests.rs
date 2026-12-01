@@ -779,7 +779,10 @@ mod status {
             &mut r,
             0,
             h,
-            vec![Source::Url { url: "u1".into() }, Source::Url { url: "u2".into() }],
+            vec![
+                Source::Url { url: "https://x.org/u1".into() },
+                Source::Url { url: "https://x.org/u2".into() },
+            ],
             None,
         );
         r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
@@ -794,7 +797,7 @@ mod status {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "u1".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 100, h, 1, ready());
         assert!(r.playback().hold.is_some());
@@ -818,7 +821,7 @@ mod status {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "u1".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 0, h, 1, ready());
         let effects = r.disconnected(500, g);
@@ -831,7 +834,7 @@ mod status {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "u1".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, MediaStatus::PlayerClosed);
@@ -873,7 +876,7 @@ mod status {
         cfg.settings.stall_hold_secs = 0;
         let mut r = Room::new(cfg);
         let h = host(&mut r);
-        add(&mut r, 0, h, vec![Source::Url { url: "u1".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, h, 1, MediaStatus::Stalled);
@@ -952,7 +955,7 @@ mod status {
     fn last_item_end_pauses_at_end() {
         let mut r = room();
         let h = host(&mut r);
-        add(&mut r, 0, h, vec![Source::Url { url: "u1".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(10_000), title: None });
         let effects = r.command(10_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
@@ -1082,7 +1085,8 @@ mod persist {
         let mut r = room();
         let h = host(&mut r);
         r.command(0, h, ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::Selected });
-        let urls = ["u1", "u2", "u3"].map(|u| Source::Url { url: u.into() }).to_vec();
+        let urls =
+            ["u1", "u2", "u3"].map(|u| Source::Url { url: format!("https://x.org/{u}") }).to_vec();
         add(&mut r, 0, h, urls, None);
         r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(2) });
         status(&mut r, 0, h, 2, ready());
@@ -1103,7 +1107,7 @@ mod persist {
         assert!(p.hold.is_none());
 
         let h2 = host(&mut restored);
-        add(&mut restored, 0, h2, vec![Source::Url { url: "u4".into() }], None);
+        add(&mut restored, 0, h2, vec![Source::Url { url: "https://x.org/u4".into() }], None);
         assert_eq!(playlist_ids(&restored).last(), Some(&4), "ids go on after a restore");
     }
 
@@ -1128,7 +1132,10 @@ mod review_fixes {
             &mut r,
             0,
             h,
-            vec![Source::Url { url: "https://a".into() }, Source::Url { url: "https://b".into() }],
+            vec![
+                Source::Url { url: "https://a/".into() },
+                Source::Url { url: "https://b/".into() },
+            ],
             None,
         );
         status(&mut r, 0, g, 1, MediaStatus::PlayerClosed);
@@ -1143,7 +1150,7 @@ mod review_fixes {
     fn huge_seek_without_duration_does_not_overflow() {
         let mut r = room();
         let h = host(&mut r);
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         status(&mut r, 0, h, 1, ready());
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         r.command(10, h, ClientMsg::Seek { req_id: 2, position_ms: u64::MAX });
@@ -1161,7 +1168,10 @@ mod review_fixes {
             &mut r,
             0,
             h,
-            vec![Source::Url { url: "https://a".into() }, Source::Url { url: "https://b".into() }],
+            vec![
+                Source::Url { url: "https://a/".into() },
+                Source::Url { url: "https://b/".into() },
+            ],
             None,
         );
         r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(2) });
@@ -1208,7 +1218,7 @@ mod review_fixes {
 fn playback_seq_strictly_increases_within_one_request() {
     let mut r = room();
     let h = host(&mut r);
-    let effects = add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+    let effects = add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
     let seqs: Vec<u64> = effects
         .iter()
         .filter_map(|e| match e {
@@ -1227,7 +1237,7 @@ mod v2 {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 0, h, 1, ready());
         assert!(r.playback().hold.is_some(), "waiting for the guest");
@@ -1401,7 +1411,10 @@ mod item_end {
             &mut r,
             0,
             h,
-            vec![Source::Url { url: "https://a".into() }, Source::Url { url: "https://b".into() }],
+            vec![
+                Source::Url { url: "https://a/".into() },
+                Source::Url { url: "https://b/".into() },
+            ],
             None,
         );
         r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
@@ -1425,7 +1438,10 @@ mod item_end {
             &mut r,
             0,
             h,
-            vec![Source::Url { url: "https://a".into() }, Source::Url { url: "https://b".into() }],
+            vec![
+                Source::Url { url: "https://a/".into() },
+                Source::Url { url: "https://b/".into() },
+            ],
             None,
         );
         r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
@@ -1446,7 +1462,10 @@ mod item_end {
             &mut r,
             0,
             h,
-            vec![Source::Url { url: "https://a".into() }, Source::Url { url: "https://b".into() }],
+            vec![
+                Source::Url { url: "https://a/".into() },
+                Source::Url { url: "https://b/".into() },
+            ],
             None,
         );
         r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
@@ -1468,7 +1487,10 @@ mod item_end {
             &mut r,
             0,
             h,
-            vec![Source::Url { url: "https://a".into() }, Source::Url { url: "https://b".into() }],
+            vec![
+                Source::Url { url: "https://a/".into() },
+                Source::Url { url: "https://b/".into() },
+            ],
             None,
         );
         r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
@@ -1519,6 +1541,26 @@ mod limits {
         assert!(r.state().playlist.is_empty());
     }
 
+    /// A link that players could read with another host than the check is refused, so
+    /// that no client opens a site nobody was asked about; the others are kept in the
+    /// form every client reads the same way.
+    #[test]
+    fn links_are_kept_plain_and_normalized() {
+        let mut r = room();
+        let h = host(&mut r);
+        for bad in
+            ["https://youtube.com\\@evil.example/v", "file:///etc/passwd", "https://u@x.org/"]
+        {
+            let effects = add(&mut r, 0, h, vec![Source::Url { url: bad.into() }], None);
+            assert_eq!(denied_code(&effects), Some(ErrorCode::InvalidRequest), "{bad}");
+        }
+        assert!(r.state().playlist.is_empty());
+        add(&mut r, 0, h, vec![Source::Url { url: " HTTPS://Example.ORG/v ".into() }], None);
+        let item = &r.state().playlist[0];
+        assert_eq!(item.source, Source::Url { url: "https://example.org/v".into() });
+        assert_eq!(item.title, "https://example.org/v");
+    }
+
     fn chat(r: &mut Room, now: u64, pid: ParticipantId) -> bool {
         r.command(now, pid, ClientMsg::Chat { text: "hi".into() })
             .iter()
@@ -1547,7 +1589,7 @@ mod lag_policy {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
@@ -1673,7 +1715,7 @@ mod ready_check {
         let h = host(&mut r);
         let g = join(&mut r, "guest");
         ready_check(&mut r, h, true);
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         (r, h, g)
     }
@@ -1814,13 +1856,13 @@ mod ready_check {
         let mut r = room();
         let h = host(&mut r);
         ready_check(&mut r, h, true);
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 0, h, 1, ready());
         assert!(r.playback().is_playing(), "{:?}", r.playback());
 
         let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "https://b".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://b/".into() }], None);
         r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(2) });
         status(&mut r, 0, h, 2, ready());
         status(&mut r, 0, g, 2, ready());
@@ -1838,7 +1880,7 @@ mod ready_check {
         ready_check(&mut r, h, true);
         r.test_set_status(h, MediaStatus::PlayerClosed);
         r.test_set_status(g, MediaStatus::PlayerClosed);
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         assert_eq!(r.playback().hold.as_ref().unwrap().waiting_for, vec![]);
 
@@ -1876,7 +1918,7 @@ mod ready_check {
     #[test]
     fn ready_is_reset_for_every_new_item() {
         let (mut r, h, g) = starting_room();
-        add(&mut r, 0, h, vec![Source::Url { url: "https://b".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://b/".into() }], None);
         for p in [h, g] {
             status(&mut r, 0, p, 1, ready());
             press_ready(&mut r, 0, p, true);
@@ -1905,7 +1947,7 @@ mod ready_check {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a".into() }], None);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());

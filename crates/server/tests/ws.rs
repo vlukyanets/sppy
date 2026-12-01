@@ -104,7 +104,7 @@ async fn pause_broadcast_to_all() {
     let req = h.req();
     h.send(ClientMsg::PlaylistAdd {
         req_id: req,
-        sources: vec![Source::Url { url: "u".into() }],
+        sources: vec![Source::Url { url: "https://example.org/u".into() }],
         after: None,
     })
     .await;
@@ -134,7 +134,7 @@ async fn guest_denied_in_host_only_mode() {
         .await;
     g.send(ClientMsg::PlaylistAdd {
         req_id: 5,
-        sources: vec![Source::Url { url: "u".into() }],
+        sources: vec![Source::Url { url: "https://example.org/u".into() }],
         after: None,
     })
     .await;
