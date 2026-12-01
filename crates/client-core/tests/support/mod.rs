@@ -25,7 +25,8 @@ thread_local! {
     static TRACE: std::cell::RefCell<std::collections::VecDeque<String>> = Default::default();
 }
 
-fn trace(line: String) {
+/// Note a sync observation, shown if a wait times out.
+pub fn trace(line: String) {
     TRACE.with(|t| {
         let mut t = t.borrow_mut();
         t.push_back(line);

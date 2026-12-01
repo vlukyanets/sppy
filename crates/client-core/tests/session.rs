@@ -62,8 +62,19 @@ async fn user_pause_in_player_propagates() {
     a.remote().user_pause(true);
     eventually("b paused", 2, || b.remote().paused()).await;
     let (pa, pb) = (a.remote().position_ms() as i64, b.remote().position_ms() as i64);
-    eventually("same frame", 2, || {
-        (a.remote().position_ms() as i64 - b.remote().position_ms() as i64).abs() < 100
+    // B lands there after its settle time (up to a second) and a seek: on a slow machine
+    // that takes more than 2 s.
+    eventually("same frame", 5, || {
+        let (ra, rb) = (a.remote(), b.remote());
+        let room = snap(&b.handle).playback.map(|p| p.position_ms);
+        trace(format!(
+            "a pos={} paused={} | b pos={} paused={} | room {room:?}",
+            ra.position_ms(),
+            ra.paused(),
+            rb.position_ms(),
+            rb.paused()
+        ));
+        (ra.position_ms() as i64 - rb.position_ms() as i64).abs() < 100
     })
     .await;
     assert!((pa - pb).abs() < 1000, "{pa} vs {pb}");
