@@ -43,6 +43,8 @@ cargo test -p sppy-client-core --test real_vlc -- --ignored --nocapture
    prints the drift of both every second.
 2. Wait for playback to start in both windows. The printed drift should stay within ±100 ms.
 3. Pause in window A → B pauses on the same frame within a second. Unpause in B → both play.
+   Pause in window A for 10 s, unpause in window A (not in the app) → both go on from the
+   frame they paused on, no jump ahead.
 4. Seek in either window (arrow keys, or click the progress bar) → the other follows.
 5. Change speed in a window (`[` / `]`) → it snaps back (speed is controlled by the room).
 6. Close one mpv window (`q`) → the other keeps playing; the example prints the notice.

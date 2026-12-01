@@ -71,6 +71,29 @@ async fn user_pause_in_player_propagates() {
     server.shutdown().await;
 }
 
+/// Real players report no position while paused: resuming in the player must continue
+/// from where it paused, not from where it would be had it played all along.
+#[tokio::test]
+async fn user_resume_in_player_continues_from_the_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let a = host(&server, FakeConfig::default()).await;
+    let b = guest(&server, "bob", FakeConfig::default()).await;
+    add_and_play(&a, &["u1"]).await;
+    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    a.remote().user_pause(true);
+    eventually("room paused", 2, || !is_playing(&a) && b.remote().paused()).await;
+    let paused_at = a.remote().position_ms();
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    a.remote().user_pause(false);
+    eventually("room playing", 2, || is_playing(&b) && !b.remote().paused()).await;
+    let room = snap(&b.handle).playback.unwrap().position_ms;
+    assert!(room < paused_at + 500, "paused at {paused_at} ms, the room went on from {room} ms");
+    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    assert!(a.remote().position_ms() < paused_at + 1500, "a jumped ahead");
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn user_seek_in_player_propagates() {
     let dir = tempfile::tempdir().unwrap();

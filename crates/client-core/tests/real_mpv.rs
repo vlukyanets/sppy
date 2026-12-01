@@ -96,3 +96,63 @@ async fn two_real_mpv_clients_stay_in_sync() {
     wait("a jumped", 5, || a.state.borrow().player_position_ms.is_some_and(|p| p >= 40_000)).await;
     server.shutdown().await;
 }
+
+/// Pausing and resuming in mpv itself (as a person does, here by a script): the room
+/// resumes where it paused. mpv reports no position while paused, so a resume computed
+/// from its last report jumped ahead by the length of the pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real-time check with real mpv: run by hand"]
+async fn a_pause_in_real_mpv_resumes_where_it_paused() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(_clip) = make_clip(dir.path(), 60) else {
+        eprintln!("mpv not available or cannot encode, skipping");
+        return;
+    };
+    let script = dir.path().join("press.lua");
+    std::fs::write(
+        &script,
+        r#"local done = false
+mp.observe_property("time-pos", "number", function(_, t)
+  if not done and t and t >= 3 then
+    done = true
+    mp.set_property_bool("pause", true)
+    mp.add_timeout(3, function() mp.set_property_bool("pause", false) end)
+  end
+end)
+"#,
+    )
+    .unwrap();
+    let cfg = sppy_server::ServerConfig {
+        media: vec![sppy_server::MediaRoot { name: "Clips".into(), path: dir.path().into() }],
+        ..test_config()
+    };
+    let server = start_server(&dir.path().join("server"), cfg).await;
+    let file_id = sppy_server::library::file_id("Clips", Path::new("clip.mkv"));
+    let launcher = MpvLauncher::new(MpvConfig {
+        headless: true,
+        extra_args: vec![format!("--script={}", script.display())],
+        ..MpvConfig::default()
+    });
+    let a = spawn_client(ClientConfig { nickname: "a".into(), ..Default::default() }, launcher);
+    a.commands
+        .send(UiCommand::BecomeHostConnect {
+            listen: server.local_addr,
+            host_token: server.host_token.clone(),
+            nickname: "a".into(),
+        })
+        .unwrap();
+    wait("connected", 10, || a.state.borrow().connection == ConnState::Connected).await;
+    a.commands.send(UiCommand::PlaylistAdd(vec![Source::File { file_id }])).unwrap();
+    let playback = || a.state.borrow().playback.clone();
+    let room = |f: fn(&sppy_proto::PlaybackState) -> bool| playback().as_ref().is_some_and(f);
+    wait("loaded", 10, || room(|p| p.item_id.is_some() && p.hold.is_none())).await;
+    a.commands.send(UiCommand::Play).unwrap();
+    wait("playing", 5, || room(|p| !p.paused)).await;
+    wait("paused in mpv", 15, || room(|p| p.paused)).await;
+    let paused_at = playback().unwrap().position_ms;
+    wait("resumed in mpv", 10, || room(|p| !p.paused)).await;
+    let resumed_at = playback().unwrap().position_ms;
+    eprintln!("paused at {paused_at} ms, resumed at {resumed_at} ms");
+    assert!(resumed_at < paused_at + 1000, "paused at {paused_at} ms, resumed at {resumed_at} ms");
+    server.shutdown().await;
+}

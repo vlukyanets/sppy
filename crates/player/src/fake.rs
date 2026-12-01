@@ -134,6 +134,7 @@ impl FakePlayer {
         }));
         let ticker = state.clone();
         tokio::spawn(async move {
+            let mut reported = None;
             loop {
                 tokio::time::sleep(interval).await;
                 let mut s = lock(&ticker);
@@ -144,7 +145,12 @@ impl FakePlayer {
                     continue;
                 }
                 let pos = s.position();
-                s.emit(PlayerEvent::TimePos(pos.round() as u64));
+                // Like mpv and VLC: no position while it stands still (paused, buffering).
+                let ms = pos.round() as u64;
+                if reported != Some(ms) {
+                    reported = Some(ms);
+                    s.emit(PlayerEvent::TimePos(ms));
+                }
                 if s.advancing() && pos >= s.cfg.duration_ms as f64 {
                     s.rebase();
                     s.eof_sent = true;

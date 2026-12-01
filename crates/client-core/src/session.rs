@@ -1153,6 +1153,7 @@ impl<L: PlayerLauncher> Session<L> {
                 self.media.pos_at_ms = now;
             }
             PlayerEvent::Pause(paused) => {
+                self.hold_position(now);
                 self.media.paused = paused;
                 if self.media.file_loaded {
                     self.classify(RawEvent::Pause(paused)).await;
@@ -1167,6 +1168,7 @@ impl<L: PlayerLauncher> Session<L> {
                 }
             }
             PlayerEvent::Speed(speed) => {
+                self.hold_position(now);
                 self.media.speed = speed;
                 if self.media.file_loaded {
                     self.classify(RawEvent::Speed(speed)).await;
@@ -1183,6 +1185,7 @@ impl<L: PlayerLauncher> Session<L> {
                 self.update_status();
             }
             PlayerEvent::Buffering(buffering) => {
+                self.hold_position(now);
                 self.media.buffering = buffering;
                 if buffering {
                     if matches!(self.media.status, MediaStatus::Ready { .. }) {
@@ -1214,6 +1217,14 @@ impl<L: PlayerLauncher> Session<L> {
             }
             PlayerEvent::Exited { code } => self.last_exit_code = Some(code),
         }
+    }
+
+    /// Take the position as it is now, before the player starts or stops moving or changes
+    /// speed: players report no position while they stand still, so the last report may be
+    /// from long ago.
+    fn hold_position(&mut self, now: u64) {
+        self.media.pos_ms = self.observed_position(now);
+        self.media.pos_at_ms = now;
     }
 
     fn observed_position(&self, now: u64) -> u64 {
