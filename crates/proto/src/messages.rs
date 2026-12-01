@@ -4,7 +4,7 @@ use crate::ids::{ItemId, ParticipantId, ReqId, RoomId};
 use crate::library::{FolderAdding, LibraryNode, MediaFolder};
 use crate::notice::NoticeAction;
 use crate::state::{
-    ChatMessage, ControlMode, Delivery, LagPolicy, MediaStatus, PlaybackState, ProgressEntry,
+    ChatMessage, ControlMode, Delivery, Item, LagPolicy, MediaStatus, PlaybackState, ProgressEntry,
     Repeat, RoomState, Source,
 };
 
@@ -264,6 +264,7 @@ pub struct Welcome {
     pub is_host: bool,
     pub server_time_ms: u64,
     pub room: RoomState,
+    pub playlist: Vec<Item>,
     pub playback: PlaybackState,
     pub chat_history: Vec<ChatMessage>,
     /// The server owner's message to everyone who joins (`motd` in its config).
@@ -296,7 +297,12 @@ pub enum ServerMsg {
         server_time_ms: u64,
     },
     Playback(PlaybackState),
+    /// Who is in the room and its settings; sent on every change.
     Room(RoomState),
+    /// The playlist, sent only when it changes: it can be long, and the room changes often.
+    Playlist {
+        items: Vec<Item>,
+    },
     ProgressBatch {
         entries: Vec<ProgressEntry>,
     },

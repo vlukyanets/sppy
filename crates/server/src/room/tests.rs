@@ -573,7 +573,7 @@ pub(super) fn add(
 }
 
 pub(super) fn playlist_ids(r: &Room) -> Vec<u64> {
-    r.state().playlist.iter().map(|i| i.item_id.0).collect()
+    r.playlist().iter().map(|i| i.item_id.0).collect()
 }
 
 mod playlist {
@@ -607,7 +607,7 @@ mod playlist {
         assert!(p.paused);
         assert_eq!(p.position_ms, 0);
         assert_eq!(p.hold.as_ref().unwrap().reason, HoldReason::ItemStart);
-        let item = &r.state().playlist[0];
+        let item = &r.playlist()[0];
         assert_eq!(item.title, "a.mkv");
         assert_eq!(item.added_by, h);
         assert!(has_notice(&effects, |a| *a
@@ -621,7 +621,7 @@ mod playlist {
         let (mut r, h) = setup();
         let effects = add(&mut r, 0, h, vec![file_src("a")], None);
         let room_at = effects.iter().position(|e| {
-            matches!(e, Effect::Broadcast { msg: ServerMsg::Room(s) } if !s.playlist.is_empty())
+            matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { items } } if !items.is_empty())
         });
         let notice_at = effects.iter().position(|e| {
             matches!(
@@ -641,7 +641,7 @@ mod playlist {
     fn add_url_uses_url_as_title() {
         let (mut r, h) = setup();
         add(&mut r, 0, h, vec![Source::Url { url: "https://x/y".into() }], None);
-        assert_eq!(r.state().playlist[0].title, "https://x/y");
+        assert_eq!(r.playlist()[0].title, "https://x/y");
     }
 
     /// Without a place, items go to the end: a client adding twice in a row cannot know
@@ -778,8 +778,12 @@ mod playlist {
         let mut info = file_info("a");
         info.fingerprint = Some(Fingerprint { size: 5, hash: "00".repeat(32) });
         let effects = r.set_library(0, vec![info]);
-        assert_eq!(r.state().playlist[0].fingerprint.as_ref().unwrap().size, 5);
-        assert!(effects.iter().any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Room(_) })));
+        assert_eq!(r.playlist()[0].fingerprint.as_ref().unwrap().size, 5);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { .. } }))
+        );
     }
 }
 
@@ -942,15 +946,11 @@ mod status {
             1,
             MediaStatus::Ready { duration_ms: Some(61_000), title: Some("Other".into()) },
         );
-        let item = &r.state().playlist[0];
+        let item = &r.playlist()[0];
         assert_eq!(item.duration_ms, Some(61_000), "the largest reported duration");
         assert_eq!(item.title, "Clip");
         status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(1), title: None });
-        assert_eq!(
-            r.state().playlist[0].duration_ms,
-            Some(61_000),
-            "a smaller one changes nothing"
-        );
+        assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "a smaller one changes nothing");
     }
 
     #[test]
@@ -1128,7 +1128,7 @@ mod persist {
         let json = serde_json::to_string(&saved).unwrap();
         let back: PersistedState = serde_json::from_str(&json).unwrap();
         let mut restored = Room::restore(config(), back);
-        assert_eq!(restored.state().playlist, r.state().playlist);
+        assert_eq!(restored.playlist(), r.playlist());
         assert_eq!(restored.state().control_mode, ControlMode::Selected);
         let p = restored.playback();
         assert_eq!(p.item_id, Some(ItemId(2)));
@@ -1376,9 +1376,9 @@ mod item_end {
     #[test]
     fn the_files_own_duration_is_sent_and_beats_reports() {
         let (mut r, _, g) = library_room(Some(90_000));
-        assert_eq!(r.state().playlist[0].duration_ms, Some(90_000));
+        assert_eq!(r.playlist()[0].duration_ms, Some(90_000));
         status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(1_000), title: None });
-        assert_eq!(r.state().playlist[0].duration_ms, Some(90_000));
+        assert_eq!(r.playlist()[0].duration_ms, Some(90_000));
     }
 
     #[test]
@@ -1555,10 +1555,10 @@ mod limits {
         assert_eq!(denied_code(&add(&mut r, 0, h, urls(MAX_PLAYLIST_ITEMS - 1), None)), None);
         let full = ErrorCode::PlaylistFull { max_items: MAX_PLAYLIST_ITEMS as u32 };
         assert_eq!(denied_code(&add(&mut r, 0, h, urls(2), None)), Some(full.clone()));
-        assert_eq!(r.state().playlist.len(), MAX_PLAYLIST_ITEMS - 1, "all or nothing");
+        assert_eq!(r.playlist().len(), MAX_PLAYLIST_ITEMS - 1, "all or nothing");
         assert_eq!(denied_code(&add(&mut r, 0, h, urls(1), None)), None);
         assert_eq!(denied_code(&add(&mut r, 0, h, urls(1), None)), Some(full));
-        assert_eq!(r.state().playlist.len(), MAX_PLAYLIST_ITEMS);
+        assert_eq!(r.playlist().len(), MAX_PLAYLIST_ITEMS);
     }
 
     #[test]
@@ -1568,7 +1568,7 @@ mod limits {
         let long = format!("https://example.org/{}", "a".repeat(MAX_URL_CHARS));
         let effects = add(&mut r, 0, h, vec![Source::Url { url: long }], None);
         assert_eq!(denied_code(&effects), Some(ErrorCode::InvalidRequest));
-        assert!(r.state().playlist.is_empty());
+        assert!(r.playlist().is_empty());
     }
 
     /// A link that players could read with another host than the check is refused, so
@@ -1584,9 +1584,9 @@ mod limits {
             let effects = add(&mut r, 0, h, vec![Source::Url { url: bad.into() }], None);
             assert_eq!(denied_code(&effects), Some(ErrorCode::InvalidRequest), "{bad}");
         }
-        assert!(r.state().playlist.is_empty());
+        assert!(r.playlist().is_empty());
         add(&mut r, 0, h, vec![Source::Url { url: " HTTPS://Example.ORG/v ".into() }], None);
-        let item = &r.state().playlist[0];
+        let item = &r.playlist()[0];
         assert_eq!(item.source, Source::Url { url: "https://example.org/v".into() });
         assert_eq!(item.title, "https://example.org/v");
     }
@@ -2066,7 +2066,7 @@ mod playlist_modes {
     }
 
     fn watched(r: &Room) -> Vec<bool> {
-        r.state().playlist.iter().map(|i| i.watched).collect()
+        r.playlist().iter().map(|i| i.watched).collect()
     }
 
     #[test]
@@ -2238,7 +2238,7 @@ mod amplification {
 
         let title = Some(format!("A\tB{}", "t".repeat(10_000)));
         status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(u64::MAX), title });
-        let item = &r.state().playlist[0];
+        let item = &r.playlist()[0];
         assert!(item.title.starts_with("A B") && item.title.chars().count() == MAX_REPORTED_CHARS);
         assert_eq!(item.duration_ms, None, "a length of ages is no length");
     }
@@ -2266,6 +2266,22 @@ mod amplification {
         assert_eq!(rooms(&effects), 0, "not at once");
         assert_eq!(rooms(&r.tick(250)), 1);
         assert_eq!(rooms(&r.tick(500)), 0);
+    }
+
+    /// The playlist can be long: it goes out when it changes, not with every status.
+    #[test]
+    fn statuses_do_not_resend_the_playlist() {
+        let (mut r, _, g) = with_item();
+        r.tick(0);
+        let mut effects = status(&mut r, 10, g, 1, MediaStatus::Stalled);
+        effects.extend(r.command(10, g, ClientMsg::SetReady { ready: true }));
+        effects.extend(r.tick(250));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { .. } }))
+        );
+        assert_eq!(rooms(&effects), 1);
     }
 
     #[test]

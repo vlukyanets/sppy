@@ -33,7 +33,7 @@ async fn state_survives_restart() {
     assert_eq!(server.host_token, host_token);
     let (_h, w) =
         TestClient::join(server.local_addr, Auth::Host { token: host_token }, "host").await;
-    let urls: Vec<_> = w.room.playlist.iter().map(|i| i.source.clone()).collect();
+    let urls: Vec<_> = w.playlist.iter().map(|i| i.source.clone()).collect();
     assert_eq!(
         urls,
         vec![
@@ -56,7 +56,7 @@ async fn corrupt_state_renamed() {
     let (_c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    assert!(w.room.playlist.is_empty());
+    assert!(w.playlist.is_empty());
     assert!(dir.path().join("state.json.bad").exists());
     assert!(!dir.path().join("state.json").exists());
     server.shutdown().await;

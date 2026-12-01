@@ -15,8 +15,8 @@ fn host(t: &sppy_server::tokens::Tokens) -> Auth {
     Auth::Host { token: t.host.clone() }
 }
 
-fn item_urls(room: &RoomState) -> Vec<String> {
-    room.playlist
+fn item_urls(playlist: &[Item]) -> Vec<String> {
+    playlist
         .iter()
         .filter_map(|i| match &i.source {
             Source::Url { url } => Some(url.clone()),
@@ -44,24 +44,25 @@ async fn rooms_are_kept_apart() {
         after: None,
     })
     .await;
-    b.recv_until(|m| matches!(m, ServerMsg::Room(r) if item_urls(r).len() == 1)).await;
+    b.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if item_urls(items).len() == 1))
+        .await;
     // Nothing of it reaches the main room.
     let quiet = std::time::Duration::from_millis(300);
     while let Ok(msg) = tokio::time::timeout(quiet, a.recv()).await {
-        assert!(!matches!(&msg, ServerMsg::Room(r) if !r.playlist.is_empty()), "{msg:?}");
+        assert!(!matches!(&msg, ServerMsg::Playlist { items } if !items.is_empty()), "{msg:?}");
     }
     let (_c, wc) = TestClient::join(server.local_addr, invite(&movies), "cid").await;
-    assert_eq!(item_urls(&wc.room), ["https://example.org/v"]);
+    assert_eq!(item_urls(&wc.playlist), ["https://example.org/v"]);
     server.shutdown().await;
 
     // Each room keeps its playlist across a restart.
     let server = start_server(dir.path(), test_config()).await;
     let (_d, wd) = TestClient::join(server.local_addr, invite(&movies), "dan").await;
-    assert_eq!(item_urls(&wd.room), ["https://example.org/v"]);
+    assert_eq!(item_urls(&wd.playlist), ["https://example.org/v"]);
     let (_e, we) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "eve")
             .await;
-    assert!(item_urls(&we.room).is_empty());
+    assert!(item_urls(&we.playlist).is_empty());
     server.shutdown().await;
 }
 

@@ -145,7 +145,6 @@ mod tests {
             lag_policy: LagPolicy::CatchUpAlone,
             ready_check: false,
             repeat: Repeat::Off,
-            playlist: vec![],
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         }
     }

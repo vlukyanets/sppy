@@ -36,7 +36,7 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
         after: None,
     })
     .await;
-    host.recv_until(|m| matches!(m, ServerMsg::Room(r) if r.playlist.len() == 1)).await;
+    host.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items.len() == 1)).await;
 
     // Any other version is refused with ours in the answer.
     for protocol in [0, 1, 2, PROTOCOL_VERSION + 1, u32::MAX] {
@@ -129,12 +129,12 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
     assert!(welcome.room.participants.iter().any(|p| p.is_host && p.connected));
     assert!(welcome.room.participants.iter().all(|p| !p.can_control), "no rights changed");
     assert!(
-        welcome.room.playlist.iter().all(|i| match &i.source {
+        welcome.playlist.iter().all(|i| match &i.source {
             Source::File { file_id } => file_id.is_well_formed(),
             Source::Url { url } => url.starts_with("https://") || url.starts_with("http://"),
         }),
         "nothing bogus was added: {:?}",
-        welcome.room.playlist
+        welcome.playlist
     );
     server.shutdown().await;
 

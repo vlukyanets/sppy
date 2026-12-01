@@ -40,7 +40,7 @@ async fn languages_are_set_before_every_load_and_follow_the_settings() {
     .await;
 
     h.send(UiCommand::SetTrackLanguages(langs(&["ru"], &["ru", "en"])));
-    let u2 = snap(&h.handle).room.unwrap().playlist[1].item_id;
+    let u2 = snap(&h.handle).playlist[1].item_id;
     h.send(UiCommand::PlaylistSelect(u2));
     eventually("u2 loaded with ru / ru, en", 5, || {
         languages_at_load(&h, "https://example.invalid/u2") == Some(langs(&["ru"], &["ru", "en"]))

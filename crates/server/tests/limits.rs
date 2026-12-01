@@ -123,7 +123,7 @@ async fn a_client_that_stops_reading_is_disconnected() {
         host.send(ClientMsg::Ping { client_time_ms: 0 }).await;
         let room = host
             .recv_until(|m| {
-                gone(m) || matches!(m, ServerMsg::Room(r) if r.playlist.len() == 60 * req as usize)
+                gone(m) || matches!(m, ServerMsg::Playlist { items } if items.len() == 60 * req as usize)
             })
             .await;
         if gone(&room) {
@@ -162,7 +162,7 @@ async fn flipping_ready_does_not_flood_the_others() {
             .collect();
         host.send(ClientMsg::PlaylistAdd { req_id: req, sources, after: None }).await;
     }
-    host.recv_until(|m| matches!(m, ServerMsg::Room(r) if r.playlist.len() == 200)).await;
+    host.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items.len() == 200)).await;
     let (mut guest, _) =
         TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "g").await;
     let (mut carol, _) =

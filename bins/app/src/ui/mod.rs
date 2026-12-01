@@ -187,7 +187,6 @@ mod tests {
             lag_policy: LagPolicy::default(),
             ready_check,
             repeat: Repeat::Off,
-            playlist: vec![],
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         };
         let hold = Hold { reason, waiting_for: vec![ParticipantId(1)] };

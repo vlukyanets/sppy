@@ -1,7 +1,8 @@
 //! Human-readable text for server notices (also shown as OSD).
 
 use sppy_proto::{
-    ControlMode, ItemId, LagPolicy, NoticeAction, ParticipantId, Repeat, RoomState, SkipReason,
+    ControlMode, Item, ItemId, LagPolicy, NoticeAction, ParticipantId, Repeat, RoomState,
+    SkipReason,
 };
 
 /// `h:mm:ss` or `m:ss`.
@@ -19,8 +20,8 @@ pub fn nickname(room: &RoomState, pid: ParticipantId) -> String {
         .unwrap_or_else(|| "someone".into())
 }
 
-fn title(room: &RoomState, id: ItemId) -> String {
-    room.playlist
+fn title(playlist: &[Item], id: ItemId) -> String {
+    playlist
         .iter()
         .find(|i| i.item_id == id)
         .map(|i| i.title.clone())
@@ -95,7 +96,12 @@ pub fn waiting_line(
     format!("Waiting for: {}", parts.join(", "))
 }
 
-pub fn render_notice(actor: Option<&str>, action: &NoticeAction, room: &RoomState) -> String {
+pub fn render_notice(
+    actor: Option<&str>,
+    action: &NoticeAction,
+    room: &RoomState,
+    playlist: &[Item],
+) -> String {
     let who = actor.unwrap_or("Someone");
     match action {
         NoticeAction::Paused => format!("{who} paused"),
@@ -103,11 +109,13 @@ pub fn render_notice(actor: Option<&str>, action: &NoticeAction, room: &RoomStat
         NoticeAction::Seeked { to_ms, .. } => format!("{who} jumped to {}", fmt_time(*to_ms)),
         NoticeAction::SpeedChanged { speed } => format!("{who} set speed to {speed}×"),
         NoticeAction::ItemChanged { item_id } if room.ready_needed() => {
-            format!("Now playing: {}. Press Ready in sppy", title(room, *item_id))
+            format!("Now playing: {}. Press Ready in sppy", title(playlist, *item_id))
         }
-        NoticeAction::ItemChanged { item_id } => format!("Now playing: {}", title(room, *item_id)),
+        NoticeAction::ItemChanged { item_id } => {
+            format!("Now playing: {}", title(playlist, *item_id))
+        }
         NoticeAction::PlaylistAdded { item_ids } => match item_ids.len() {
-            1 => format!("{who} added {}", title(room, item_ids[0])),
+            1 => format!("{who} added {}", title(playlist, item_ids[0])),
             n => format!("{who} added {n} items"),
         },
         NoticeAction::PlaylistRemoved { .. } => format!("{who} removed an item"),
@@ -160,10 +168,10 @@ pub fn render_notice(actor: Option<&str>, action: &NoticeAction, room: &RoomStat
         NoticeAction::HoldEnded => "Everyone is ready".into(),
         NoticeAction::ItemSkipped { item_id, reason } => match reason {
             SkipReason::FileMissing => {
-                format!("Skipped {}: the file is missing", title(room, *item_id))
+                format!("Skipped {}: the file is missing", title(playlist, *item_id))
             }
             SkipReason::AllFailed => {
-                format!("Skipped {}: nobody could open it", title(room, *item_id))
+                format!("Skipped {}: nobody could open it", title(playlist, *item_id))
             }
         },
         NoticeAction::DeliveryFellBack { participant_id } => {
@@ -270,15 +278,15 @@ mod tests {
         let r = room();
         let went_back =
             NoticeAction::WentBackFor { participant_id: ParticipantId(2), back_ms: 1_540 };
-        assert_eq!(render_notice(None, &went_back, &r), "Went back 1.5 s for bob");
+        assert_eq!(render_notice(None, &went_back, &r, &playlist()), "Went back 1.5 s for bob");
         let follow = NoticeAction::LagPolicyChanged { policy: LagPolicy::FollowSlowest };
         assert_eq!(
-            render_notice(Some("alice"), &follow, &r),
+            render_notice(Some("alice"), &follow, &r, &playlist()),
             "The room now waits for whoever falls behind"
         );
         let alone = NoticeAction::LagPolicyChanged { policy: LagPolicy::CatchUpAlone };
         assert_eq!(
-            render_notice(Some("alice"), &alone, &r),
+            render_notice(Some("alice"), &alone, &r, &playlist()),
             "Whoever falls behind now catches up alone"
         );
     }
@@ -286,7 +294,7 @@ mod tests {
     #[test]
     fn playlist_mode_notices() {
         let r = room();
-        let said = |a: NoticeAction| render_notice(Some("bob"), &a, &r);
+        let said = |a: NoticeAction| render_notice(Some("bob"), &a, &r, &playlist());
         assert_eq!(said(NoticeAction::PlaylistShuffled), "bob shuffled the playlist");
         assert_eq!(
             said(NoticeAction::RepeatChanged { repeat: Repeat::All }),
@@ -307,27 +315,34 @@ mod tests {
     fn ready_notices_say_who_and_what_to_do() {
         let mut r = room();
         let ready = NoticeAction::ReadyChanged { ready: true };
-        assert_eq!(render_notice(Some("bob"), &ready, &r), "bob is ready");
+        assert_eq!(render_notice(Some("bob"), &ready, &r, &playlist()), "bob is ready");
         let not = NoticeAction::ReadyChanged { ready: false };
-        assert_eq!(render_notice(Some("bob"), &not, &r), "bob is not ready");
+        assert_eq!(render_notice(Some("bob"), &not, &r, &playlist()), "bob is not ready");
         assert!(osd_worthy(&ready, false) && !osd_worthy(&ready, true));
         let on = NoticeAction::ReadyCheckChanged { on: true };
         assert_eq!(
-            render_notice(Some("alice"), &on, &r),
+            render_notice(Some("alice"), &on, &r, &playlist()),
             "New items now start once everyone has pressed Ready"
         );
         let off = NoticeAction::ReadyCheckChanged { on: false };
         assert_eq!(
-            render_notice(Some("alice"), &off, &r),
+            render_notice(Some("alice"), &off, &r, &playlist()),
             "New items now start once everyone has loaded them"
         );
         assert!(!osd_worthy(&on, false));
         let changed = NoticeAction::ItemChanged { item_id: ItemId(5) };
-        assert_eq!(render_notice(None, &changed, &r), "Now playing: Movie");
+        assert_eq!(render_notice(None, &changed, &r, &playlist()), "Now playing: Movie");
         r.ready_check = true;
-        assert_eq!(render_notice(None, &changed, &r), "Now playing: Movie. Press Ready in sppy");
+        assert_eq!(
+            render_notice(None, &changed, &r, &playlist()),
+            "Now playing: Movie. Press Ready in sppy"
+        );
         r.participants[1].connected = false;
-        assert_eq!(render_notice(None, &changed, &r), "Now playing: Movie", "alone: no Ready");
+        assert_eq!(
+            render_notice(None, &changed, &r, &playlist()),
+            "Now playing: Movie",
+            "alone: no Ready"
+        );
     }
 
     #[test]
@@ -370,54 +385,77 @@ mod tests {
             lag_policy: LagPolicy::default(),
             ready_check: false,
             repeat: Default::default(),
-            playlist: vec![Item {
-                item_id: ItemId(5),
-                source: Source::Url { url: "u".into() },
-                title: "Movie".into(),
-                duration_ms: None,
-                fingerprint: None,
-                subtitles: vec![],
-                added_by: ParticipantId(1),
-                watched: false,
-            }],
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         }
+    }
+
+    fn playlist() -> Vec<Item> {
+        vec![Item {
+            item_id: ItemId(5),
+            source: Source::Url { url: "u".into() },
+            title: "Movie".into(),
+            duration_ms: None,
+            fingerprint: None,
+            subtitles: vec![],
+            added_by: ParticipantId(1),
+            watched: false,
+        }]
     }
 
     #[test]
     fn notice_rendering() {
         let r = room();
-        assert_eq!(render_notice(Some("alice"), &NoticeAction::Paused, &r), "alice paused");
-        assert_eq!(render_notice(Some("alice"), &NoticeAction::Resumed, &r), "alice resumed");
         assert_eq!(
-            render_notice(Some("bob"), &NoticeAction::Seeked { from_ms: 0, to_ms: 3_725_000 }, &r),
+            render_notice(Some("alice"), &NoticeAction::Paused, &r, &playlist()),
+            "alice paused"
+        );
+        assert_eq!(
+            render_notice(Some("alice"), &NoticeAction::Resumed, &r, &playlist()),
+            "alice resumed"
+        );
+        assert_eq!(
+            render_notice(
+                Some("bob"),
+                &NoticeAction::Seeked { from_ms: 0, to_ms: 3_725_000 },
+                &r,
+                &playlist()
+            ),
             "bob jumped to 1:02:05"
         );
         let hold = Hold { reason: HoldReason::Stalled, waiting_for: vec![ParticipantId(2)] };
-        assert_eq!(render_notice(None, &NoticeAction::HoldStarted { hold }, &r), "Waiting for bob");
+        assert_eq!(
+            render_notice(None, &NoticeAction::HoldStarted { hold }, &r, &playlist()),
+            "Waiting for bob"
+        );
         let hold = Hold {
             reason: HoldReason::ItemStart,
             waiting_for: vec![ParticipantId(1), ParticipantId(2)],
         };
         assert_eq!(
-            render_notice(None, &NoticeAction::HoldStarted { hold }, &r),
+            render_notice(None, &NoticeAction::HoldStarted { hold }, &r, &playlist()),
             "Waiting for alice, bob"
         );
         assert_eq!(
-            render_notice(None, &NoticeAction::ItemChanged { item_id: ItemId(5) }, &r),
+            render_notice(None, &NoticeAction::ItemChanged { item_id: ItemId(5) }, &r, &playlist()),
             "Now playing: Movie"
         );
         assert_eq!(
             render_notice(
                 Some("alice"),
                 &NoticeAction::Kicked { participant_id: ParticipantId(2) },
-                &r
+                &r,
+                &playlist()
             ),
             "bob was removed by alice"
         );
-        assert_eq!(render_notice(None, &NoticeAction::Paused, &r), "Someone paused");
+        assert_eq!(render_notice(None, &NoticeAction::Paused, &r, &playlist()), "Someone paused");
         assert_eq!(
-            render_notice(Some("alice"), &NoticeAction::SpeedChanged { speed: 1.25 }, &r),
+            render_notice(
+                Some("alice"),
+                &NoticeAction::SpeedChanged { speed: 1.25 },
+                &r,
+                &playlist()
+            ),
             "alice set speed to 1.25×"
         );
     }
@@ -486,7 +524,6 @@ mod v2_tests {
             lag_policy: LagPolicy::default(),
             ready_check: false,
             repeat: Default::default(),
-            playlist: vec![],
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         }
     }

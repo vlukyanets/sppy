@@ -77,7 +77,6 @@ pub struct RoomState {
     pub ready_check: bool,
     #[serde(default)]
     pub repeat: Repeat,
-    pub playlist: Vec<Item>,
     pub settings: RoomSettings,
 }
 

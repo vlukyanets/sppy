@@ -9,11 +9,11 @@ use crate::app::SppyApp;
 
 /// The current item's title and the transport: previous, play/pause, next, the position.
 pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    let (Some(room), Some(pb)) = (&snap.room, &snap.playback) else { return };
+    let (Some(_), Some(pb)) = (&snap.room, &snap.playback) else { return };
     let can = snap.can_control();
-    let ids: Vec<ItemId> = room.playlist.iter().map(|i| i.item_id).collect();
+    let ids: Vec<ItemId> = snap.playlist.iter().map(|i| i.item_id).collect();
     let pos_in_list = pb.item_id.and_then(|id| ids.iter().position(|i| *i == id));
-    let current = pos_in_list.map(|i| &room.playlist[i]);
+    let current = pos_in_list.map(|i| &snap.playlist[i]);
 
     egui::Frame::new()
         .fill(ui.visuals().faint_bg_color)
@@ -142,7 +142,7 @@ fn repeat_text(r: Repeat) -> &'static str {
 }
 
 /// Repeat and Shuffle above the list (for those who may edit the playlist); what to send.
-fn playlist_controls(ui: &mut egui::Ui, room: &RoomState) -> Option<UiCommand> {
+fn playlist_controls(ui: &mut egui::Ui, room: &RoomState, items: usize) -> Option<UiCommand> {
     let mut out = None;
     ui.horizontal(|ui| {
         let mut repeat = room.repeat;
@@ -159,7 +159,7 @@ fn playlist_controls(ui: &mut egui::Ui, room: &RoomState) -> Option<UiCommand> {
             out = Some(UiCommand::SetRepeat(repeat));
         }
         if ui
-            .add_enabled(room.playlist.len() > 1, egui::Button::new("Shuffle"))
+            .add_enabled(items > 1, egui::Button::new("Shuffle"))
             .on_hover_text("Put the items after the current one in a random order")
             .clicked()
         {
@@ -172,15 +172,15 @@ fn playlist_controls(ui: &mut egui::Ui, room: &RoomState) -> Option<UiCommand> {
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let (Some(room), Some(pb)) = (&snap.room, &snap.playback) else { return };
     let can = snap.can_control();
-    let ids: Vec<ItemId> = room.playlist.iter().map(|i| i.item_id).collect();
+    let ids: Vec<ItemId> = snap.playlist.iter().map(|i| i.item_id).collect();
 
     if can
-        && !room.playlist.is_empty()
-        && let Some(cmd) = playlist_controls(ui, room)
+        && !snap.playlist.is_empty()
+        && let Some(cmd) = playlist_controls(ui, room, snap.playlist.len())
     {
         app.send(cmd);
     }
-    for (idx, item) in room.playlist.iter().enumerate() {
+    for (idx, item) in snap.playlist.iter().enumerate() {
         let is_current = Some(item.item_id) == pb.item_id;
         let id = ui.scope_id().with(("playlist-row", item.item_id));
         theme::row(ui, id, is_current, |ui, hovered| {
@@ -237,7 +237,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             });
         });
     }
-    if room.playlist.is_empty() {
+    if snap.playlist.is_empty() {
         ui.add_space(8.0);
         ui.label(
             egui::RichText::new(
@@ -284,34 +284,25 @@ mod tests {
 
     use super::*;
 
-    fn room(items: u64, repeat: Repeat) -> RoomState {
-        let item = |id| Item {
-            item_id: ItemId(id),
-            source: Source::Url { url: format!("https://x/{id}") },
-            title: format!("Episode {id}"),
-            duration_ms: None,
-            fingerprint: None,
-            subtitles: vec![],
-            added_by: ParticipantId(1),
-            watched: false,
-        };
-        RoomState {
+    /// A room with `items` links in its playlist.
+    fn room(items: u64, repeat: Repeat) -> (RoomState, usize) {
+        let room = RoomState {
             room_id: RoomId::main(),
             participants: vec![],
             control_mode: ControlMode::Everyone,
             lag_policy: LagPolicy::default(),
             ready_check: false,
             repeat,
-            playlist: (1..=items).map(item).collect(),
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        }
+        };
+        (room, items as usize)
     }
 
-    fn controls(room: RoomState) -> Harness<'static, Vec<UiCommand>> {
+    fn controls((room, items): (RoomState, usize)) -> Harness<'static, Vec<UiCommand>> {
         let mut h = Harness::builder().with_size([360.0, 160.0]).build_ui_state(
             move |ui, sent: &mut Vec<UiCommand>| {
                 theme::apply(ui.ctx());
-                sent.extend(playlist_controls(ui, &room));
+                sent.extend(playlist_controls(ui, &room, items));
             },
             Vec::new(),
         );
@@ -343,7 +334,7 @@ mod tests {
             ready: false,
         };
         let room =
-            RoomState { participants: vec![me], control_mode: control, ..room(1, Repeat::Off) };
+            RoomState { participants: vec![me], control_mode: control, ..room(1, Repeat::Off).0 };
         let playback = PlaybackState {
             item_id: Some(ItemId(1)),
             position_ms: 2_700_000,

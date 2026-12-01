@@ -153,6 +153,8 @@ pub struct Snapshot {
     pub me: Option<ParticipantId>,
     pub is_host: bool,
     pub room: Option<RoomState>,
+    /// The room's playlist (it comes apart from the room: it changes less often).
+    pub playlist: Vec<sppy_proto::Item>,
     pub playback: Option<PlaybackState>,
     pub progress: HashMap<ParticipantId, ProgressEntry>,
     pub library: Option<Vec<LibraryNode>>,
@@ -278,7 +280,6 @@ mod tests {
                 lag_policy: sppy_proto::LagPolicy::default(),
                 ready_check: false,
                 repeat: Default::default(),
-                playlist: vec![],
                 settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
             }),
             ..Snapshot::default()

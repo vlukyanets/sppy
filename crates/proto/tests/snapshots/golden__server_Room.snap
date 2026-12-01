@@ -23,30 +23,6 @@ expression: msg
   "lag_policy": "CatchUpAlone",
   "ready_check": true,
   "repeat": "All",
-  "playlist": [
-    {
-      "item_id": 3,
-      "source": {
-        "kind": "File",
-        "file_id": "0123456789abcdef"
-      },
-      "title": "Movie",
-      "duration_ms": 5400000,
-      "fingerprint": {
-        "size": 1000000,
-        "hash": "abababababababababababababababababababababababababababababababab"
-      },
-      "subtitles": [
-        {
-          "index": 0,
-          "label": "en",
-          "ext": "srt"
-        }
-      ],
-      "added_by": 1,
-      "watched": true
-    }
-  ],
   "settings": {
     "stall_hold_secs": 10,
     "resume_buffer_secs": 10

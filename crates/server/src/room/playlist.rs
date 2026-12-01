@@ -57,7 +57,7 @@ impl Room {
                 changed = true;
             }
         }
-        if changed { vec![self.broadcast_room()] } else { Vec::new() }
+        if changed { vec![self.broadcast_playlist()] } else { Vec::new() }
     }
 
     pub(super) fn playlist_add(
@@ -130,11 +130,10 @@ impl Room {
             self.playlist.insert(index, item);
             index += 1;
         }
-        let mut effects = Vec::new();
+        // The playlist first: "Now playing" names the item.
+        let mut effects = vec![self.broadcast_playlist()];
         if self.playback.item_id.is_none() {
             effects.extend(self.change_item_paused(now_ms, Some(ids[0]), true));
-        } else {
-            effects.push(self.broadcast_room());
         }
         effects.push(Self::notice(Some(pid), NoticeAction::PlaylistAdded { item_ids: ids }));
         effects.push(Effect::Persist);
@@ -156,11 +155,10 @@ impl Room {
         };
         let next = self.item_after(item_id);
         self.playlist.remove(pos);
-        let mut effects = if self.playback.item_id == Some(item_id) {
-            self.change_item(now_ms, next)
-        } else {
-            vec![self.broadcast_room()]
-        };
+        let mut effects = vec![self.broadcast_playlist()];
+        if self.playback.item_id == Some(item_id) {
+            effects.extend(self.change_item(now_ms, next));
+        }
         effects.push(Self::notice(Some(pid), NoticeAction::PlaylistRemoved { item_id }));
         effects.push(Effect::Persist);
         effects
@@ -189,7 +187,7 @@ impl Room {
         let index = self.insert_index(after).expect("checked above");
         self.playlist.insert(index, item);
         vec![
-            self.broadcast_room(),
+            self.broadcast_playlist(),
             Self::notice(Some(pid), NoticeAction::PlaylistMoved { item_id }),
             Effect::Persist,
         ]
@@ -227,7 +225,7 @@ impl Room {
         let start = self.playback.item_id.and_then(|id| self.position_of(id)).map_or(0, |p| p + 1);
         shuffle(&mut self.playlist[start..], now_ms ^ self.next_item_id.rotate_left(32));
         vec![
-            self.broadcast_room(),
+            self.broadcast_playlist(),
             Self::notice(Some(pid), NoticeAction::PlaylistShuffled),
             Effect::Persist,
         ]
@@ -247,7 +245,7 @@ impl Room {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         };
         item.watched = watched;
-        vec![self.broadcast_room(), Effect::Persist]
+        vec![self.broadcast_playlist(), Effect::Persist]
     }
 
     pub(super) fn set_repeat(
@@ -316,7 +314,7 @@ impl Room {
                 self.playback.hold = None;
             }
         }
-        // The state first: notices name items, which clients look up in it.
+        // The statuses (all Loading now) first: notices name items and people.
         let mut out = vec![self.broadcast_room(), self.broadcast_playback()];
         out.extend(effects);
         if let Some(id) = next {

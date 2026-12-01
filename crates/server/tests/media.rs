@@ -154,15 +154,15 @@ async fn get_library_returns_tree_and_items_get_metadata() {
     })
     .await;
     // The fingerprint is hashed in the background: it comes with the add or shortly after.
-    let ServerMsg::Room(r) = h
-        .recv_until(|m| matches!(m, ServerMsg::Room(r) if r.playlist.first().is_some_and(|i| i.fingerprint.is_some())))
+    let ServerMsg::Playlist { items } = h
+        .recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items.first().is_some_and(|i| i.fingerprint.is_some())))
         .await
     else {
         unreachable!()
     };
-    assert_eq!(r.playlist[0].fingerprint.as_ref().unwrap().size, 1000);
-    assert_eq!(r.playlist[0].title, "Movie");
-    assert_eq!(r.playlist[0].subtitles.len(), 1);
+    assert_eq!(items[0].fingerprint.as_ref().unwrap().size, 1000);
+    assert_eq!(items[0].title, "Movie");
+    assert_eq!(items[0].subtitles.len(), 1);
     server.shutdown().await;
 }
 

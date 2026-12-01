@@ -73,11 +73,13 @@ impl Room {
             // one, so that one participant cannot shorten the item for everyone.
             if !server_knows && duration_ms.is_some() && *duration_ms > item.duration_ms {
                 item.duration_ms = *duration_ms;
+                self.playlist_dirty = true;
             }
             if let (Source::Url { url }, Some(title)) = (&item.source, title)
                 && item.title == *url
             {
                 item.title = title.clone();
+                self.playlist_dirty = true;
             }
         }
         if matches!(status, MediaStatus::Failed { .. }) && self.all_failed_on_url() {
@@ -267,17 +269,18 @@ impl Room {
         if let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) {
             item.watched = true;
         }
-        let mut effects = match next {
-            Some(next) => self.change_item(now_ms, Some(next)),
+        let mut effects = vec![self.broadcast_playlist()];
+        match next {
+            Some(next) => effects.extend(self.change_item(now_ms, Some(next))),
             None => {
                 let expected = self.playback.expected_position_ms(now_ms);
                 self.rebase(now_ms, duration.map_or(expected, |d| d.min(expected)));
                 self.playback.paused = true;
                 self.playback_changed();
                 self.playback.cause = None;
-                vec![self.broadcast_room(), self.broadcast_playback()]
+                effects.push(self.broadcast_playback());
             }
-        };
+        }
         effects.push(Effect::Persist);
         effects
     }

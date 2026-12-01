@@ -29,7 +29,6 @@ fn room() -> RoomState {
         lag_policy: LagPolicy::default(),
         ready_check: true,
         repeat: Repeat::All,
-        playlist: vec![item()],
         settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
     }
 }
@@ -157,6 +156,7 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
                 is_host: true,
                 server_time_ms: 42_000,
                 room: room(),
+                playlist: vec![item()],
                 playback: playback(),
                 chat_history: vec![chat()],
                 motd: Some("Movie night at 9".into()),
@@ -172,6 +172,7 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
         ("Pong", ServerMsg::Pong { client_time_ms: 123, server_time_ms: 42_000 }),
         ("Playback", ServerMsg::Playback(playback())),
         ("Room", ServerMsg::Room(room())),
+        ("Playlist", ServerMsg::Playlist { items: vec![item()] }),
         (
             "ProgressBatch",
             ServerMsg::ProgressBatch {

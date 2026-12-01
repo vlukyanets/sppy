@@ -143,8 +143,7 @@ async fn prefetches_next_item_and_clear_cache_keeps_playlist_files() {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(next_path.is_file());
     h.send(UiCommand::PlaylistRemove(ItemId(2)));
-    eventually("item removed", 5, || snap(&h.handle).room.is_some_and(|r| r.playlist.len() == 1))
-        .await;
+    eventually("item removed", 5, || snap(&h.handle).playlist.len() == 1).await;
     h.send(UiCommand::ClearCache);
     eventually("next deleted", 5, || !next_path.exists()).await;
     assert!(cache.path().join("media").join(&movie().0).is_file());

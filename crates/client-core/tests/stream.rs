@@ -80,9 +80,8 @@ async fn preferred_subtitle_language_is_added_first() {
         })
     })
     .await;
-    let room = snap(&h.handle).room.unwrap();
-    let ru =
-        room.playlist[0].subtitles.iter().find(|s| s.label.as_deref() == Some("ru")).unwrap().index;
+    let playlist = snap(&h.handle).playlist;
+    let ru = playlist[0].subtitles.iter().find(|s| s.label.as_deref() == Some("ru")).unwrap().index;
     let first = h.remote().commands().into_iter().find_map(|c| match c {
         FakeCmd::SubAdd(MediaSource::Url(u)) => Some(u),
         _ => None,

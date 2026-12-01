@@ -96,9 +96,7 @@ async fn chosen_file_that_does_not_match_warns_but_plays() {
     let mut events = h.handle.subscribe_events();
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
     eventually("fingerprint known", 5, || {
-        snap(&h.handle)
-            .room
-            .is_some_and(|r| r.playlist.first().is_some_and(|i| i.fingerprint.is_some()))
+        snap(&h.handle).playlist.first().is_some_and(|i| i.fingerprint.is_some())
     })
     .await;
     h.send(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: other.clone() });

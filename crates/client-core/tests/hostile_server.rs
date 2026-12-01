@@ -102,7 +102,7 @@ fn item(id: u64, file_id: &str, sub_ext: &str) -> Item {
     }
 }
 
-fn room(playlist: Vec<Item>) -> RoomState {
+fn room() -> RoomState {
     RoomState {
         room_id: RoomId::main(),
         participants: vec![participant(1), participant(1), participant(u64::MAX)],
@@ -110,7 +110,6 @@ fn room(playlist: Vec<Item>) -> RoomState {
         lag_policy: LagPolicy::default(),
         ready_check: true,
         repeat: Default::default(),
-        playlist,
         settings: RoomSettings { stall_hold_secs: u32::MAX, resume_buffer_secs: u32::MAX },
     }
 }
@@ -196,10 +195,11 @@ fn hostile_script() -> Vec<Message> {
             code: ErrorCode::MediaFolder { problem: MediaFolderProblem::CannotSave },
         }),
         text(&ServerMsg::Library { roots: deep_library(100) }),
-        text(&ServerMsg::Room(room(big_playlist))),
+        text(&ServerMsg::Room(room())),
+        text(&ServerMsg::Playlist { items: big_playlist }),
         text(&ServerMsg::Pong { client_time_ms: u64::MAX, server_time_ms: 0 }),
         text(&ServerMsg::Pong { client_time_ms: 0, server_time_ms: u64::MAX }),
-        text(&ServerMsg::Room(room(vec![]))),
+        text(&ServerMsg::Playlist { items: vec![] }),
         text(&ServerMsg::Playback(playback(None, 0, 0, 1.0))),
     ]
 }
@@ -235,10 +235,11 @@ async fn hostile_server_cannot_break_the_client() {
         session_token: "../token?&#".into(),
         is_host: true,
         server_time_ms: u64::MAX,
-        room: room(vec![
+        room: room(),
+        playlist: vec![
             item(1, "../../../escaped", "srt"),
             item(2, "0123456789abcdef", "../../../../evil"),
-        ]),
+        ],
         playback: playback(Some(1), 0, u64::MAX, 1.0),
         chat_history: vec![],
         motd: None,

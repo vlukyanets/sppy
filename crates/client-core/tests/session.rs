@@ -388,10 +388,7 @@ async fn quick_adds_keep_their_order() {
             Source::Url { url } => url,
             Source::File { file_id } => file_id.0,
         };
-        snap(&h.handle)
-            .room
-            .map(|r| r.playlist.into_iter().map(url_of).collect())
-            .unwrap_or_default()
+        snap(&h.handle).playlist.into_iter().map(url_of).collect()
     };
     eventually("all added", 5, || titles().len() == 5).await;
     let expected: Vec<String> = ["a1", "a2", "b1", "c1", "c2"]
@@ -462,7 +459,7 @@ async fn a_jump_can_be_undone_by_anyone_in_control() {
 
     // Another item: nothing to undo there.
     a.send(UiCommand::PlaylistAdd(vec![url("u2")]));
-    let second = || snap(&a.handle).room.and_then(|r| r.playlist.get(1).map(|i| i.item_id));
+    let second = || snap(&a.handle).playlist.get(1).map(|i| i.item_id);
     eventually("second item", 3, || second().is_some()).await;
     let second = second().unwrap();
     a.send(UiCommand::PlaylistSelect(second));

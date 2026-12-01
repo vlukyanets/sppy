@@ -22,7 +22,7 @@ pub use playlist::FileInfo;
 
 use crate::rate::TokenBucket;
 
-/// The playlist is saved and sent to everyone on every change, so it has a size limit.
+/// The playlist is saved and sent to everyone on every change of it, so it has a size limit.
 const MAX_PLAYLIST_ITEMS: usize = 1000;
 #[cfg(test)]
 const MAX_URL_CHARS: usize = sppy_common::weblink::MAX_LINK_CHARS;
@@ -96,6 +96,8 @@ pub struct Room {
     ended: std::collections::HashSet<ParticipantId>,
     /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
     room_dirty: bool,
+    /// Players' reports changed an item: the playlist goes out with the next tick, once.
+    playlist_dirty: bool,
     /// When the room last went back for a participant behind.
     went_back_at: Option<u64>,
 }
@@ -130,6 +132,7 @@ impl Room {
             last_progress_ms: None,
             ended: Default::default(),
             room_dirty: false,
+            playlist_dirty: false,
             went_back_at: None,
         }
     }
@@ -143,9 +146,12 @@ impl Room {
             lag_policy: self.lag_policy,
             ready_check: self.ready_check,
             repeat: self.repeat,
-            playlist: self.playlist.clone(),
             settings: self.config.settings,
         }
+    }
+
+    pub fn playlist(&self) -> &[Item] {
+        &self.playlist
     }
 
     pub fn playback(&self) -> &PlaybackState {
@@ -171,6 +177,9 @@ impl Room {
         let mut effects = Vec::new();
         if std::mem::take(&mut self.room_dirty) {
             effects.push(self.broadcast_room());
+        }
+        if std::mem::take(&mut self.playlist_dirty) {
+            effects.push(self.broadcast_playlist());
         }
         effects.extend(self.expire_disconnected(now_ms));
         effects.extend(self.check_stalls(now_ms));
@@ -341,6 +350,7 @@ impl Room {
                 is_host: m.info.is_host,
                 server_time_ms: now_ms,
                 room: self.state(),
+                playlist: self.playlist.clone(),
                 playback: self.playback.clone(),
                 chat_history: self.chat.iter().cloned().collect(),
                 motd: self.config.motd.clone(),
@@ -350,6 +360,10 @@ impl Room {
 
     fn broadcast_room(&self) -> Effect {
         Effect::Broadcast { msg: ServerMsg::Room(self.state()) }
+    }
+
+    fn broadcast_playlist(&self) -> Effect {
+        Effect::Broadcast { msg: ServerMsg::Playlist { items: self.playlist.clone() } }
     }
 
     fn notice(actor: Option<ParticipantId>, action: NoticeAction) -> Effect {

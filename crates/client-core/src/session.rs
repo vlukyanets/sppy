@@ -300,6 +300,7 @@ impl<L: PlayerLauncher> Session<L> {
                 self.conn = None;
                 self.snap.connection = ConnState::Idle;
                 self.snap.room = None;
+                self.snap.playlist.clear();
                 self.snap.playback = None;
                 self.snap.server_folders = None;
             }
@@ -480,6 +481,7 @@ impl<L: PlayerLauncher> Session<L> {
                 // A host gets the folders right after the welcome.
                 self.snap.server_folders = None;
                 self.snap.room = Some(welcome.room);
+                self.snap.playlist = welcome.playlist;
                 self.snap.playback = Some(welcome.playback);
                 self.snap.chat_history = welcome.chat_history;
                 let token_changed = self.session_token.as_ref() != Some(&welcome.session_token);
@@ -552,14 +554,15 @@ impl<L: PlayerLauncher> Session<L> {
                 }
                 self.snap.room = Some(r);
                 self.reassert_status();
-                let ids: std::collections::HashSet<ItemId> = self
-                    .snap
-                    .room
-                    .iter()
-                    .flat_map(|r| r.playlist.iter().map(|i| i.item_id))
-                    .collect();
+            }
+            ServerMsg::Playlist { items } => {
+                self.snap.playlist = items;
+                let ids: std::collections::HashSet<ItemId> =
+                    self.snap.playlist.iter().map(|i| i.item_id).collect();
                 self.overrides.retain(|id, _| ids.contains(id));
                 self.recheck_local().await;
+                // The current item may be known only now.
+                self.apply_playback().await;
             }
             ServerMsg::ProgressBatch { entries } => {
                 self.snap.progress = entries.into_iter().map(|e| (e.participant_id, e)).collect();
@@ -583,7 +586,7 @@ impl<L: PlayerLauncher> Session<L> {
                 let Some(room) = &self.snap.room else { return };
                 let actor_id = actor;
                 let actor = actor.map(|a| nickname(room, a));
-                let text = render_notice(actor.as_deref(), &action, room);
+                let text = render_notice(actor.as_deref(), &action, room, &self.snap.playlist);
                 let mine = actor_id.is_some() && actor_id == self.snap.me;
                 self.emit(UiEvent::Notice(text.clone()));
                 let waits_for_ready = action == sppy_proto::NoticeAction::Resumed
@@ -717,7 +720,7 @@ impl<L: PlayerLauncher> Session<L> {
     }
 
     fn item(&self, id: ItemId) -> Option<Item> {
-        self.snap.room.as_ref()?.playlist.iter().find(|i| i.item_id == id).cloned()
+        self.snap.playlist.iter().find(|i| i.item_id == id).cloned()
     }
 
     /// Cache paths of a library item and of each of its subtitles; `None` if the server sent
@@ -748,9 +751,8 @@ impl<L: PlayerLauncher> Session<L> {
     /// Library files referenced by the playlist (never evicted).
     fn protected_files(&self) -> std::collections::HashSet<FileId> {
         self.snap
-            .room
+            .playlist
             .iter()
-            .flat_map(|r| r.playlist.iter())
             .filter_map(|i| match &i.source {
                 Source::File { file_id } => Some(file_id.clone()),
                 Source::Url { .. } => None,
@@ -878,7 +880,7 @@ impl<L: PlayerLauncher> Session<L> {
             return;
         }
         let Some(next) = self.media.item.and_then(|id| {
-            let list = &self.snap.room.as_ref()?.playlist;
+            let list = &self.snap.playlist;
             let pos = list.iter().position(|i| i.item_id == id)?;
             list.get(pos + 1).cloned()
         }) else {
