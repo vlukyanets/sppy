@@ -112,10 +112,6 @@ stall_hold_secs = 10
 resume_buffer_secs = 10
 # Connections one address may have open at once; 0 = no limit.
 max_connections_per_ip = 64
-# Let someone who joined with the host link add and remove shared folders from their app.
-allow_remote_media_changes = true
-# Folders added from the app must be inside this one.
-# media_root = "/srv/media"
 # Shown in the chat of everyone who joins.
 # motd = "Movie night on Fridays at 9"
 

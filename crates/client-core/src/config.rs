@@ -405,8 +405,13 @@ mod tests {
         let mut absent = Vec::new();
         missing(&all, &shown, "", &mut absent);
         // Lists of tables are shown as commented samples: an empty `media = []` next to an
-        // uncommented [[host.media]] would be an error.
-        assert_eq!(absent, ["host.media", "servers"], "settings not in the example");
+        // uncommented [[host.media]] would be an error. The app's own server never lets
+        // its folders be changed over the network, so that setting is not one.
+        assert_eq!(
+            absent,
+            ["host.allow_remote_media_changes", "host.media", "servers"],
+            "settings not in the example"
+        );
 
         let samples: String = EXAMPLE
             .lines()

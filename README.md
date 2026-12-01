@@ -115,7 +115,8 @@ over a local connection only. Compared with mpv:
 
 1. Run `sppy`, enter a nickname, open ⚙ Settings → *My media folders* and add a folder.
    Save, then click **Become host**. While you host, your media folders are the library
-   everyone picks from, and you play them straight from your disk.
+   everyone picks from, and you play them straight from your disk. Only you choose them,
+   in your Settings: nobody can share other folders of your computer from their app.
 2. Click **Copy invite link** and send it to your friends (`sppys://host:8740/<token>#<pin>`, encrypted: see [Encryption](#encryption)).
    The list next to it picks the address in the link: one of this computer's
    addresses (LAN, VPN such as Tailscale) or the *Public address* from Settings.
