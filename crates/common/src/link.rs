@@ -13,6 +13,15 @@ pub struct ServerAddress {
     pub host: String,
     pub port: u16,
     pub token: Option<String>,
+    /// `#<pin>` of the link: the server's own certificate (see [`cert_pin`]), checked
+    /// against it instead of a certificate authority. Only with `secure`.
+    pub pin: Option<String>,
+}
+
+/// What a link pins of the server's certificate: its BLAKE3 hash, base64url (43 chars).
+pub fn cert_pin(cert_der: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(blake3::hash(cert_der).as_bytes())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -34,6 +43,11 @@ pub fn parse_address(s: &str) -> Result<ServerAddress, LinkError> {
     } else {
         (false, s)
     };
+    let (rest, pin) = match rest.split_once('#') {
+        Some((_, "")) => return Err(err()),
+        Some((r, pin)) => (r, Some(pin.to_owned())),
+        None => (rest, None),
+    };
     let (authority, token) = match rest.split_once('/') {
         Some((_, t)) if t.contains('/') => return Err(err()),
         Some((a, "")) => (a, None),
@@ -53,10 +67,11 @@ pub fn parse_address(s: &str) -> Result<ServerAddress, LinkError> {
             None => (authority.to_owned(), DEFAULT_PORT),
         }
     };
-    if host.is_empty() {
+    // A pin is the server's TLS certificate, and it goes with the token it guards.
+    if host.is_empty() || (pin.is_some() && (!secure || token.is_none())) {
         return Err(err());
     }
-    Ok(ServerAddress { secure, host, port, token })
+    Ok(ServerAddress { secure, host, port, token, pin })
 }
 
 impl ServerAddress {
@@ -86,9 +101,10 @@ impl ServerAddress {
 
     pub fn to_link(&self) -> String {
         let scheme = if self.secure { "sppys" } else { "sppy" };
-        match &self.token {
-            Some(t) => format!("{scheme}://{}/{t}", self.host_port()),
-            None => format!("{scheme}://{}", self.host_port()),
+        match (&self.token, &self.pin) {
+            (Some(t), Some(pin)) => format!("{scheme}://{}/{t}#{pin}", self.host_port()),
+            (Some(t), None) => format!("{scheme}://{}/{t}", self.host_port()),
+            (None, _) => format!("{scheme}://{}", self.host_port()),
         }
     }
 }
@@ -124,8 +140,12 @@ pub fn invite_link(
     port: u16,
     token: &str,
     fallback_ip: Option<IpAddr>,
+    pin: Option<&str>,
 ) -> String {
     let public = public_address.map(str::trim).filter(|s| !s.is_empty());
+    // `sppys://` in the public address is a proxy with a real certificate, `sppy://` asks
+    // for no TLS: the link says so, without the pin. Otherwise the link pins this server.
+    let scheme_given = public.is_some_and(|p| p.contains("://"));
     let mut addr = match public.and_then(|p| parse_address(p).ok()) {
         Some(mut a) => {
             let explicit_port = public.is_some_and(|p| {
@@ -142,8 +162,13 @@ pub fn invite_link(
             host: fallback_ip.map_or_else(|| "127.0.0.1".to_owned(), |ip| ip.to_string()),
             port,
             token: None,
+            pin: None,
         },
     };
+    if !scheme_given && let Some(pin) = pin {
+        addr.secure = true;
+        addr.pin = Some(pin.to_owned());
+    }
     addr.token = Some(token.to_owned());
     addr.to_link()
 }
@@ -169,7 +194,8 @@ mod tests {
                 secure: false,
                 host: "box.ts.net".into(),
                 port: 9000,
-                token: Some("abc".into())
+                token: Some("abc".into()),
+                pin: None,
             }
         );
         assert_eq!(a.ws_url(), "ws://box.ts.net:9000/ws");
@@ -190,7 +216,13 @@ mod tests {
         let a = parse_address("  10.0.0.5  ").unwrap();
         assert_eq!(
             a,
-            ServerAddress { secure: false, host: "10.0.0.5".into(), port: 8740, token: None }
+            ServerAddress {
+                secure: false,
+                host: "10.0.0.5".into(),
+                port: 8740,
+                token: None,
+                pin: None
+            }
         );
         assert_eq!(parse_address("myhost:1234").unwrap().port, 1234);
         assert_eq!(a.to_link(), "sppy://10.0.0.5:8740");
@@ -202,6 +234,21 @@ mod tests {
         assert_eq!(a.host, "fd7a::1");
         assert_eq!(a.ws_url(), "ws://[fd7a::1]:8740/ws");
         assert_eq!(a.to_link(), "sppy://[fd7a::1]:8740/t");
+    }
+
+    /// `#<pin>`: the server's own certificate, checked against the link instead of a
+    /// certificate authority. Over TLS, and the player is not told about it.
+    #[test]
+    fn parse_pinned_link() {
+        let a = parse_address("sppys://203.0.113.7:8740/tok#PIN_x-1").unwrap();
+        assert_eq!(
+            (a.secure, a.token.as_deref(), a.pin.as_deref()),
+            (true, Some("tok"), Some("PIN_x-1"))
+        );
+        assert_eq!(a.ws_url(), "wss://203.0.113.7:8740/ws");
+        assert_eq!(a.to_link(), "sppys://203.0.113.7:8740/tok#PIN_x-1");
+        assert!(!a.unencrypted_over_internet());
+        assert_eq!(parse_address("sppys://h/tok").unwrap().pin, None);
     }
 
     #[test]
@@ -251,6 +298,10 @@ mod tests {
             "a b",
             "sppy://[::1/t",
             "sppy://h/t/extra",
+            // A pinned certificate means TLS.
+            "sppy://h/t#PIN",
+            "sppys://h/t#",
+            "sppys://h#PIN",
         ] {
             assert!(parse_address(bad).is_err(), "{bad:?} should be rejected");
         }
@@ -267,7 +318,7 @@ mod invite_tests {
     fn link_prefers_public_address() {
         let ip = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
         assert_eq!(
-            invite_link(Some("box.ts.net:9000"), 8740, "tok", ip),
+            invite_link(Some("box.ts.net:9000"), 8740, "tok", ip, None),
             "sppy://box.ts.net:9000/tok"
         );
     }
@@ -275,26 +326,42 @@ mod invite_tests {
     #[test]
     fn public_address_without_port_uses_listen_port() {
         assert_eq!(
-            invite_link(Some("box.ts.net"), 8741, "tok", None),
+            invite_link(Some("box.ts.net"), 8741, "tok", None, None),
             "sppy://box.ts.net:8741/tok"
         );
-        assert_eq!(invite_link(Some("  "), 8741, "tok", None), "sppy://127.0.0.1:8741/tok");
+        assert_eq!(invite_link(Some("  "), 8741, "tok", None, None), "sppy://127.0.0.1:8741/tok");
     }
 
     #[test]
     fn public_address_may_be_a_link() {
         assert_eq!(
-            invite_link(Some("sppys://proxy.example.org"), 8740, "t", None),
+            invite_link(Some("sppys://proxy.example.org"), 8740, "t", None, Some("PIN")),
             "sppys://proxy.example.org:8740/t"
+        );
+    }
+
+    /// With the server's certificate pin, links are encrypted unless the public address
+    /// says otherwise: `sppys://` for a proxy's real certificate, `sppy://` for none.
+    #[test]
+    fn links_carry_the_pin() {
+        let ip = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
+        assert_eq!(invite_link(None, 8740, "t", ip, Some("PIN")), "sppys://10.0.0.2:8740/t#PIN");
+        assert_eq!(
+            invite_link(Some("box.ts.net"), 8740, "t", ip, Some("PIN")),
+            "sppys://box.ts.net:8740/t#PIN"
+        );
+        assert_eq!(
+            invite_link(Some("sppy://box"), 8740, "t", ip, Some("PIN")),
+            "sppy://box:8740/t"
         );
     }
 
     #[test]
     fn link_falls_back_to_ip() {
         let v4 = Some(IpAddr::V4(Ipv4Addr::new(100, 64, 1, 2)));
-        assert_eq!(invite_link(None, 8740, "tok", v4), "sppy://100.64.1.2:8740/tok");
+        assert_eq!(invite_link(None, 8740, "tok", v4, None), "sppy://100.64.1.2:8740/tok");
         let v6 = Some(IpAddr::V6(Ipv6Addr::new(0xfd7a, 0, 0, 0, 0, 0, 0, 1)));
-        assert_eq!(invite_link(None, 8740, "tok", v6), "sppy://[fd7a::1]:8740/tok");
-        assert_eq!(invite_link(None, 8740, "tok", None), "sppy://127.0.0.1:8740/tok");
+        assert_eq!(invite_link(None, 8740, "tok", v6, None), "sppy://[fd7a::1]:8740/tok");
+        assert_eq!(invite_link(None, 8740, "tok", None, None), "sppy://127.0.0.1:8740/tok");
     }
 }

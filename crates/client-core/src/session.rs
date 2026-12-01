@@ -102,6 +102,10 @@ pub(crate) struct Session<L: PlayerLauncher> {
     conn: Option<ConnectionHandle>,
     session_token: Option<String>,
     http_base: Option<String>,
+    /// Carries media to the player from a server with a pinned certificate.
+    relay: Option<crate::relay::Relay>,
+    /// The certificate mismatch was told once for this connection.
+    pin_warned: bool,
     player: Option<L::P>,
     last_exit_code: Option<Option<i32>>,
     last_crash: Option<Instant>,
@@ -177,6 +181,8 @@ impl<L: PlayerLauncher> Session<L> {
             conn: None,
             session_token: None,
             http_base: None,
+            relay: None,
+            pin_warned: false,
             player: None,
             last_exit_code: None,
             last_crash: None,
@@ -276,6 +282,8 @@ impl<L: PlayerLauncher> Session<L> {
                     host: target.ip().to_string(),
                     port: target.port(),
                     token: None,
+                    // This machine's own server: nothing to encrypt against.
+                    pin: None,
                 };
                 self.start_connection(addr, AuthToken::Host(host_token));
             }
@@ -413,11 +421,23 @@ impl<L: PlayerLauncher> Session<L> {
         self.overrides.clear();
         self.allowed_links.clear();
         self.session_token = None;
+        self.relay = None;
     }
 
     fn start_connection(&mut self, addr: ServerAddress, auth: AuthToken) {
         self.forget_server_media();
+        self.pin_warned = false;
         self.http_base = Some(addr.http_base());
+        // The player cannot check a pinned certificate: it reads through the relay.
+        if let Some(pin) = &addr.pin {
+            match crate::relay::start(addr.http_base(), pin) {
+                Ok(relay) => {
+                    self.http_base = Some(relay.base.clone());
+                    self.relay = Some(relay);
+                }
+                Err(e) => self.emit(UiEvent::Error(format!("Cannot relay the media: {e}"))),
+            }
+        }
         self.conn = Some(spawn_connection_at(addr, auth, self.config.nickname.clone(), self.epoch));
         self.snap.connection = ConnState::Connecting;
     }
@@ -470,6 +490,14 @@ impl<L: PlayerLauncher> Session<L> {
             }
             ConnEvent::Reconnecting { attempt, reason } => {
                 tracing::debug!("reconnecting (attempt {attempt}): {reason}");
+                if reason.contains(crate::tls::PIN_MISMATCH) && !self.pin_warned {
+                    self.pin_warned = true;
+                    self.emit(UiEvent::Error(
+                        "The server's certificate does not match the invite link: it may not be \
+                         the server the link was made for. Ask the host for a new link."
+                            .into(),
+                    ));
+                }
                 self.snap.connection = ConnState::Reconnecting { attempt };
             }
             ConnEvent::Rejected { code, message } => {

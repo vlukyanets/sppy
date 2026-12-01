@@ -49,8 +49,12 @@ fn the_first_start_creates_the_tokens_and_prints_the_links() {
     local_config(dir.path());
     let link = invite_link_printed_by_run(dir.path());
     let saved = std::fs::read_to_string(dir.path().join("data/tokens.toml")).unwrap();
-    let token = link.rsplit('/').next().unwrap();
-    assert!(link.starts_with("sppy://") && saved.contains(token), "{link}\n{saved}");
+    let addr = sppy_common::link::parse_address(&link).unwrap();
+    assert!(saved.contains(addr.token.as_deref().unwrap()), "{link}\n{saved}");
+    // Encrypted, pinning the certificate the server made and keeps next to the tokens.
+    let cert = std::fs::read(dir.path().join("data/tls-cert.der")).unwrap();
+    assert!(addr.secure, "{link}");
+    assert_eq!(addr.pin, Some(sppy_common::link::cert_pin(&cert)), "{link}");
 }
 
 #[test]
@@ -61,6 +65,7 @@ fn every_later_start_prints_the_links_again() {
     let out = String::from_utf8(out.stdout).unwrap();
     let invite = out.lines().find_map(|l| l.strip_prefix("invite token: ")).unwrap().to_string();
     let link = invite_link_printed_by_run(dir.path());
-    assert!(link.ends_with(&format!("/{invite}")), "{link}");
-    assert!(!link.contains(":0/"), "the port the server got, not 0: {link}");
+    let addr = sppy_common::link::parse_address(&link).unwrap();
+    assert_eq!(addr.token.as_deref(), Some(invite.as_str()), "{link}");
+    assert_ne!(addr.port, 0, "the port the server got, not 0: {link}");
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use sppy_common::link;
-use sppy_server::{ServerConfig, paths, tokens};
+use sppy_server::{ServerConfig, paths, tls, tokens};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -52,21 +52,27 @@ fn links(
     config: &ServerConfig,
     t: &tokens::Tokens,
     fallback_ip: Option<IpAddr>,
+    pin: Option<&str>,
 ) -> (String, String) {
     let bound = config.listen.ip();
     let ip = if bound.is_unspecified() { fallback_ip } else { Some(bound) };
     let link = |token: &str| {
-        link::invite_link(config.public_address.as_deref(), config.listen.port(), token, ip)
+        link::invite_link(config.public_address.as_deref(), config.listen.port(), token, ip, pin)
     };
     (link(&t.invite), link(&t.host))
 }
 
-fn print_tokens(config: &ServerConfig, t: &tokens::Tokens) {
-    print!("{}", tokens_text(config, t, link::first_non_loopback_ip()));
+fn print_tokens(config: &ServerConfig, t: &tokens::Tokens, pin: &str) {
+    print!("{}", tokens_text(config, t, link::first_non_loopback_ip(), Some(pin)));
 }
 
-fn tokens_text(config: &ServerConfig, t: &tokens::Tokens, ip: Option<IpAddr>) -> String {
-    let (invite, host) = links(config, t, ip);
+fn tokens_text(
+    config: &ServerConfig,
+    t: &tokens::Tokens,
+    ip: Option<IpAddr>,
+    pin: Option<&str>,
+) -> String {
+    let (invite, host) = links(config, t, ip, pin);
     let mut text = format!(
         "invite token: {}\nhost token:   {}\n\n\
          Invite link (for friends):  {invite}\n\
@@ -94,9 +100,18 @@ async fn main() -> anyhow::Result<()> {
     let config_path = cli.config.unwrap_or_else(paths::default_config_path);
     let config = load_config(&config_path)?;
     match cli.command.unwrap_or(Command::Run) {
-        Command::PrintTokens => print_tokens(&config, &tokens::load_or_create(&data_dir)?.0),
-        Command::RotateHostToken => print_tokens(&config, &tokens::rotate_host(&data_dir)?),
-        Command::RotateInvite => print_tokens(&config, &tokens::rotate_invite(&data_dir)?),
+        Command::PrintTokens => {
+            let pin = tls::load_or_create(&data_dir)?.pin;
+            print_tokens(&config, &tokens::load_or_create(&data_dir)?.0, &pin)
+        }
+        Command::RotateHostToken => {
+            let pin = tls::load_or_create(&data_dir)?.pin;
+            print_tokens(&config, &tokens::rotate_host(&data_dir)?, &pin)
+        }
+        Command::RotateInvite => {
+            let pin = tls::load_or_create(&data_dir)?.pin;
+            print_tokens(&config, &tokens::rotate_invite(&data_dir)?, &pin)
+        }
         Command::Run => {
             // Folders the host adds or removes from the app are saved into this file.
             let options = sppy_server::StartOptions {
@@ -108,7 +123,8 @@ async fn main() -> anyhow::Result<()> {
             // Every start, not only the first: the links are how anyone gets in.
             let tokens =
                 tokens::Tokens { host: handle.host_token.clone(), invite: handle.invite_token() };
-            print_tokens(&ServerConfig { listen: handle.local_addr, ..shown }, &tokens);
+            let shown = ServerConfig { listen: handle.local_addr, ..shown };
+            print_tokens(&shown, &tokens, &handle.cert_pin);
             tokio::signal::ctrl_c().await.context("cannot wait for Ctrl-C")?;
             tracing::info!("shutting down");
             handle.shutdown().await;
@@ -127,7 +143,7 @@ mod tests {
 
     #[test]
     fn tokens_and_links_come_in_the_same_order() {
-        let text = tokens_text(&ServerConfig::default(), &tokens(), None);
+        let text = tokens_text(&ServerConfig::default(), &tokens(), None, None);
         let labels: Vec<&str> =
             text.lines().filter_map(|l| l.split(':').next()).filter(|l| !l.is_empty()).collect();
         assert_eq!(
@@ -151,7 +167,7 @@ mod tests {
         };
         let lan = Some("192.168.1.5".parse().unwrap());
         assert_eq!(
-            links(&config, &tokens(), lan),
+            links(&config, &tokens(), lan, None),
             ("sppy://box.ts.net:9000/INV".into(), "sppy://box.ts.net:9000/HOST".into())
         );
     }
@@ -160,8 +176,8 @@ mod tests {
     fn links_fall_back_to_this_machine_or_the_bound_address() {
         let lan = Some("192.168.1.5".parse().unwrap());
         let config = ServerConfig::default();
-        assert_eq!(links(&config, &tokens(), lan).0, "sppy://192.168.1.5:8740/INV");
+        assert_eq!(links(&config, &tokens(), lan, None).0, "sppy://192.168.1.5:8740/INV");
         let bound = ServerConfig { listen: "100.64.0.7:8740".parse().unwrap(), ..config };
-        assert_eq!(links(&bound, &tokens(), lan).1, "sppy://100.64.0.7:8740/HOST");
+        assert_eq!(links(&bound, &tokens(), lan, None).1, "sppy://100.64.0.7:8740/HOST");
     }
 }

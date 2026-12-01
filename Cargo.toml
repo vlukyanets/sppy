@@ -28,6 +28,11 @@ tower-http = { version = "0.7.1", features = ["fs", "trace"] }
 # client network
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
+# TLS of the server itself (pinned self-signed certificate) and of the client's check of it;
+# aws-lc-rs, the provider reqwest and tokio-tungstenite already use.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 
 # data
 serde = { version = "1.0.229", features = ["derive"] }

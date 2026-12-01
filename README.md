@@ -116,7 +116,7 @@ over a local connection only. Compared with mpv:
 1. Run `sppy`, enter a nickname, open ⚙ Settings → *My media folders* and add a folder.
    Save, then click **Become host**. While you host, your media folders are the library
    everyone picks from, and you play them straight from your disk.
-2. Click **Copy invite link** and send it to your friends (`sppy://host:8740/<token>`).
+2. Click **Copy invite link** and send it to your friends (`sppys://host:8740/<token>#<pin>`, encrypted: see [Encryption](#encryption)).
    The list next to it picks the address in the link: one of this computer's
    addresses (LAN, VPN such as Tailscale) or the *Public address* from Settings.
 3. Friends paste the link into **Invite link**, enter a nickname and click **Connect**.
@@ -176,11 +176,11 @@ path = "/srv/media/movies"
 The config is optional: without it the server listens on port 8740 with the defaults
 above. The first start creates the tokens; every start prints the links to join.
 
-Invite link: `sppy://mybox.tailnet.ts.net:8740/<invite token>`. Behind a TLS reverse
-proxy use `sppys://…` (see [Encryption](#encryption)). Connecting with the host token instead
-(`sppy://mybox.tailnet.ts.net:8740/<host token>`) makes you the host: you control the
+Invite link: `sppys://mybox.tailnet.ts.net:8740/<invite token>#<pin>`, encrypted with the
+server's own certificate (see [Encryption](#encryption)). Connecting with the host link
+instead (the host token in place of the invite token) makes you the host: you control the
 room and manage the shared folders in ⚙ Settings → *Server folders*. Keep that link private. Other commands: `rotate-invite`, `rotate-host-token`.
-State (tokens, playlist, position) lives in `~/.local/share/sppy/server/`.
+State (tokens, the certificate, playlist, position) lives in `~/.local/share/sppy/server/`.
 
 Built-in limits keep one participant from spoiling the room for the others: the playlist
 holds up to 1000 items, chat allows a burst of 10 messages and then one a second, a
@@ -207,10 +207,23 @@ suits a named volume (`-v sppy:/sppy`).
 
 ## Encryption
 
-sppy itself does not encrypt: an `sppy://` link carries the token, the chat and the video
-in the clear. That is fine on a home network and over Tailscale or another VPN, which
-encrypt by themselves. Over the open internet the app shows *⚠ Not encrypted*; put the
-server behind a TLS reverse proxy and use `sppys://` links there.
+Invite links are encrypted by default: `sppys://host:8740/<token>#<pin>`. The server (the
+app's own while hosting, or `sppy-server`) makes a certificate of its own on the first
+start and keeps it with its tokens; the part after `#` pins it. The app checks the
+server's certificate against the link, so no domain, certificate authority or proxy is
+needed, and nobody between you and the server can read the token, the chat or the video,
+or pass for the server. A link pinning another certificate does not connect: the app
+says so. The player gets the video from the app (over `127.0.0.1`), which fetches it over
+the encrypted connection.
+
+Plain `sppy://` links (without TLS) still work on the same port: on a home network or
+over Tailscale they are fine, over the open internet the app shows *⚠ Not encrypted*. To
+hand them out, put `sppy://` into the public address: `public_address = "sppy://box:8740"`.
+
+### Behind a TLS proxy
+
+A proxy with a real certificate (a domain of your own) works too: links then look like
+`sppys://watch.example.org:443/<token>`, checked the usual way, without a pin.
 
 With [Caddy](https://caddyserver.com), which gets the certificate by itself:
 
@@ -234,7 +247,7 @@ location / {
 ```
 
 In `server.toml` listen only locally, so that nobody bypasses the proxy, and put the
-`sppys://` address into the invite links:
+`sppys://` address into the invite links (with the scheme written out, they carry no pin):
 
 ```toml
 listen = "127.0.0.1:8740"

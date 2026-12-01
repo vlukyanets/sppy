@@ -187,9 +187,21 @@ impl Ctx {
     }
 
     async fn connect_once(&mut self) -> Outcome {
+        // A pinned link checks the server's certificate against the pin, not against
+        // certificate authorities.
+        let connector = self.addr.pin.as_deref().map(|pin| {
+            tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(crate::tls::pinned_config(
+                pin,
+            )))
+        });
         let ws = match tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
-            tokio_tungstenite::connect_async_with_config(self.addr.ws_url(), None, true),
+            tokio_tungstenite::connect_async_tls_with_config(
+                self.addr.ws_url(),
+                None,
+                true,
+                connector,
+            ),
         )
         .await
         {

@@ -252,6 +252,17 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 4. With a named volume instead (`-v sppy:/sppy`, no `--user`) the server starts and keeps
    its tokens across `docker rm` / `docker run`.
 
+## Manual: encrypted links
+
+1. A: **Become host** → the invite link is `sppys://<address>:8740/<token>#<pin>`. B joins
+   with it from another machine: no *Not encrypted* badge; stream, preload and seeking work
+   (the player reads from `127.0.0.1`: `ss -tn` on B shows no connection from the player to
+   A). `tcpdump -A port 8740` on the way shows no token, chat or video in clear text.
+2. Change one character of the pin in the link → B does not connect and says the
+   server's certificate does not match the invite link.
+3. Restart A's app and host again → the same pin: old links still work.
+4. A plain `sppy://<address>:8740/<token>` link to the same server still connects.
+
 ## Manual: behind a TLS proxy
 
 1. Run the server with `listen = "127.0.0.1:8740"` and

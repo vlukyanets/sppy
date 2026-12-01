@@ -380,11 +380,12 @@ impl SppyApp {
 
     /// Invite link for the embedded server.
     pub fn invite_link(&self, token: &str) -> Option<String> {
-        let port = self.host.as_ref()?.local_addr.port();
+        let host = self.host.as_ref()?;
+        let (port, pin) = (host.local_addr.port(), Some(host.cert_pin.as_str()));
         let (options, chosen) = self.invite_hosts();
         Some(match options.get(chosen) {
-            Some(host) => host.link(port, token),
-            None => netaddr::invite_link(None, port, token, None),
+            Some(host) => host.link(port, token, pin),
+            None => netaddr::invite_link(None, port, token, None, pin),
         })
     }
 

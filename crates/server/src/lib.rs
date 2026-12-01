@@ -11,6 +11,7 @@ pub mod paths;
 mod persist;
 mod rate;
 pub mod room;
+pub mod tls;
 pub mod tokens;
 
 use std::net::SocketAddr;
@@ -18,7 +19,6 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, RwLock};
 
-use axum::serve::ListenerExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -36,6 +36,8 @@ const HTTP_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(
 pub struct ServerHandle {
     pub local_addr: SocketAddr,
     pub host_token: String,
+    /// What links pin of the server's TLS certificate (`sppys://…/<token>#<pin>`).
+    pub cert_pin: String,
     invite: Arc<RwLock<String>>,
     hub: mpsc::UnboundedSender<HubInput>,
     stop_http: oneshot::Sender<()>,
@@ -94,6 +96,7 @@ pub async fn start_with(
 ) -> Result<ServerHandle, ServerError> {
     // Not logged: the app shows the links, sppy-server prints them on every start.
     let (tokens, _) = tokens::load_or_create(&data_dir)?;
+    let tls = tls::load_or_create(&data_dir)?;
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|source| ServerError::Bind { addr: config.listen, source })?;
@@ -148,13 +151,8 @@ pub async fn start_with(
     };
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let app = http::router(state);
+    let listener = tls::Listener::new(listener, tls.acceptor)?;
     let http_task = tokio::spawn(async move {
-        // Small control messages must not wait for Nagle's algorithm.
-        let listener = listener.tap_io(|tcp| {
-            if let Err(e) = tcp.set_nodelay(true) {
-                tracing::debug!("cannot set TCP_NODELAY: {e}");
-            }
-        });
         let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
             let _ = stop_rx.await;
         });
@@ -166,6 +164,7 @@ pub async fn start_with(
     Ok(ServerHandle {
         local_addr,
         host_token: tokens.host,
+        cert_pin: tls.pin,
         invite,
         hub: hub_tx,
         stop_http: stop_tx,

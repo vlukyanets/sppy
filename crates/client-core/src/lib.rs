@@ -10,5 +10,7 @@ pub mod local_index;
 pub mod media;
 pub mod netaddr;
 pub mod notice;
+pub mod relay;
 mod session;
+pub mod tls;
 pub mod update;
