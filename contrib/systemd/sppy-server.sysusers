@@ -1,0 +1,3 @@
+# The user sppy-server.service runs as. Install as /usr/lib/sysusers.d/sppy-server.conf
+# (or /etc/sysusers.d/) and run `systemd-sysusers`.
+u sppy - "sppy server" /var/lib/sppy-server

@@ -1,0 +1,46 @@
+# sppy-server as a system service, run by the user "sppy" (see sppy-server.sysusers).
+# Its config and state live in /var/lib/sppy-server; `journalctl -u sppy-server` shows
+# the links to join. See "As a service" in the README.
+
+[Unit]
+Description=sppy server for watching videos together
+Documentation=https://github.com/vlukyanets/sppy#as-a-service-systemd
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=sppy
+Group=sppy
+StateDirectory=sppy-server
+ExecStart=/usr/bin/sppy-server --config /var/lib/sppy-server/server.toml --data-dir /var/lib/sppy-server/data run
+# The server saves the playlist and position when it stops on Ctrl-C.
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5
+Environment=NO_COLOR=1
+
+# It only reads the media folders and writes its own state.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

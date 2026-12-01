@@ -242,6 +242,15 @@ Needs VLC 3 with its window (the automated tests only run it headless).
    invite link field → a yellow *Not encrypted* note appears under it; `sppys://…` does
    not show it.
 
+## Manual: headless server as a systemd service
+
+1. Install and start it as in README → *As a service*. `journalctl -u sppy-server -b`
+   shows the links; joining with them works, and a library folder under `/srv/media`
+   plays.
+2. `sudo systemctl restart sppy-server` → the same links, the playlist and position are
+   back. `sudo -u sppy sppy-server … room add movies` → its link joins at once.
+3. `systemd-analyze security sppy-server` rates it OK or better.
+
 ## Manual: headless server in Docker
 
 1. Build and run as in README → *In Docker*, with a folder of videos mounted at `/media`

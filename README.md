@@ -206,6 +206,31 @@ holds up to 1000 items, chat allows a burst of 10 messages and then one a second
 connection that floods the server with messages or stops reading is dropped, and at
 most 32 connections may wait to join at once (the rest get HTTP 503).
 
+### As a service (systemd)
+
+[contrib/systemd](contrib/systemd) has a unit that runs the server at boot as user
+`sppy`, with its config and state in `/var/lib/sppy-server`:
+
+```sh
+sudo install -Dm644 contrib/systemd/sppy-server.sysusers /etc/sysusers.d/sppy-server.conf
+sudo install -Dm644 contrib/systemd/sppy-server.service /etc/systemd/system/sppy-server.service
+sudo systemd-sysusers
+sudo systemctl enable --now sppy-server
+journalctl -u sppy-server -b       # the invite and host links
+```
+
+The unit expects the server at `/usr/bin/sppy-server`; change `ExecStart` if it is
+elsewhere. The config is `/var/lib/sppy-server/server.toml` (start from
+[server.toml.example](server.toml.example), then `sudo systemctl restart sppy-server`). The
+user `sppy` must be able to read the media folders: `/srv/media` with the usual
+permissions works, a home folder usually needs `setfacl -R -m u:sppy:rX <folder>`.
+Commands such as `room add` run as that user, with the same paths:
+
+```sh
+sudo -u sppy sppy-server --config /var/lib/sppy-server/server.toml \
+  --data-dir /var/lib/sppy-server/data room add movies
+```
+
 ### In Docker
 
 ```sh
