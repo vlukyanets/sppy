@@ -56,7 +56,7 @@ impl Room {
             }
             PlaybackCmd::Seek(pos) => {
                 self.rebase(now_ms, pos);
-                NoticeAction::Seeked { to_ms: self.playback.position_ms }
+                NoticeAction::Seeked { from_ms: current, to_ms: self.playback.position_ms }
             }
             PlaybackCmd::SetSpeed(speed) => {
                 self.rebase(now_ms, current);

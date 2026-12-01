@@ -429,3 +429,42 @@ async fn the_host_joins_with_the_nickname_typed() {
     eventually("host in the room", 5, || names() == Some(vec!["Jack".to_string()])).await;
     server.shutdown().await;
 }
+
+/// A jump can be taken back: everyone returns to where the room was, and taking it back
+/// is not itself offered for undoing.
+#[tokio::test]
+async fn a_jump_can_be_undone_by_anyone_in_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let a = host(&server, FakeConfig::default()).await;
+    let b = guest(&server, "bob", FakeConfig::default()).await;
+    add_and_play(&a, &["u1"]).await;
+    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    let before = a.handle.expected_position_ms().unwrap();
+    b.remote().user_seek(300_000);
+    eventually("a offered the undo", 3, || snap(&a.handle).undo_seek.is_some()).await;
+    let undo = snap(&a.handle).undo_seek.unwrap();
+    assert!(
+        undo.back_to_ms.abs_diff(before) < 1_500,
+        "back to {} ms, was at {before} ms",
+        undo.back_to_ms
+    );
+    assert_eq!((undo.to_ms, undo.by.as_str()), (300_000, "bob"));
+
+    a.send(UiCommand::UndoSeek);
+    eventually("b back", 5, || b.remote().position_ms() < 60_000).await;
+    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    assert!(snap(&a.handle).undo_seek.is_none(), "the undo is not offered back");
+    eventually("bob may take the undo back", 3, || {
+        snap(&b.handle).undo_seek.is_some_and(|u| u.by == "host")
+    })
+    .await;
+
+    // Another item: nothing to undo there.
+    a.send(UiCommand::PlaylistAdd(vec![url("u2")]));
+    let second = || snap(&a.handle).room.and_then(|r| r.playlist.get(1).map(|i| i.item_id));
+    eventually("second item", 3, || second().is_some()).await;
+    a.send(UiCommand::PlaylistSelect(second().unwrap()));
+    eventually("no undo on another item", 3, || snap(&b.handle).undo_seek.is_none()).await;
+    server.shutdown().await;
+}

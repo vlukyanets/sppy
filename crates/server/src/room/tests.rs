@@ -458,7 +458,10 @@ mod playback {
         let effects = r.command(5000, h, ClientMsg::Seek { req_id: 2, position_ms: 30_000 });
         let p = last_playback(&effects);
         assert_eq!((p.position_ms, p.at_server_ms, p.paused), (30_000, 5000, false));
-        assert!(has_notice(&effects, |a| *a == NoticeAction::Seeked { to_ms: 30_000 }));
+        // Played 4 s from the start: that is where the room was, for an undo.
+        assert!(
+            has_notice(&effects, |a| *a == NoticeAction::Seeked { from_ms: 4000, to_ms: 30_000 })
+        );
     }
 
     #[test]

@@ -10,6 +10,9 @@ pub enum NoticeAction {
     Paused,
     Resumed,
     Seeked {
+        /// Where the room was: what an undo goes back to.
+        #[serde(default)]
+        from_ms: u64,
         to_ms: u64,
     },
     SpeedChanged {

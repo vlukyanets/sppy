@@ -91,6 +91,8 @@ pub enum UiCommand {
     SetCatchUp(sppy_sync::CatchUp),
     /// My player's offset from the room, in ms ([`crate::config::PlayerConfig::offset_ms`]).
     SetOffset(i64),
+    /// Take the room back to where it was before its last jump ([`Snapshot::undo_seek`]).
+    UndoSeek,
 }
 
 /// Someone else's link to a site not trusted yet is the current item: open it or not?
@@ -113,6 +115,17 @@ pub enum ConnState {
         attempt: u32,
     },
     Rejected(ErrorCode),
+}
+
+/// The room's last jump, which can be taken back for a while ([`UiCommand::UndoSeek`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UndoSeek {
+    pub item_id: ItemId,
+    /// Where the room was.
+    pub back_to_ms: u64,
+    pub to_ms: u64,
+    /// Who jumped.
+    pub by: String,
 }
 
 /// The folders a server shares, as its host sees them.
@@ -154,6 +167,7 @@ pub struct Snapshot {
     /// `server_time − local_time` relative to [`ClientHandle::epoch`].
     pub server_offset_ms: Option<i64>,
     pub link_question: Option<LinkQuestion>,
+    pub undo_seek: Option<UndoSeek>,
 }
 
 impl Snapshot {

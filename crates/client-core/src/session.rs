@@ -14,7 +14,7 @@ use sppy_sync::{
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
 
-use crate::api::{ConnState, LinkQuestion, ServerFolders, Snapshot, UiCommand, UiEvent};
+use crate::api::{ConnState, LinkQuestion, ServerFolders, Snapshot, UiCommand, UiEvent, UndoSeek};
 use crate::cache::MediaCache;
 use crate::config::{ClientConfig, DeliveryMode};
 use crate::connection::{AuthToken, ConnEvent, ConnectionHandle, spawn_connection_at};
@@ -35,6 +35,8 @@ const OSD_MS: u64 = 3000;
 const CHAT_HISTORY: usize = 50;
 /// The drift goes to the server at most this often (spec §5.3: progress ≤ 1 Hz).
 const DRIFT_REPORT_MS: u64 = 1000;
+/// How long the room's last jump can be taken back.
+const UNDO_WINDOW_MS: u64 = 30_000;
 pub(crate) const NO_PERMISSION: &str = "No permission to control playback";
 
 /// What the player currently has and reports.
@@ -128,6 +130,10 @@ pub(crate) struct Session<L: PlayerLauncher> {
     allowed_links: std::collections::HashSet<ItemId>,
     /// The user closed the player: do not reopen it on reconnect.
     player_closed_by_user: bool,
+    /// When the jump in [`Snapshot::undo_seek`] happened (local time).
+    undo_since: u64,
+    /// I took a jump back to this position: its own notice offers no undo.
+    undoing: Option<u64>,
 }
 
 async fn next_conn_event(conn: &mut Option<ConnectionHandle>) -> Option<ConnEvent> {
@@ -200,6 +206,8 @@ impl<L: PlayerLauncher> Session<L> {
             overrides: Default::default(),
             allowed_links: Default::default(),
             player_closed_by_user: false,
+            undo_since: 0,
+            undoing: None,
         }
     }
 
@@ -403,6 +411,15 @@ impl<L: PlayerLauncher> Session<L> {
             }
             UiCommand::SetCatchUp(catch_up) => self.config.player.catch_up = catch_up,
             UiCommand::SetOffset(offset_ms) => self.config.player.offset_ms = offset_ms,
+            UiCommand::UndoSeek => {
+                if let Some(undo) = self.snap.undo_seek.take()
+                    && Some(undo.item_id) == self.current_item_id()
+                {
+                    self.undoing = Some(undo.back_to_ms);
+                    let position_ms = undo.back_to_ms;
+                    self.request(|req_id| ClientMsg::Seek { req_id, position_ms });
+                }
+            }
             UiCommand::SetTrackLanguages(languages) => {
                 self.config.player.audio_languages = languages.audio;
                 self.config.player.subtitle_languages = languages.subtitles;
@@ -423,6 +440,8 @@ impl<L: PlayerLauncher> Session<L> {
         self.allowed_links.clear();
         self.session_token = None;
         self.relay = None;
+        self.snap.undo_seek = None;
+        self.undoing = None;
     }
 
     fn start_connection(&mut self, addr: ServerAddress, auth: AuthToken) {
@@ -522,6 +541,7 @@ impl<L: PlayerLauncher> Session<L> {
                     self.awaiting = None;
                 }
                 self.snap.playback = Some(p);
+                self.expire_undo(self.local_ms());
                 self.apply_playback().await;
             }
             ServerMsg::Room(r) => {
@@ -557,6 +577,9 @@ impl<L: PlayerLauncher> Session<L> {
                 }
             }
             ServerMsg::Event(Event::Notice { actor, action }) => {
+                if let sppy_proto::NoticeAction::Seeked { from_ms, to_ms } = action {
+                    self.offer_undo(actor, from_ms, to_ms);
+                }
                 let Some(room) = &self.snap.room else { return };
                 let actor_id = actor;
                 let actor = actor.map(|a| nickname(room, a));
@@ -603,6 +626,32 @@ impl<L: PlayerLauncher> Session<L> {
                 }
             },
             ServerMsg::Welcome(_) | ServerMsg::Reject { .. } | ServerMsg::Pong { .. } => {}
+        }
+    }
+
+    /// A jump in the room can be taken back for a while, unless it was my own undo.
+    fn offer_undo(&mut self, actor: Option<sppy_proto::ParticipantId>, from_ms: u64, to_ms: u64) {
+        let Some(item_id) = self.current_item_id() else { return };
+        if actor.is_some() && actor == self.snap.me && self.undoing.take() == Some(to_ms) {
+            self.snap.undo_seek = None;
+            return;
+        }
+        let by = match (&self.snap.room, actor) {
+            (Some(room), Some(a)) => nickname(room, a),
+            _ => "someone".into(),
+        };
+        self.snap.undo_seek = Some(UndoSeek { item_id, back_to_ms: from_ms, to_ms, by });
+        self.undo_since = self.local_ms();
+    }
+
+    /// An undo is offered for a while, and only on the item it was made on.
+    fn expire_undo(&mut self, now: u64) {
+        let stale = self.snap.undo_seek.as_ref().is_some_and(|u| {
+            Some(u.item_id) != self.current_item_id()
+                || now.saturating_sub(self.undo_since) > UNDO_WINDOW_MS
+        });
+        if stale {
+            self.snap.undo_seek = None;
         }
     }
 
@@ -1355,6 +1404,7 @@ impl<L: PlayerLauncher> Session<L> {
     // ---- sync tick ---------------------------------------------------------------------------
 
     async fn on_tick(&mut self) {
+        self.expire_undo(self.local_ms());
         if self.media.identifying_since.is_some() {
             // Gives up waiting for the fingerprint once the time is up.
             self.recheck_local().await;

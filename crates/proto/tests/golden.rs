@@ -188,7 +188,7 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
             "EventNotice",
             ServerMsg::Event(Event::Notice {
                 actor: Some(ParticipantId(1)),
-                action: NoticeAction::Seeked { to_ms: 60_000 },
+                action: NoticeAction::Seeked { from_ms: 1_000, to_ms: 60_000 },
             }),
         ),
         (

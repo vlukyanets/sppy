@@ -100,7 +100,7 @@ pub fn render_notice(actor: Option<&str>, action: &NoticeAction, room: &RoomStat
     match action {
         NoticeAction::Paused => format!("{who} paused"),
         NoticeAction::Resumed => format!("{who} resumed"),
-        NoticeAction::Seeked { to_ms } => format!("{who} jumped to {}", fmt_time(*to_ms)),
+        NoticeAction::Seeked { to_ms, .. } => format!("{who} jumped to {}", fmt_time(*to_ms)),
         NoticeAction::SpeedChanged { speed } => format!("{who} set speed to {speed}×"),
         NoticeAction::ItemChanged { item_id } if room.ready_needed() => {
             format!("Now playing: {}. Press Ready in sppy", title(room, *item_id))
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(render_notice(Some("alice"), &NoticeAction::Paused, &r), "alice paused");
         assert_eq!(render_notice(Some("alice"), &NoticeAction::Resumed, &r), "alice resumed");
         assert_eq!(
-            render_notice(Some("bob"), &NoticeAction::Seeked { to_ms: 3_725_000 }, &r),
+            render_notice(Some("bob"), &NoticeAction::Seeked { from_ms: 0, to_ms: 3_725_000 }, &r),
             "bob jumped to 1:02:05"
         );
         let hold = Hold { reason: HoldReason::Stalled, waiting_for: vec![ParticipantId(2)] };
@@ -442,7 +442,7 @@ mod v2_tests {
         let other = |a: NoticeAction| osd_worthy(&a, false);
         assert!(other(NoticeAction::Paused));
         assert!(other(NoticeAction::Resumed));
-        assert!(other(NoticeAction::Seeked { to_ms: 1 }));
+        assert!(other(NoticeAction::Seeked { from_ms: 0, to_ms: 1 }));
         assert!(other(NoticeAction::SpeedChanged { speed: 1.5 }));
         assert!(other(NoticeAction::ItemChanged { item_id: ItemId(1) }));
         assert!(other(NoticeAction::HoldStarted {
@@ -459,7 +459,7 @@ mod v2_tests {
         assert!(other(NoticeAction::WentBackFor { participant_id: ParticipantId(2), back_ms: 1 }));
         // My own actions are already visible in my player.
         assert!(!osd_worthy(&NoticeAction::Paused, true));
-        assert!(!osd_worthy(&NoticeAction::Seeked { to_ms: 1 }, true));
+        assert!(!osd_worthy(&NoticeAction::Seeked { from_ms: 0, to_ms: 1 }, true));
         // ...except the room changing item (the player is about to reload).
         assert!(osd_worthy(&NoticeAction::ItemChanged { item_id: ItemId(1) }, true));
     }

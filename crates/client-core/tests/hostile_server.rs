@@ -177,7 +177,7 @@ fn hostile_script() -> Vec<Message> {
         }),
         text(&ServerMsg::Event(Event::Notice {
             actor: Some(ParticipantId(31337)),
-            action: NoticeAction::Seeked { to_ms: u64::MAX },
+            action: NoticeAction::Seeked { from_ms: u64::MAX, to_ms: u64::MAX },
         })),
         text(&ServerMsg::Event(Event::Chat(ChatMessage {
             from: ParticipantId(u64::MAX),

@@ -68,51 +68,54 @@ Run each instance with its own home so they do not share config and cache:
    A sees "B added a link to …" with Play / Always allow / Skip; mpv shows a hint. Skip →
    the room plays on without A. Always allow → it plays and the site is listed in
    Settings; ✕ there and Save → asked again next time. A YouTube link plays at once.
-7. A: Host → *Only the host*; B pauses in mpv → it snaps back with "No permission…".
+7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
+   …"; B sees it too. A clicks it → both players return there, and A is offered no undo
+   of the undo (B is: "A jumped to …"). After 30 s, or on another item, the line is gone.
+8. A: Host → *Only the host*; B pauses in mpv → it snaps back with "No permission…".
    Switch to *Selected participants*, tick `ctrl` for B → B can pause again.
-8. B: switch to **Preload**, select another item → progress bar in Participants, then
+9. B: switch to **Preload**, select another item → progress bar in Participants, then
    playback from the cache. Settings shows the cache size; **Clear cache** keeps playlist files.
-9. A: while hosting, add a folder in Settings → My media folders and Save → it appears
+10. A: while hosting, add a folder in Settings → My media folders and Save → it appears
    in B's Library without restarting.
-10. B: Settings → My media folders → add a folder containing a renamed copy of a library
+11. B: Settings → My media folders → add a folder containing a renamed copy of a library
    file, Save → "Video files found" updates and that item plays from the local copy
    (Participants shows `local`). Copy another file there, press **Rescan** → it is found.
    A (the host) has no Stream/Preload switch: library files play from disk (`local`).
-11. Long stall: throttle B (e.g. `--cache-secs=1` in extra args plus a slow link, or
+12. Long stall: throttle B (e.g. `--cache-secs=1` in extra args plus a slow link, or
     `tc qdisc add dev lo root netem rate 1mbit`) → after 10 s everyone waits for B and
     resumes once B has buffered.
-12. A: Kick B (with confirmation) → B sees "You were removed from the room".
-13. Play a library episode, seek close to its end, then close mpv in both windows
+13. A: Kick B (with confirmation) → B sees "You were removed from the room".
+14. Play a library episode, seek close to its end, then close mpv in both windows
     (`q`): when the episode's time is up the playlist moves to the next one by itself.
-14. Close A's window → B shows "Server unavailable, reconnecting".
-15. A: **Stop hosting** with B in the room → a confirmation; confirm → B shows "Server
+15. Close A's window → B shows "Server unavailable, reconnecting".
+16. A: **Stop hosting** with B in the room → a confirmation; confirm → B shows "Server
     unavailable", A sees the join card with **Become host** again, and port 8740 is free
     (`ss -ltn | grep 8740` prints nothing). Become host again works.
-16. Languages: a file with two audio tracks (e.g. `rus` and `jpn`) and an `eng` subtitle track
+17. Languages: a file with two audio tracks (e.g. `rus` and `jpn`) and an `eng` subtitle track
     inside. Settings → *Audio languages* `ja`, *Subtitle languages* `en`, Save, select the
     file → Japanese audio with English subtitles, without pressing `#` or `j`.
-17. Invite links: Settings → *Invite links* → **Register this app as the sppy:// handler**
+18. Invite links: Settings → *Invite links* → **Register this app as the sppy:// handler**
     → the card says links open this app. Click an `sppy://` link in a browser: sppy starts
     with the link in the join form (not joined). Click another while sppy is open: no second
     window; the link replaces the one in the form, and while in a room a note says so.
     **Unregister this app as the sppy:// handler** → clicking links no longer opens sppy.
     (Linux: `xdg-mime query default x-scheme-handler/sppy` prints `sppy-link.desktop` while
     registered.)
-18. Look: rows light up under the pointer, the current item has an accent bar, row actions
+19. Look: rows light up under the pointer, the current item has an accent bar, row actions
     (My file…, ▲▼, ✕) appear on hover; transport buttons sit on one line; no squares
     instead of icons anywhere; Settings opens centred with cards. Linux: the same under
    Wayland and X11 (`env -u WAYLAND_DISPLAY sppy`); `RUST_LOG=eframe=debug` says
    "Using the glow renderer". The title bar and taskbar show the sppy icon (a monitor
    with an orange play button); on Windows `sppy.exe` shows it in Explorer as
    well, and `sppy-server.exe` shows the server's icon (a server rack with a play button).
-19. Settings: numbers (cache limit, port, advanced sync) are plain text fields; dragging
+20. Settings: numbers (cache limit, port, advanced sync) are plain text fields; dragging
     over them changes nothing. `abc` or `5` in *Dead band* → red with the reason, Save is
     off. *Speed correction exit* `200` with the dead band at `100` → Save is off and names
     the conflict. *Settle time* `20000` → "From 0 to 10000"; *Dead band* `3000` with a
     *Seek threshold* and *Jump threshold* of `20000` is accepted, with the jump threshold
     left at `500` Save names that conflict. Close Settings and open again → the fields
     show the saved values.
-20. Quit, put `settle_ms = 600000` under `[advanced]` in client.toml, start again → the
+21. Quit, put `settle_ms = 600000` under `[advanced]` in client.toml, start again → the
     event log and Settings → Sync say the settle time was set back to the default; the
     Advanced field shows `1000`. Save → the note is gone and the file no longer has it.
 

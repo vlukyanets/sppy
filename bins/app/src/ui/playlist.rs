@@ -98,7 +98,32 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     }
                 });
             });
+            if undo_jump(ui, snap) {
+                app.send(UiCommand::UndoSeek);
+            }
         });
+}
+
+/// After a jump in the room, for a while: who jumped where, and a button back to where the
+/// room was (for those who may control playback). Whether it was clicked.
+fn undo_jump(ui: &mut egui::Ui, snap: &Snapshot) -> bool {
+    let current = snap.playback.as_ref().and_then(|p| p.item_id);
+    let Some(undo) = snap.undo_seek.as_ref().filter(|u| Some(u.item_id) == current) else {
+        return false;
+    };
+    if !snap.can_control() {
+        return false;
+    }
+    let mut clicked = false;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        clicked = ui
+            .button(format!("Back to {}", fmt_time(undo.back_to_ms)))
+            .on_hover_text("Take the room back to where it was before this jump")
+            .clicked();
+        theme::muted(ui, &format!("{} jumped to {}", undo.by, fmt_time(undo.to_ms)));
+    });
+    clicked
 }
 
 fn repeat_text(r: Repeat) -> &'static str {
@@ -287,6 +312,70 @@ mod tests {
         h.get_by_role_and_label(Role::Button, "Shuffle").click();
         h.run();
         assert!(h.state().is_empty(), "nothing to shuffle with one item");
+    }
+
+    fn jumped(control: ControlMode) -> Snapshot {
+        use sppy_client_core::api::UndoSeek;
+        let me = Participant {
+            id: ParticipantId(2),
+            nickname: "me".into(),
+            is_host: false,
+            can_control: false,
+            connected: true,
+            status: MediaStatus::Loading,
+            ready: false,
+        };
+        let room =
+            RoomState { participants: vec![me], control_mode: control, ..room(1, Repeat::Off) };
+        let playback = PlaybackState {
+            item_id: Some(ItemId(1)),
+            position_ms: 2_700_000,
+            at_server_ms: 0,
+            paused: false,
+            speed: 1.0,
+            hold: None,
+            seq: 1,
+            cause: None,
+        };
+        Snapshot {
+            me: Some(ParticipantId(2)),
+            room: Some(room),
+            playback: Some(playback),
+            undo_seek: Some(UndoSeek {
+                item_id: ItemId(1),
+                back_to_ms: 754_000,
+                to_ms: 2_700_000,
+                by: "bob".into(),
+            }),
+            ..Snapshot::default()
+        }
+    }
+
+    fn undo(snap: Snapshot) -> Harness<'static, u32> {
+        let mut h = Harness::builder().with_size([480.0, 80.0]).build_ui_state(
+            move |ui, clicks: &mut u32| {
+                theme::apply(ui.ctx());
+                *clicks += u32::from(undo_jump(ui, &snap));
+            },
+            0,
+        );
+        h.run();
+        h
+    }
+
+    /// After a jump, a button takes the room back to where it was.
+    #[test]
+    fn a_jump_can_be_taken_back() {
+        let mut h = undo(jumped(ControlMode::Everyone));
+        h.get_by_label("bob jumped to 45:00");
+        h.get_by_role_and_label(Role::Button, "Back to 12:34").click();
+        h.run();
+        assert_eq!(*h.state(), 1);
+
+        let h = undo(jumped(ControlMode::HostOnly));
+        assert!(h.query_by_role_and_label(Role::Button, "Back to 12:34").is_none(), "not mine");
+        let h = undo(Snapshot { undo_seek: None, ..jumped(ControlMode::Everyone) });
+        assert!(h.query_by_role(Role::Button).is_none());
     }
 
     #[test]

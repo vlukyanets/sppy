@@ -125,7 +125,8 @@ over a local connection only. Compared with mpv:
    link filled in; if sppy is already open, the link goes to that window. It never joins
    by itself.
 4. Add files from **Library** (or a URL) and press **Play**. Pause and seek either in the
-   window or directly in the player — everyone follows.
+   window or directly in the player — everyone follows. Someone clicked the wrong spot?
+   For 30 s after a jump, **Back to 12:34** under the transport takes the room back.
 5. **Stop hosting** (top right) leaves the room and stops the server; if others are still
    in the room, the app asks first.
 

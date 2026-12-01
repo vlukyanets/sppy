@@ -8,6 +8,7 @@ expression: msg
   "actor": 1,
   "action": {
     "kind": "Seeked",
+    "from_ms": 1000,
     "to_ms": 60000
   }
 }
