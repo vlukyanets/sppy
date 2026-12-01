@@ -175,7 +175,8 @@ path = "/srv/media/movies"
 ```
 
 The config is optional: without it the server listens on port 8740 with the defaults
-above. The first start creates the tokens; every start prints the links to join.
+above. [server.toml.example](server.toml.example) lists every setting with its default and
+what it does. The first start creates the tokens; every start prints the links to join.
 
 Invite link: `sppys://mybox.tailnet.ts.net:8740/<invite token>#<pin>`, encrypted with the
 server's own certificate (see [Encryption](#encryption)). Connecting with the host link

@@ -134,6 +134,41 @@ mod tests {
         );
     }
 
+    const EXAMPLE: &str = include_str!("../../../server.toml.example");
+
+    /// server.toml.example in the repository shows every setting at its default, and its
+    /// commented samples are settings too.
+    #[test]
+    fn the_example_config_is_complete_and_current() {
+        assert_eq!(ServerConfig::from_toml(EXAMPLE).unwrap(), ServerConfig::default());
+
+        let samples: String = EXAMPLE
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest)
+                    if rest.starts_with("[[")
+                        || rest.split_once(" = ").is_some_and(|(k, _)| {
+                            k.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                        }) =>
+                {
+                    rest
+                }
+                _ => l,
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let shown: toml::Table = toml::from_str(&samples).unwrap();
+        let with_samples = ServerConfig::from_toml(&samples).unwrap();
+        assert!(with_samples.public_address.is_some() && with_samples.motd.is_some());
+        assert!(with_samples.media_root.is_some() && with_samples.media.len() == 1);
+        let all = toml::Table::try_from(&with_samples).unwrap();
+        let mut keys: Vec<&String> = shown.keys().collect();
+        let mut known: Vec<&String> = all.keys().collect();
+        keys.sort();
+        known.sort();
+        assert_eq!(keys, known, "every setting is in the example, and nothing else");
+    }
+
     #[test]
     fn config_rejects_unknown_types() {
         assert!(ServerConfig::from_toml("max_participants = \"many\"").is_err());

@@ -1,0 +1,40 @@
+# sppy-server settings, with every value at its default.
+#
+# sppy-server reads server.toml from:
+#   Linux    ~/.config/sppy/server.toml
+#   Windows  %APPDATA%\sppy\config\server.toml
+#   the file given with --config (Docker: /sppy/server.toml)
+#
+# The file is optional; restart the server after changing it. Settings it does not know
+# are ignored.
+
+# Address and port to listen on.
+listen = "0.0.0.0:8740"
+
+# The address others reach the server at, for the invite links, e.g. a domain or a
+# Tailscale name. Unset: this machine's own address. With a scheme ("sppys://…", behind
+# a TLS proxy) the links go without the certificate pin.
+# public_address = "mybox.example.org:8740"
+
+# Most people in a room at once.
+max_participants = 8
+# How long someone whose connection dropped keeps their place, in seconds.
+resume_grace_secs = 60
+# Pause the room for someone buffering longer than this, in seconds; 0 = never.
+stall_hold_secs = 10
+# How much video a player must have ahead before it counts as ready, in seconds.
+resume_buffer_secs = 10
+
+# Shown in the chat of everyone who joins, in every room.
+# motd = "Movie night on Fridays at 9"
+
+# Let the main room's host add and remove shared folders from the app (they are saved
+# into this file).
+allow_remote_media_changes = true
+# Folders added from the app must be inside this one; without it none can be added.
+# media_root = "/srv/media"
+
+# Shared folders, under the name given. One [[media]] block per folder.
+# [[media]]
+# name = "Movies"
+# path = "/srv/media/movies"
