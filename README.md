@@ -324,6 +324,14 @@ and what it does, is in [client.toml.example](client.toml.example).
 and the hosting address back the way they were after installing, and saves. Your name, saved
 servers, media folders, trusted sites and invite addresses stay.
 
+**My offset** (⚙ Settings → *Sync*) keeps your player that far ahead of the room, or
+behind it when negative; nobody else is shifted, and what you do in your player reaches
+the room without it, so pausing or seeking still takes everyone to the same moment. If
+your copy's intro is 5 s shorter than everyone else's, `-5000` lines up the rest of the
+episode; your player then waits at the start of each item until the room is 5 s in. If
+your screen shows picture and sound late, e.g. a TV with its own delay, a few hundred ms
+ahead puts you level with the others.
+
 **Bluetooth headphones.** Sound reaches Bluetooth headphones about a quarter of a second
 late, and the player holds the picture back by as much so that the two match. After every
 start and every jump your player is then about 250 ms behind the room, shows a drift of
@@ -331,7 +339,8 @@ start and every jump your player is then about 250 ms behind the room, shows a d
 be, raise *Dead band* in ⚙ Settings → *Advanced sync settings* to 300–400 ms: you stay
 about a quarter of a second behind the others, which is hard to notice, and the player
 no longer changes speed at the start of each item. *Dead band* must stay below *Jump
-threshold* (500 ms) and *Seek threshold* (1500 ms).
+threshold* (500 ms) and *Seek threshold* (1500 ms). An offset does not help here: once the
+player has caught up, picture and sound are already level with the room.
 
 The host decides what the room does when someone's player falls behind while it plays
 (*Room* → *If someone lags*, under the participants). Joining late is not lagging: whoever

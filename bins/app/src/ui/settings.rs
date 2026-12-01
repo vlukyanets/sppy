@@ -117,6 +117,20 @@ fn percent_field(
     );
 }
 
+/// My player's offset from the room, signed.
+fn offset_field(ui: &mut egui::Ui, drafts: &mut HashMap<&'static str, Draft>, value: &mut i64) {
+    let max = sppy_client_core::config::MAX_OFFSET_MS;
+    number_field(
+        ui,
+        "My offset",
+        drafts,
+        value,
+        |v| v.to_string(),
+        |t| numbers::signed(t, "ms", max),
+        "ms",
+    );
+}
+
 /// One text field per sync threshold.
 fn advanced_sync(ui: &mut egui::Ui, drafts: &mut HashMap<&'static str, Draft>, a: &mut SyncParams) {
     form(ui, "sync", |ui| {
@@ -615,6 +629,17 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 for p in &app.ui.config_problems {
                     ui.colored_label(super::YELLOW, p);
                 }
+                form(ui, "offset", |ui| {
+                    offset_field(ui, &mut app.ui.number_drafts, &mut c.player.offset_ms);
+                    ui.end_row();
+                });
+                theme::muted(
+                    ui,
+                    "My player runs this far ahead of the room (behind if negative): e.g. \
+                     -5000 for a copy whose intro is 5 s shorter, or a few hundred for a \
+                     screen that shows everything late. Nobody else is shifted.",
+                );
+                ui.add_space(4.0);
                 ui.collapsing("Advanced sync settings", |ui| {
                     advanced_sync(ui, &mut app.ui.number_drafts, &mut c.advanced);
                 });
@@ -635,8 +660,8 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 } else {
                     theme::muted(
                         ui,
-                        "Folders, languages and catching up apply on Save; advanced sync and \
-                         hosting on the next start.",
+                        "Folders, languages, catching up and the offset apply on Save; \
+                         advanced sync and hosting on the next start.",
                     );
                 }
             });
@@ -665,6 +690,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     }
     if save {
         app.send(UiCommand::SetCatchUp(app.config.player.catch_up));
+        app.send(UiCommand::SetOffset(app.config.player.offset_ms));
         app.send(UiCommand::SetTrustedSites(app.config.trusted_sites.clone()));
         app.send(UiCommand::SetTrackLanguages(app.config.track_languages()));
     }
@@ -996,6 +1022,56 @@ mod tests {
         h.run();
         h.get_by_label("From 0 to 10000");
         assert_eq!(h.state().params.settle_ms, 1000);
+    }
+
+    fn offset() -> Harness<'static, (HashMap<&'static str, Draft>, i64)> {
+        let mut h = Harness::builder().with_size([520.0, 200.0]).build_ui_state(
+            |ui, s: &mut (HashMap<&'static str, Draft>, i64)| {
+                theme::apply(ui.ctx());
+                form(ui, "offset", |ui| offset_field(ui, &mut s.0, &mut s.1));
+            },
+            // The field emptied, as if the "0" in it had been deleted.
+            (HashMap::from([("My offset", Draft { text: String::new(), error: None })]), 0),
+        );
+        h.run();
+        h
+    }
+
+    #[test]
+    fn the_offset_takes_a_sign_and_names_its_limits() {
+        let mut h = offset();
+        let field = h.get_by_role_and_label(Role::TextInput, "My offset");
+        field.focus();
+        field.type_text("-250");
+        h.run();
+        assert_eq!(h.state().1, -250, "behind the room");
+        let field = h.get_by_role_and_label(Role::TextInput, "My offset");
+        field.type_text("0000");
+        h.run();
+        h.get_by_label("From -600000 to 600000");
+        assert_eq!(h.state().1, -250, "keeps the last valid value");
+        assert!(save_blocker(&h.state().0, &SyncParams::default(), "").is_some());
+    }
+
+    /// Saved, the offset reaches the session at once and client.toml.
+    #[test]
+    fn save_applies_the_offset() {
+        let mut app = crate::testing::app(crate::testing::config());
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        app.harness.get_by_label("My offset").scroll_to_me();
+        app.harness.run();
+        let field = app.harness.get_by_role_and_label(Role::TextInput, "My offset");
+        field.focus();
+        field.type_text("5");
+        app.harness.run();
+        app.harness.get_by_role_and_label(Role::Button, "Save").scroll_to_me();
+        app.harness.run();
+        app.harness.get_by_role_and_label(Role::Button, "Save").click();
+        app.harness.run();
+        let sent = app.sent();
+        assert!(sent.contains(&UiCommand::SetOffset(5)), "{sent:?}");
+        assert_eq!(app.harness.state().config.player.offset_ms, 5);
     }
 
     #[test]

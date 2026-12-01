@@ -156,3 +156,51 @@ end)
     assert!(resumed_at < paused_at + 1000, "paused at {paused_at} ms, resumed at {resumed_at} ms");
     server.shutdown().await;
 }
+
+/// With an offset, real mpv keeps that far ahead of the room, as steadily as without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real-time measurement with real mpv: run by hand"]
+async fn real_mpv_keeps_its_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(_clip) = make_clip(dir.path(), 60) else {
+        eprintln!("mpv not available or cannot encode, skipping");
+        return;
+    };
+    let cfg = sppy_server::ServerConfig {
+        media: vec![sppy_server::MediaRoot { name: "Clips".into(), path: dir.path().into() }],
+        ..test_config()
+    };
+    let server = start_server(&dir.path().join("server"), cfg).await;
+    let file_id = sppy_server::library::file_id("Clips", Path::new("clip.mkv"));
+    let launcher = MpvLauncher::new(MpvConfig { headless: true, ..MpvConfig::default() });
+    let mut config = ClientConfig { nickname: "a".into(), ..ClientConfig::default() };
+    config.player.offset_ms = 2_000;
+    let a = spawn_client(config, launcher);
+    a.commands
+        .send(UiCommand::BecomeHostConnect {
+            listen: server.local_addr,
+            host_token: server.host_token.clone(),
+            nickname: "a".into(),
+        })
+        .unwrap();
+    wait("connected", 10, || a.state.borrow().connection == ConnState::Connected).await;
+    a.commands.send(UiCommand::PlaylistAdd(vec![Source::File { file_id }])).unwrap();
+    wait("ready", 10, || {
+        a.state.borrow().playback.as_ref().is_some_and(|p| p.item_id.is_some() && p.hold.is_none())
+    })
+    .await;
+    a.commands.send(UiCommand::Play).unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let mut worst = 0;
+    for _ in 0..40 {
+        let off = drift(&a).expect("a position") - 2_000;
+        worst = worst.max(off.abs());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    eprintln!("real mpv worst distance from the offset: {worst} ms");
+    let band = sppy_sync::SyncParams::default().dead_band_ms as i64;
+    assert!(worst <= band, "worst {worst} ms off the offset");
+    let room = a.state.borrow().playback.clone().unwrap();
+    assert!(!room.paused, "the room plays on");
+    server.shutdown().await;
+}

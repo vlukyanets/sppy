@@ -147,6 +147,18 @@ Run each instance with its own home so they do not share config and cache:
    → playback goes on from where it paused. Again with B away: A pauses, resumes, then
    **Start without waiting** → it plays without B. C joins mid-item → C counts as ready.
 
+## Manual: offset
+
+1. Two instances playing in sync. B: ⚙ Settings → *Sync* → *My offset* `3000`, Save →
+   B's player jumps 3 s ahead and stays there; A's does not move, and B shows no drift
+   next to B's name.
+2. B seeks in B's own player → A lands 3 s before where B landed. B pauses in the player
+   → both pause; resuming keeps the 3 s.
+3. B's offset `-3000`, then A selects another item → B's player waits at the start for
+   about 3 s, then plays 3 s behind A.
+4. B types `700000` → "From -600000 to 600000" in red and Save is off. B's offset `0`
+   → B is level with A again.
+
 ## Manual: playlist
 
 1. Three short items. Play the first to its end → it gets a ✓ and dims; the second starts.

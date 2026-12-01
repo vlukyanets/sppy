@@ -89,6 +89,8 @@ pub enum UiCommand {
     SetTrackLanguages(sppy_player::TrackLanguages),
     /// How the player catches up with the room (applies at once).
     SetCatchUp(sppy_sync::CatchUp),
+    /// My player's offset from the room, in ms ([`crate::config::PlayerConfig::offset_ms`]).
+    SetOffset(i64),
 }
 
 /// Someone else's link to a site not trusted yet is the current item: open it or not?

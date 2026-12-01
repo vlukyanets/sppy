@@ -28,6 +28,24 @@ pub fn whole(text: &str, unit: &str, min: u64, max: Option<u64>) -> Result<u64, 
     }
 }
 
+/// A whole number from `-max` to `max`, with or without a sign (`+250`, `-250`, `−250`).
+pub fn signed(text: &str, unit: &str, max: i64) -> Result<i64, String> {
+    let text = strip_unit(text, unit).replace('\u{2212}', "-");
+    if text.is_empty() {
+        return Err("Enter a number".into());
+    }
+    let out_of_range = || format!("From -{max} to {max}");
+    let digits = text.trim_start_matches(['+', '-']);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Enter a whole number".into());
+    }
+    let v: i64 = text.parse().map_err(|_| out_of_range())?;
+    if !(-max..=max).contains(&v) {
+        return Err(out_of_range());
+    }
+    Ok(v)
+}
+
 /// Percent (a dot or a comma for fractions) as a fraction from `min` to `max`:
 /// `8` → 0.08.
 pub fn percent(text: &str, (min, max): (f64, f64)) -> Result<f64, String> {
@@ -65,6 +83,18 @@ mod tests {
         assert_eq!(whole("0", "", 1, Some(65_535)), Err("From 1 to 65535".into()));
         assert_eq!(whole("65536", "", 1, Some(65_535)), Err("From 1 to 65535".into()));
         assert_eq!(whole("8080", "", 1, Some(65_535)), Ok(8080));
+    }
+
+    #[test]
+    fn signed_numbers_with_or_without_a_sign() {
+        assert_eq!(signed("250", "ms", 1000), Ok(250));
+        assert_eq!(signed("+250 ms", "ms", 1000), Ok(250));
+        assert_eq!(signed(" -3000", "ms", 5000), Ok(-3000));
+        assert_eq!(signed("\u{2212}3000", "ms", 5000), Ok(-3000), "a typographic minus");
+        assert_eq!(signed("", "ms", 1000), Err("Enter a number".into()));
+        assert_eq!(signed("1.5", "ms", 1000), Err("Enter a whole number".into()));
+        assert_eq!(signed("-1001", "ms", 1000), Err("From -1000 to 1000".into()));
+        assert_eq!(signed("99999999999999999999", "ms", 1000), Err("From -1000 to 1000".into()));
     }
 
     #[test]

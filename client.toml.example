@@ -48,6 +48,10 @@ subtitle_languages = []
 # How your player gets back to the room when it drifts: "speed" (a few percent faster
 # or slower; a jump for large drifts), "jumps" (only jumps) or "off" (left alone).
 catch_up = "speed"
+# My player runs this far ahead of the room, in ms (behind when negative): e.g. -5000
+# for a copy whose intro is 5 s shorter, or a few hundred for a screen that shows
+# everything late. The room and the others are not shifted. From -600000 to 600000.
+offset_ms = 0
 
 # Each player keeps its own program and arguments.
 [player.mpv]

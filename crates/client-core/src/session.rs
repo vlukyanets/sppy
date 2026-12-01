@@ -402,6 +402,7 @@ impl<L: PlayerLauncher> Session<L> {
                 });
             }
             UiCommand::SetCatchUp(catch_up) => self.config.player.catch_up = catch_up,
+            UiCommand::SetOffset(offset_ms) => self.config.player.offset_ms = offset_ms,
             UiCommand::SetTrackLanguages(languages) => {
                 self.config.player.audio_languages = languages.audio;
                 self.config.player.subtitle_languages = languages.subtitles;
@@ -1305,6 +1306,19 @@ impl<L: PlayerLauncher> Session<L> {
             }
             Classified::Ignored => {}
             Classified::User(action) => {
+                // The room's timeline, not my shifted one.
+                let offset = self.config.player.offset_ms;
+                let action = match action {
+                    UserAction::Pause { position_ms } => UserAction::Pause {
+                        position_ms: sppy_sync::room_position(position_ms, offset),
+                    },
+                    UserAction::Play { position_ms } => UserAction::Play {
+                        position_ms: sppy_sync::room_position(position_ms, offset),
+                    },
+                    UserAction::Seek { position_ms } => UserAction::Seek {
+                        position_ms: sppy_sync::room_position(position_ms, offset),
+                    },
+                };
                 let req = match action {
                     UserAction::Pause { position_ms } => self.request(|req_id| ClientMsg::Pause {
                         req_id,
@@ -1387,7 +1401,8 @@ impl<L: PlayerLauncher> Session<L> {
         }
     }
 
-    /// Where the room is now, for the current item.
+    /// Where my player should be now, for the current item: the room's position shifted
+    /// by my offset.
     fn target(&self, now: u64) -> Option<(Target, PlaybackState)> {
         let pb = self.snap.playback.clone()?;
         if pb.item_id != self.media.item {
@@ -1395,12 +1410,12 @@ impl<L: PlayerLauncher> Session<L> {
         }
         let now_server =
             self.conn.as_ref().and_then(|c| c.clock.lock().expect("clock").to_server_ms(now))?;
-        let target = Target {
+        let room = Target {
             position_ms: pb.expected_position_ms(now_server),
             playing: pb.is_playing(),
             room_speed: pb.speed,
         };
-        Some((target, pb))
+        Some((sppy_sync::player_target(room, self.config.player.offset_ms), pb))
     }
 
     async fn apply_correction(&mut self, now: u64, c: Correction, _pb: &PlaybackState) {

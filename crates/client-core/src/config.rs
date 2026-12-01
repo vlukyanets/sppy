@@ -7,7 +7,8 @@ use sppy_common::config::ServerConfig;
 use sppy_player::any::{PlayerKind, PlayerSetup};
 use sppy_player::ytdl::YtDlpSetup;
 pub use sppy_sync::{
-    CatchUp, MAX_SPEED_CORRECTION_RANGE, MIN_SPEED_CORRECTION_RANGE, MsField, Problem, SyncParams,
+    CatchUp, MAX_OFFSET_MS, MAX_SPEED_CORRECTION_RANGE, MIN_SPEED_CORRECTION_RANGE, MsField,
+    Problem, SyncParams,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -36,6 +37,9 @@ pub struct PlayerConfig {
     pub subtitle_languages: Vec<String>,
     /// How this player catches up with the room.
     pub catch_up: CatchUp,
+    /// My player runs this far ahead of the room, in ms (behind when negative), e.g. for
+    /// a copy with a shorter intro.
+    pub offset_ms: i64,
     pub mpv: PlayerProgram,
     pub vlc: PlayerProgram,
     pub ytdlp: YtDlpConfig,
@@ -85,6 +89,7 @@ impl Default for PlayerConfig {
             audio_languages: Vec::new(),
             subtitle_languages: Vec::new(),
             catch_up: CatchUp::default(),
+            offset_ms: 0,
             mpv: program(PlayerKind::Mpv),
             vlc: program(PlayerKind::Vlc),
             ytdlp: YtDlpConfig::default(),
@@ -249,7 +254,7 @@ impl ClientConfig {
     }
 
     /// Load the config, with sync thresholds that are out of their limits or contradict
-    /// each other set back to their defaults; the problems found are returned (and
+    /// each other, and an offset out of its limits, set back to their defaults; the problems found are returned (and
     /// logged) so the user can be told.
     pub fn load_checked(path: &Path) -> Result<(Self, Vec<Problem>), ConfigError> {
         let mut config = match std::fs::read_to_string(path) {
@@ -264,7 +269,14 @@ impl ClientConfig {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(source) => return Err(ConfigError::Io { path: path.to_owned(), source }),
         };
-        let (advanced, problems) = config.advanced.sanitized();
+        let (advanced, mut problems) = config.advanced.sanitized();
+        if !(-MAX_OFFSET_MS..=MAX_OFFSET_MS).contains(&config.player.offset_ms) {
+            config.player.offset_ms = 0;
+            problems.push(Problem {
+                keys: vec!["offset_ms"],
+                message: format!("My offset must be from -{MAX_OFFSET_MS} to {MAX_OFFSET_MS} ms."),
+            });
+        }
         for p in &problems {
             tracing::warn!("{}: {} The default is used.", path.display(), p.message);
         }
@@ -652,6 +664,17 @@ colour = "red"
             ]
         );
         assert_eq!(ClientConfig::load_or_default(&path).unwrap(), c);
+    }
+
+    #[test]
+    fn an_offset_out_of_its_limits_is_set_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.toml");
+        std::fs::write(&path, "[player]\noffset_ms = -700000\n").unwrap();
+        let (c, problems) = ClientConfig::load_checked(&path).unwrap();
+        assert_eq!(c.player.offset_ms, 0);
+        let messages: Vec<&str> = problems.iter().map(|p| p.message.as_str()).collect();
+        assert_eq!(messages, ["My offset must be from -600000 to 600000 ms."]);
     }
 
     #[test]
