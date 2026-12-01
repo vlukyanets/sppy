@@ -337,6 +337,9 @@ async fn pump(
             }
             "start-file" => {
                 ytdl_log.clear();
+                // A seek under way in the previous file ends with it: the new file's
+                // playback-restart is no seek, but its start.
+                seeking = false;
                 None
             }
             "end-file" if reason.as_deref() == Some("error") => {

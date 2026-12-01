@@ -176,6 +176,9 @@ impl FakePlayer {
                 let mut s = lock(&self.state);
                 s.loaded = true;
                 s.eof_sent = false;
+                // A seek still under way in the previous file ends with it (as in mpv).
+                s.seek_gen += 1;
+                s.seeking = false;
                 s.base_pos = 0.0;
                 s.base_at = Instant::now();
                 let duration = s.cfg.duration_ms;

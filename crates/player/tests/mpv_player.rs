@@ -206,3 +206,25 @@ async fn dropping_the_player_removes_its_socket() {
     drop(p);
     assert!(!path.exists(), "{} left behind", path.display());
 }
+
+/// A seek still under way when another file is loaded ends with the old file: the new
+/// file's start is not reported as a seek (it would reach the room as someone's jump).
+#[tokio::test]
+async fn a_seek_cut_short_by_a_load_is_no_seek_in_the_new_file() {
+    let Some(mut p) = launch().await else { return };
+    load(&mut p).await;
+    p.seek(5000).await.unwrap();
+    p.load(MediaSource::Url(MEDIA.into()), vec![]).await.unwrap();
+    wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
+    let after = tokio::time::timeout(Duration::from_millis(1500), async {
+        loop {
+            match p.next_event().await {
+                Some(PlayerEvent::Seeked { position_ms }) => return position_ms,
+                Some(_) => {}
+                None => std::future::pending().await,
+            }
+        }
+    })
+    .await;
+    assert!(after.is_err(), "reported a seek to {:?} ms in the new file", after.ok());
+}

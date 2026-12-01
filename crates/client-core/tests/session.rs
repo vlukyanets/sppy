@@ -464,7 +464,15 @@ async fn a_jump_can_be_undone_by_anyone_in_control() {
     a.send(UiCommand::PlaylistAdd(vec![url("u2")]));
     let second = || snap(&a.handle).room.and_then(|r| r.playlist.get(1).map(|i| i.item_id));
     eventually("second item", 3, || second().is_some()).await;
-    a.send(UiCommand::PlaylistSelect(second().unwrap()));
+    let second = second().unwrap();
+    a.send(UiCommand::PlaylistSelect(second));
+    eventually("b on the second item", 3, || {
+        snap(&b.handle).playback.unwrap().item_id == Some(second)
+    })
+    .await;
     eventually("no undo on another item", 3, || snap(&b.handle).undo_seek.is_none()).await;
+    // Nobody jumped on the new item: a seek still under way when it loaded is no jump.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(snap(&b.handle).undo_seek, None);
     server.shutdown().await;
 }
