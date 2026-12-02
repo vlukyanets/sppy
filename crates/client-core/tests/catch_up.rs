@@ -32,6 +32,19 @@ fn seeks(p: &Peer) -> usize {
     p.remote().commands().iter().filter(|c| matches!(c, FakeCmd::Seek(_))).count()
 }
 
+/// Playing and no further off the room than a player that only jumps leaves alone: below
+/// the jump threshold such a player is not corrected (a start lag of a few hundred ms, as
+/// on a slow machine, stays), so the dead band of `Peer::synced` is no measure for it.
+fn within_jump(p: &Peer) -> bool {
+    let threshold = sppy_sync::SyncParams::default().jump_threshold_ms as i64;
+    p.launcher.remote().is_some_and(|r| !r.paused()) && p.drift().abs() <= threshold
+}
+
+/// A player that takes 200 ms for every command.
+fn slow() -> FakeConfig {
+    FakeConfig { cmd_latency_ms: 200, ..FakeConfig::default() }
+}
+
 /// b falls about a second behind: its player stalls for a moment while the room plays on.
 async fn fall_behind(b: &Peer) {
     fall_behind_by(b, 1000).await;
@@ -85,13 +98,14 @@ async fn jumps_catch_up_with_a_seek_instead_of_speed() {
     let server = start_server(dir.path(), test_config()).await;
     let a = host(&server, FakeConfig::default()).await;
     let b =
-        guest_with(&server, "bob", FakeConfig::default(), catching_up("bob", CatchUp::Jumps)).await;
+        // A slow player (as on a busy machine) starts a little behind and stays there.
+        guest_with(&server, "bob", slow(), catching_up("bob", CatchUp::Jumps)).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both in sync", 8, || a.synced() && within_jump(&b)).await;
     let before = seeks(&b);
     fall_behind(&b).await;
     eventually("b jumped", 5, || seeks(&b) > before).await;
-    eventually("b in sync again", 5, || b.synced()).await;
+    eventually("b in sync again", 5, || within_jump(&b)).await;
     assert!(speed_changes(&b).is_empty(), "speeds: {:?}", speed_changes(&b));
     server.shutdown().await;
 }
@@ -137,10 +151,9 @@ async fn a_player_that_cannot_change_speed_jumps() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     let a = host(&server, FakeConfig::default()).await;
-    let b =
-        guest(&server, "bob", FakeConfig { speed_control: false, ..FakeConfig::default() }).await;
+    let b = guest(&server, "bob", FakeConfig { speed_control: false, ..slow() }).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both in sync", 8, || a.synced() && within_jump(&b)).await;
     let before = seeks(&b);
     fall_behind(&b).await;
     eventually("b jumped", 5, || seeks(&b) > before).await;
