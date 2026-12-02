@@ -97,3 +97,31 @@ async fn tls_and_plain_share_the_port_and_the_pin_stays() {
     assert_eq!(again.cert_pin, pin, "kept across restarts: links stay valid");
     again.shutdown().await;
 }
+
+/// With unencrypted connections off, a plain one is refused with a reason the app can
+/// tell (403 and a header), not dropped like a broken network; encrypted ones work.
+#[tokio::test]
+async fn plain_connections_can_be_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = sppy_server::ServerConfig { allow_unencrypted: false, ..test_config() };
+    let server = start_server(dir.path(), config).await;
+    let refused = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.local_addr)).await;
+    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = refused else {
+        panic!("expected an HTTP refusal, got {refused:?}");
+    };
+    assert_eq!(response.status(), 403);
+    assert!(response.headers().contains_key(sppy_common::link::ENCRYPTION_REQUIRED_HEADER));
+
+    let mut plain = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
+    plain
+        .write_all(b"GET /media/x?t=y HTTP/1.1\r\nHost: s\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    plain.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "media too: {answer}");
+
+    let (_, answer) = over_tls(server.local_addr).await;
+    assert!(answer.starts_with("HTTP/1.1 401"), "encrypted: on to the token check: {answer}");
+    server.shutdown().await;
+}

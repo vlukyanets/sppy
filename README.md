@@ -299,7 +299,14 @@ hand them out: links with the old pin no longer connect. The tokens stay the sam
 
 Plain `sppy://` links (without TLS) still work on the same port: on a home network or
 over Tailscale they are fine, over the open internet the app shows *⚠ Not encrypted*. To
-hand them out, put `sppy://` into the public address: `public_address = "sppy://box:8740"`.
+hand them out while hosting from the app, tick ⚙ Settings → *Hosting* → *Copy invite
+links unencrypted (sppy://)*; for `sppy-server`, put `sppy://` into the public address:
+`public_address = "sppy://box:8740"`.
+
+To take only encrypted links, untick *Accept unencrypted links (sppy://)* in the same card,
+or set `allow_unencrypted = false` in `server.toml`: a plain link is then refused, and
+the app tells its user to ask for a new, `sppys://` one. Behind a TLS proxy keep it on: the
+proxy connects to the server without encryption.
 
 ### Behind a TLS proxy
 

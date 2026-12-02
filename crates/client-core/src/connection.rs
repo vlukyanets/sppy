@@ -206,6 +206,17 @@ impl Ctx {
         .await
         {
             Ok(Ok((ws, _))) => ws,
+            // The server takes only encrypted links: retrying this one cannot help.
+            Ok(Err(tokio_tungstenite::tungstenite::Error::Http(response)))
+                if response
+                    .headers()
+                    .contains_key(sppy_common::link::ENCRYPTION_REQUIRED_HEADER) =>
+            {
+                let message = crate::notice::ENCRYPTED_ONLY.to_owned();
+                let _ =
+                    self.ev_tx.send(ConnEvent::Rejected { code: ErrorCode::NotPermitted, message });
+                return Outcome::Final;
+            }
             Ok(Err(e)) => return Outcome::Failed(e.to_string()),
             Err(_) => return Outcome::Failed("connection timed out".into()),
         };

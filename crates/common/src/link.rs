@@ -7,6 +7,10 @@ use std::net::{IpAddr, UdpSocket};
 
 use sppy_proto::DEFAULT_PORT;
 
+/// Header of the 403 answer to a plain (`sppy://`) connection when the server takes only
+/// encrypted ones: the app then says so instead of retrying.
+pub const ENCRYPTION_REQUIRED_HEADER: &str = "sppy-encryption-required";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerAddress {
     pub secure: bool,

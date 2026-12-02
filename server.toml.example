@@ -29,6 +29,11 @@ resume_buffer_secs = 10
 # limit. Behind a proxy everyone comes from the proxy's address: set 0 there.
 max_connections_per_ip = 64
 
+# Take unencrypted (sppy://) links besides encrypted (sppys://) ones. false: only
+# encrypted links connect, a plain one is told to ask for one. Behind a TLS proxy keep it
+# true: the proxy connects to the server without encryption.
+allow_unencrypted = true
+
 # Shown in the chat of everyone who joins, in every room.
 # motd = "Movie night on Fridays at 9"
 

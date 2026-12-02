@@ -38,6 +38,8 @@ pub struct ServerHandle {
     pub host_token: String,
     /// What links pin of the server's TLS certificate (`sppys://…/<token>#<pin>`).
     pub cert_pin: String,
+    /// It takes plain (`sppy://`) connections too.
+    pub allow_unencrypted: bool,
     invite: Arc<RwLock<String>>,
     hub: mpsc::UnboundedSender<HubInput>,
     stop_http: oneshot::Sender<()>,
@@ -152,6 +154,7 @@ pub async fn start_with(
         media,
         pending: Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_CONNECTIONS)),
         pending_per_ip: Arc::default(),
+        allow_unencrypted: config.allow_unencrypted,
     };
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let app = http::router(state);
@@ -163,6 +166,7 @@ pub async fn start_with(
         local_addr,
         host_token: main_tokens.host,
         cert_pin: tls.pin,
+        allow_unencrypted: config.allow_unencrypted,
         invite: main_tokens.invite,
         hub: hub_tx,
         stop_http: stop_tx,

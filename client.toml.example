@@ -34,6 +34,11 @@ check_updates = false
 # public one. Unset: the best guess.
 # invite_host = "192.168.1.10"
 
+# Copy invite links without encryption (sppy://), when your server takes them: only for
+# when an encrypted link does not work, as anyone on the way can read the token, chat and
+# video.
+invite_unencrypted = false
+
 # Invite links joined before (the last one is put into the join form at start). The app
 # adds them as you connect.
 # [[servers]]
@@ -112,6 +117,8 @@ stall_hold_secs = 10
 resume_buffer_secs = 10
 # Connections one address may have open at once; 0 = no limit.
 max_connections_per_ip = 64
+# Take unencrypted (sppy://) links besides encrypted ones.
+allow_unencrypted = true
 # Shown in the chat of everyone who joins.
 # motd = "Movie night on Fridays at 9"
 

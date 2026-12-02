@@ -296,6 +296,11 @@ Needs VLC 3 with its window (the automated tests only run it headless).
    still answers the old ones until restarted, and after the restart only the new ones
    connect (the old ones say the certificate does not match).
 4. A plain `sppy://<address>:8740/<token>` link to the same server still connects.
+   Settings → *Hosting* → *Copy invite links unencrypted (sppy://)* → **Copy invite link**
+   gives such a link (with the *⚠ Not encrypted* badge over the internet).
+5. Untick *Accept unencrypted links (sppy://)*, stop hosting and host again: the copy
+   option is off, A still gets into its own room, B with a plain link is told to ask for
+   an sppys:// one and stops retrying; with the sppys:// link B gets in.
 
 ## Manual: several rooms
 

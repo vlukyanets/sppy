@@ -37,6 +37,9 @@ pub struct ServerConfig {
     /// Connections one address may have open at once; 0 = no limit (behind a proxy, all
     /// come from the proxy's address).
     pub max_connections_per_ip: usize,
+    /// Take plain (`sppy://`) connections besides encrypted ones. Off, they are refused;
+    /// a TLS proxy in front connects plainly, so it needs this on.
+    pub allow_unencrypted: bool,
     /// Undocumented; tests delay the background fingerprint pass with it.
     #[doc(hidden)]
     #[serde(skip_serializing_if = "is_zero")]
@@ -80,6 +83,7 @@ impl Default for ServerConfig {
             media_root: None,
             motd: None,
             max_connections_per_ip: 64,
+            allow_unencrypted: true,
             hash_delay_ms: 0,
             ping_timeout_ms: DEFAULT_PING_TIMEOUT_MS,
             header_timeout_ms: DEFAULT_HEADER_TIMEOUT_MS,

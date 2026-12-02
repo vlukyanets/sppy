@@ -77,6 +77,7 @@ async fn real_mpv_and_vlc_clients_stay_in_sync() {
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname: "a".into(),
+            pin: None,
         })
         .unwrap();
     let invite = format!("sppy://{}/{}", server.local_addr, server.invite_token());

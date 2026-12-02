@@ -282,16 +282,17 @@ impl<L: PlayerLauncher> Session<L> {
                 },
                 Err(e) => self.emit(UiEvent::Error(e.to_string())),
             },
-            UiCommand::BecomeHostConnect { listen, host_token, nickname } => {
+            UiCommand::BecomeHostConnect { listen, host_token, nickname, pin } => {
                 self.config.nickname = nickname;
                 let target = crate::netaddr::local_connect_addr(listen);
                 let addr = ServerAddress {
-                    secure: false,
+                    // This machine's own server: nothing to encrypt against, unless it
+                    // takes encrypted connections only.
+                    secure: pin.is_some(),
                     host: target.ip().to_string(),
                     port: target.port(),
                     token: None,
-                    // This machine's own server: nothing to encrypt against.
-                    pin: None,
+                    pin,
                 };
                 self.start_connection(addr, AuthToken::Host(host_token));
             }

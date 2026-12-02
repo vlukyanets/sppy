@@ -131,6 +131,8 @@ impl Drop for Place {
 pub struct Counted {
     io: Box<dyn Conn>,
     _place: Place,
+    /// It came with TLS (an `sppys://` link), not plain.
+    pub encrypted: bool,
 }
 
 impl AsyncRead for Counted {
@@ -216,8 +218,9 @@ impl Listener {
                 let (tx, acceptor) = (tx.clone(), acceptor.clone());
                 tokio::spawn(async move {
                     match tokio::time::timeout(HANDSHAKE_TIMEOUT, open(stream, acceptor)).await {
-                        Ok(Ok(io)) => {
-                            let _ = tx.send((Counted { io, _place: place }, peer)).await;
+                        Ok(Ok((io, encrypted))) => {
+                            let conn = Counted { io, _place: place, encrypted };
+                            let _ = tx.send((conn, peer)).await;
                         }
                         Ok(Err(e)) => tracing::debug!("connection from {peer} dropped: {e}"),
                         Err(_) => tracing::debug!("connection from {peer} timed out"),
@@ -229,7 +232,11 @@ impl Listener {
     }
 }
 
-async fn open(stream: TcpStream, acceptor: tokio_rustls::TlsAcceptor) -> io::Result<Box<dyn Conn>> {
+/// The connection ready for HTTP, and whether it is encrypted.
+async fn open(
+    stream: TcpStream,
+    acceptor: tokio_rustls::TlsAcceptor,
+) -> io::Result<(Box<dyn Conn>, bool)> {
     // Small control messages must not wait for Nagle's algorithm.
     if let Err(e) = stream.set_nodelay(true) {
         tracing::debug!("cannot set TCP_NODELAY: {e}");
@@ -239,9 +246,9 @@ async fn open(stream: TcpStream, acceptor: tokio_rustls::TlsAcceptor) -> io::Res
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     if first[0] == TLS_HANDSHAKE {
-        Ok(Box::new(acceptor.accept(stream).await?))
+        Ok((Box::new(acceptor.accept(stream).await?), true))
     } else {
-        Ok(Box::new(stream))
+        Ok((Box::new(stream), false))
     }
 }
 

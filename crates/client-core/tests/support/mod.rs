@@ -108,6 +108,7 @@ pub async fn host_with(server: &ServerHandle, fake: FakeConfig, cfg: ClientConfi
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname,
+            pin: None,
         })
         .unwrap();
     let p = Peer { handle, launcher };

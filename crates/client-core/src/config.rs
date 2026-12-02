@@ -150,6 +150,8 @@ pub struct ClientConfig {
     /// Host put in invite links: a local IP or the public address (unset = best guess).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_host: Option<String>,
+    /// Copy invite links without encryption (`sppy://`), when the own server takes them.
+    pub invite_unencrypted: bool,
     /// Undocumented: how long to wait for an item's fingerprint before downloading or
     /// streaming it (a local copy may turn up); tests shorten it.
     #[doc(hidden)]
@@ -176,6 +178,7 @@ impl Default for ClientConfig {
             advanced: SyncParams::default(),
             host: ServerConfig::default(),
             invite_host: None,
+            invite_unencrypted: false,
             identify_wait_ms: DEFAULT_IDENTIFY_WAIT_MS,
             download_backoff_ms: Vec::new(),
         }

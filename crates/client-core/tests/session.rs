@@ -367,6 +367,7 @@ async fn missing_player_is_reported_clearly() {
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname: "host".into(),
+            pin: None,
         })
         .unwrap();
     let ev = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -430,6 +431,7 @@ async fn the_host_joins_with_the_nickname_typed() {
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname: "Jack".into(),
+            pin: None,
         })
         .unwrap();
     let names =

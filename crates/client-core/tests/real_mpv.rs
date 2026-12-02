@@ -66,6 +66,7 @@ async fn two_real_mpv_clients_stay_in_sync() {
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname: "a".into(),
+            pin: None,
         })
         .unwrap();
     let invite = format!("sppy://{}/{}", server.local_addr, server.invite_token());
@@ -139,6 +140,7 @@ end)
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname: "a".into(),
+            pin: None,
         })
         .unwrap();
     wait("connected", 10, || a.state.borrow().connection == ConnState::Connected).await;
@@ -181,6 +183,7 @@ async fn real_mpv_keeps_its_offset() {
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname: "a".into(),
+            pin: None,
         })
         .unwrap();
     wait("connected", 10, || a.state.borrow().connection == ConnState::Connected).await;

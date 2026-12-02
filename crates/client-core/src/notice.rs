@@ -182,9 +182,15 @@ pub fn render_notice(
 
 /// Why the server refused us. A different protocol version gets its own explanation; the
 /// server's own words otherwise.
+/// A plain (`sppy://`) link to a server that takes only encrypted ones.
+pub const ENCRYPTED_ONLY: &str = "This server takes only encrypted links. Ask the host for a new invite link: it starts with \
+     sppys://.";
+
 pub fn reject_text(code: &sppy_proto::ErrorCode, server_message: &str) -> String {
     use sppy_proto::ErrorCode;
     match code {
+        // A join is refused so only for a plain link (see `connection`).
+        ErrorCode::NotPermitted => ENCRYPTED_ONLY.to_owned(),
         ErrorCode::VersionMismatch { server_protocol } => format!(
             "This server runs a different version of sppy (protocol v{server_protocol}, this app \
              v{}). Use the same sppy version on both sides.",
@@ -263,6 +269,12 @@ mod tests {
         assert!(reject_text(&ErrorCode::InvalidRequest, "").contains("32"));
         assert!(reject_text(&ErrorCode::NicknameTaken, "").contains("another"));
         assert!(reject_text(&ErrorCode::BadToken, "").contains("new invite link"));
+    }
+
+    #[test]
+    fn a_plain_link_refused_says_to_ask_for_an_encrypted_one() {
+        let text = reject_text(&sppy_proto::ErrorCode::NotPermitted, "");
+        assert!(text.contains("sppys://") && !text.contains("NotPermitted"), "{text}");
     }
 
     #[test]
