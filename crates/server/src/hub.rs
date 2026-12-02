@@ -58,6 +58,10 @@ pub enum HubInput {
         seat: Seat,
         conn_id: u64,
     },
+    /// The connection sent something the server could not read and was closed.
+    ProtocolError {
+        seat: Seat,
+    },
     Bye {
         seat: Seat,
     },
@@ -447,6 +451,19 @@ impl Hub {
                         slot.apply(effects);
                     }
                 }
+            }
+            HubInput::ProtocolError { seat } => {
+                let Some(slot) = self.slots.get_mut(seat.room) else { return };
+                let effects = slot.room.protocol_error(now, seat.pid);
+                if !effects.is_empty() {
+                    tracing::warn!(
+                        room = seat.room,
+                        participant = seat.pid.0,
+                        "sent unreadable messages again and again; removed from the room"
+                    );
+                    slot.conns.remove(&seat.pid);
+                }
+                slot.apply(effects);
             }
             HubInput::Disconnected { seat, conn_id } => {
                 let Some(slot) = self.slots.get_mut(seat.room) else { return };

@@ -217,16 +217,22 @@ anyone in (those already in the room stay). Only `rotate-cert` needs a restart. 
 host link changes the server's media folders (⚙ Settings → *Server folders*). The app
 shows the room's name at the top. *Become host* in the app always has one room.
 
-Built-in limits keep one participant from spoiling the room for the others: the playlist
-holds up to 1000 items; chat allows a burst of 10 messages and then one a second;
-playlist changes and Ready allow a burst of 20 and then about three a second ("Too many
-changes at once"); texts players report (a failure, a link's title) are cut to 200
-characters; a nickname or a chat message is one line without invisible characters (so
-that nobody can pass for someone else); a connection that floods the server with messages or stops reading is
-dropped; at most 32 connections may wait to join at once, 4 from one address (the rest get
-HTTP 503); one
-address may have 64 connections open (`max_connections_per_ip`), the server 512 in all;
-and a request's headers must arrive within 10 seconds.
+Built-in limits keep one participant from spoiling the room for the others:
+
+- the playlist holds up to 1000 items;
+- chat allows a burst of 10 messages, then one a second;
+- playlist changes and Ready allow a burst of 20, then about three a second ("Too many
+  changes at once");
+- texts players report (a failure, a link's title) are cut to 200 characters;
+- a nickname or a chat message is one line without invisible characters, so that nobody
+  can pass for someone else;
+- a connection that floods the server with messages or stops reading is dropped;
+- a client that sends what the server cannot read is disconnected (and logged), and after
+  three times in a minute loses its place in the room;
+- at most 32 connections may wait to join at once, 4 from one address (the rest get
+  HTTP 503);
+- one address may have 64 connections open (`max_connections_per_ip`), the server 512 in
+  all, and a request's headers must arrive within 10 seconds.
 
 ### As a service (systemd)
 

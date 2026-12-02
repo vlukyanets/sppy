@@ -38,6 +38,10 @@ pub(crate) const LIBRARY_BURST: u32 = 3;
 const LIBRARY_REFILL_MS: u64 = 1000;
 /// Texts players report (a failure, a link's title) are cut to this many characters.
 pub(crate) const MAX_REPORTED_CHARS: usize = 200;
+/// Messages the server cannot read that cost a participant its place: this many...
+const PROTOCOL_ERRORS: usize = 3;
+/// ...within this long.
+const PROTOCOL_ERROR_WINDOW_MS: u64 = 60_000;
 /// A reported length beyond this is no length.
 const MAX_REPORTED_DURATION_MS: u64 = 24 * 3600 * 1000;
 
@@ -70,6 +74,8 @@ struct Member {
     chat_rate: TokenBucket,
     change_rate: TokenBucket,
     library_rate: TokenBucket,
+    /// When its connections sent something the server could not read, lately.
+    protocol_errors: Vec<u64>,
 }
 
 /// The whole pure state of the single room.
@@ -196,6 +202,19 @@ impl Room {
     /// Whether `pid` may have the library tree now (it can be large).
     pub fn library_request(&mut self, now_ms: u64, pid: ParticipantId) -> bool {
         self.member_mut(pid).is_some_and(|m| m.library_rate.try_take(now_ms))
+    }
+
+    /// One of `pid`'s connections sent something the server could not read (that connection
+    /// is closed). After [`PROTOCOL_ERRORS`] within [`PROTOCOL_ERROR_WINDOW_MS`] its place
+    /// goes too: its session no longer resumes, only the invite link lets it in again.
+    pub fn protocol_error(&mut self, now_ms: u64, pid: ParticipantId) -> Vec<Effect> {
+        let Some(m) = self.member_mut(pid) else { return Vec::new() };
+        m.protocol_errors.retain(|t| now_ms.saturating_sub(*t) < PROTOCOL_ERROR_WINDOW_MS);
+        m.protocol_errors.push(now_ms);
+        if m.protocol_errors.len() < PROTOCOL_ERRORS {
+            return Vec::new();
+        }
+        self.leave(now_ms, pid)
     }
 
     /// Whether `pid` may make one more change now ([`CHANGE_BURST`]).

@@ -182,6 +182,11 @@ pub fn render_notice(
 
 /// Why the server refused us. A different protocol version gets its own explanation; the
 /// server's own words otherwise.
+/// The server could not read a message from this app and closed the connection.
+pub const PROTOCOL_ERROR: &str = "The server could not read a message from this app and \
+     disconnected it. Make sure this app and the server run the same version of sppy: update \
+     the one that is older.";
+
 /// A plain (`sppy://`) link to a server that takes only encrypted ones.
 pub const ENCRYPTED_ONLY: &str = "This server takes only encrypted links. Ask the host for a new invite link: it starts with \
      sppys://.";

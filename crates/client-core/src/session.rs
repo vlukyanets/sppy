@@ -626,7 +626,7 @@ impl<L: PlayerLauncher> Session<L> {
                     self.emit(UiEvent::Notice("The server is shutting down".into()));
                 }
                 CloseReason::ProtocolError => {
-                    self.emit(UiEvent::Error("Protocol error".into()));
+                    self.emit(UiEvent::Error(crate::notice::PROTOCOL_ERROR.into()));
                 }
             },
             ServerMsg::Welcome(_) | ServerMsg::Reject { .. } | ServerMsg::Pong { .. } => {}

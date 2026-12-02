@@ -190,6 +190,13 @@ async fn connection(
                         break;
                     }
                     Ok(ClientMsg::Hello { .. }) | Err(_) => {
+                        // What was wrong, not the text itself: it may hold anything.
+                        let what = match decode_client(t.as_str()) {
+                            Ok(_) => "a second Hello".to_owned(),
+                            Err(e) => format!("{:?} error in a {}-byte message", e.classify(), t.len()),
+                        };
+                        tracing::warn!(room = seat.room, participant = seat.pid.0, "unreadable message ({what}); disconnecting");
+                        let _ = state.hub.send(HubInput::ProtocolError { seat });
                         close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ProtocolError }).await;
                         break;
                     }

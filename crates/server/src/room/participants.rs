@@ -63,6 +63,7 @@ impl Room {
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
             library_rate: TokenBucket::new(now_ms, LIBRARY_BURST, LIBRARY_REFILL_MS),
+            protocol_errors: Vec::new(),
         });
         let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
         effects.push(Self::notice(Some(pid), NoticeAction::Joined));

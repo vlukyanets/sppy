@@ -142,3 +142,31 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
     let panics = panics.lock().unwrap();
     assert!(panics.is_empty(), "panics: {panics:#?}");
 }
+
+/// One message the server cannot read closes that connection; the client may come back
+/// with its session, but after three in a minute the session is gone: only the invite
+/// link lets it in again, as a newcomer.
+#[tokio::test]
+async fn a_client_that_keeps_sending_garbage_loses_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let invite = Auth::Invite { token: server.invite_token() };
+    let (mut c, welcome) = TestClient::join(server.local_addr, invite, "g").await;
+    let session = Auth::Resume { session_token: welcome.session_token };
+    for round in 0..3 {
+        c.send_raw("{not json").await;
+        let rest = c.recv_until_closed().await;
+        assert!(rest.contains(&ServerMsg::Closing { reason: CloseReason::ProtocolError }));
+        let (again, first) = TestClient::hello(server.local_addr, session.clone(), "g").await;
+        if round < 2 {
+            assert!(matches!(first, ServerMsg::Welcome(_)), "round {round}: {first:?}");
+            c = again;
+        } else {
+            assert!(
+                matches!(first, ServerMsg::Reject { code: ErrorCode::SessionExpired, .. }),
+                "{first:?}"
+            );
+        }
+    }
+    server.shutdown().await;
+}

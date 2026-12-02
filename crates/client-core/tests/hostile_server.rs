@@ -286,3 +286,38 @@ async fn hostile_server_cannot_break_the_client() {
     let panics = panics.lock().unwrap();
     assert!(panics.is_empty(), "panics: {panics:#?}");
 }
+
+/// The server could not read something this app sent: the user is told what to check,
+/// not just "protocol error".
+#[tokio::test]
+async fn a_protocol_error_is_explained() {
+    let welcome = ServerMsg::Welcome(Welcome {
+        participant_id: ParticipantId(1),
+        session_token: "s".into(),
+        is_host: false,
+        server_time_ms: 0,
+        room: room(),
+        playlist: vec![],
+        playback: playback(None, 0, 0, 1.0),
+        chat_history: vec![],
+        motd: None,
+    });
+    let closing = ServerMsg::Closing { reason: CloseReason::ProtocolError };
+    let (addr, _fake) = start_fake(welcome, vec![Message::text(encode(&closing))]).await;
+    let launcher = FakeLauncher::new(FakeConfig::default());
+    let handle =
+        spawn_client(ClientConfig { nickname: "me".into(), ..Default::default() }, launcher);
+    let mut events = handle.subscribe_events();
+    let address = format!("sppy://{addr}/invite");
+    handle.commands.send(UiCommand::Connect { address, nickname: "me".into() }).unwrap();
+    let said = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(sppy_client_core::api::UiEvent::Error(text)) = events.recv().await {
+                return text;
+            }
+        }
+    })
+    .await
+    .expect("an error is shown");
+    assert!(said.contains("same version"), "{said}");
+}

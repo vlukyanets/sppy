@@ -2320,3 +2320,32 @@ mod amplification {
         assert!(r.library_request(1_000, g));
     }
 }
+
+/// A client that keeps sending what the server cannot read.
+mod protocol_errors {
+    use super::*;
+
+    #[test]
+    fn three_in_a_minute_cost_the_place_in_the_room() {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        assert!(r.protocol_error(0, g).is_empty(), "once: only that connection is closed");
+        assert!(r.protocol_error(30_000, g).is_empty());
+        let effects = r.protocol_error(50_000, g);
+        assert!(participant(&r, g).is_none(), "the third: out of the room");
+        assert!(!r.session_valid("sess-guest"), "its session no longer resumes");
+        assert!(has_notice(&effects, |a| *a == NoticeAction::Left));
+        assert!(participant(&r, h).is_some());
+    }
+
+    #[test]
+    fn errors_a_minute_apart_do_not_add_up() {
+        let mut r = room();
+        let g = join(&mut r, "guest");
+        for i in 0..5 {
+            r.protocol_error(i * 61_000, g);
+        }
+        assert!(participant(&r, g).is_some());
+    }
+}
