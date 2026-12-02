@@ -94,3 +94,24 @@ async fn a_new_offset_applies_while_playing() {
     eventually("a ahead by 2 s", 15, || in_sync_with_offset(&a, 2_000)).await;
     server.shutdown().await;
 }
+
+/// Waiting at the start for a negative offset, a Play in the player must not move the
+/// room ahead by the rest of the offset; the player keeps waiting.
+#[tokio::test]
+async fn play_while_waiting_at_the_start_does_not_move_the_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let a = host(&server, FakeConfig::default()).await;
+    let b = guest_with(&server, "bob", FakeConfig::default(), with_offset("bob", -3_000)).await;
+    add_and_play(&a, &["u1"]).await;
+    eventually("the room 1 s in", 3, || a.handle.expected_position_ms().is_some_and(|p| p > 1_000))
+        .await;
+    assert!(b.remote().paused(), "b waits at the start");
+    b.remote().user_pause(false);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let room = a.handle.expected_position_ms().unwrap();
+    assert!(room < 2_500, "the room jumped to {room} ms");
+    eventually("b waits again", 3, || b.remote().paused() && b.remote().position_ms() < 300).await;
+    eventually("b behind by 3 s", 15, || in_sync_with_offset(&b, -3_000)).await;
+    server.shutdown().await;
+}

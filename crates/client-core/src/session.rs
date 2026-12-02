@@ -1356,6 +1356,10 @@ impl<L: PlayerLauncher> Session<L> {
                 }
             }
             Classified::Ignored => {}
+            // Waiting at the start for a negative offset, the player is kept paused: a
+            // Play there would tell the room the player's 0:00, which is the rest of the
+            // offset ahead of the room. It is paused again on the next tick.
+            Classified::User(UserAction::Play { .. }) if self.waiting_for_offset(now) => {}
             Classified::User(action) => {
                 // The room's timeline, not my shifted one.
                 let offset = self.config.player.offset_ms;
@@ -1451,6 +1455,14 @@ impl<L: PlayerLauncher> Session<L> {
         for c in self.controller.update(now, &target, &observed) {
             self.apply_correction(now, c, &pb).await;
         }
+    }
+
+    /// The room plays, but not yet as far in as my negative offset: my player waits at
+    /// the start of the item.
+    fn waiting_for_offset(&self, now: u64) -> bool {
+        let offset = self.config.player.offset_ms;
+        offset < 0
+            && self.target(now).is_some_and(|(target, pb)| pb.is_playing() && !target.playing)
     }
 
     /// Where my player should be now, for the current item: the room's position shifted
