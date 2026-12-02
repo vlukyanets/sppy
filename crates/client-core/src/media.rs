@@ -102,7 +102,6 @@ pub fn order_subtitles(subs: &[Subtitle], preferred: &[String]) -> Vec<Subtitle>
     out
 }
 
-/// Media URL of a library file on the server.
 /// The text with the value of every `?t=` / `&t=` URL parameter (the session token that
 /// grants access to the server's media) replaced by `…`, for logs.
 pub fn redact_tokens(text: &str) -> String {
@@ -123,6 +122,7 @@ pub fn redact_tokens(text: &str) -> String {
     out
 }
 
+/// Media URL of a library file on the server.
 pub fn file_url(base: &str, file_id: &str, token: &str) -> String {
     format!("{base}/media/{file_id}?t={}", encode_query(token))
 }
