@@ -101,11 +101,11 @@ async fn jumps_catch_up_with_a_seek_instead_of_speed() {
         // A slow player (as on a busy machine) starts a little behind and stays there.
         guest_with(&server, "bob", slow(), catching_up("bob", CatchUp::Jumps)).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && within_jump(&b)).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && within_jump(&b)).await;
     let before = seeks(&b);
     fall_behind(&b).await;
     eventually("b jumped", 5, || seeks(&b) > before).await;
-    eventually("b in sync again", 5, || within_jump(&b)).await;
+    eventually("b in sync again", SYNC_SECS, || within_jump(&b)).await;
     assert!(speed_changes(&b).is_empty(), "speeds: {:?}", speed_changes(&b));
     server.shutdown().await;
 }
@@ -117,7 +117,7 @@ async fn speed_mode_catches_up_with_speed() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     let before = seeks(&b);
     fall_behind(&b).await;
     eventually("b sped up", 5, || !speed_changes(&b).is_empty()).await;
@@ -153,7 +153,7 @@ async fn a_player_that_cannot_change_speed_jumps() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig { speed_control: false, ..slow() }).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && within_jump(&b)).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && within_jump(&b)).await;
     let before = seeks(&b);
     fall_behind(&b).await;
     eventually("b jumped", 5, || seeks(&b) > before).await;
@@ -189,12 +189,12 @@ async fn a_waiting_room_goes_back_to_the_latecomer() {
     let b = guest(&server, "bob", FakeConfig::default()).await;
     a.send(sppy_client_core::api::UiCommand::SetLagPolicy(sppy_proto::LagPolicy::FollowSlowest));
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     let (a_before, b_before) = (seeks(&a), seeks(&b));
     fall_behind_by(&b, 2_000).await;
     // a, now 2 s ahead of the room, jumps back; b waits for the room instead of jumping.
     eventually("a went back", 5, || seeks(&a) > a_before).await;
-    eventually("both in sync again", 5, || a.synced() && b.synced()).await;
+    eventually("both in sync again", SYNC_SECS, || a.synced() && b.synced()).await;
     assert_eq!(seeks(&b), b_before, "b caught up by itself as well");
     server.shutdown().await;
 }

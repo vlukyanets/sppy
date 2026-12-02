@@ -58,7 +58,7 @@ async fn closed_player_not_reopened_after_reconnect() {
     });
     eventually("b connected", 5, || snap(&b.handle).connection == ConnState::Connected).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("b playing", 5, || b.synced()).await;
+    eventually("b playing", SYNC_SECS, || b.synced()).await;
     b.remote().exit(Some(0));
     eventually("b closed", 3, || !snap(&b.handle).player_open).await;
     proxy.cut();

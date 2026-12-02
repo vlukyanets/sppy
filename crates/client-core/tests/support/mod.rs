@@ -36,6 +36,12 @@ pub fn trace(line: String) {
     });
 }
 
+/// How long to wait for a player to be in sync with the room. After a start or a jump a
+/// player may land up to the reseek threshold (300 ms) off, which is closed at the
+/// slowest speed correction (2 %, so 20 ms a second): 10 s on a machine slow enough to
+/// land that far off. A fixed 5 s wait passed on a fast machine and failed on a busy one.
+pub const SYNC_SECS: u64 = 20;
+
 /// Poll the snapshot (and fakes) until `pred` holds.
 pub async fn eventually(what: &str, secs: u64, mut pred: impl FnMut() -> bool) {
     let start = tokio::time::Instant::now();

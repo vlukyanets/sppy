@@ -22,7 +22,7 @@ async fn single_client_follows_server() {
             .commands()
             .contains(&FakeCmd::Load(MediaSource::Link("https://example.invalid/u1".into())))
     );
-    eventually("in sync", 5, || h.synced()).await;
+    eventually("in sync", SYNC_SECS, || h.synced()).await;
     server.shutdown().await;
 }
 
@@ -35,7 +35,7 @@ async fn ui_seek_moves_player() {
     h.send(UiCommand::Seek(120_000));
     eventually("player near 120 s", 5, || (120_000..125_000).contains(&h.remote().position_ms()))
         .await;
-    eventually("in sync", 5, || h.synced()).await;
+    eventually("in sync", SYNC_SECS, || h.synced()).await;
     server.shutdown().await;
 }
 
@@ -47,7 +47,7 @@ async fn a_player_that_cannot_report_its_cache_is_ready_once_open() {
     let h = host(&server, FakeConfig { cache_ahead: false, ..FakeConfig::default() }).await;
     add_and_play(&h, &["u1"]).await;
     eventually("fake playing", 5, || h.launcher.remote().is_some_and(|r| !r.paused())).await;
-    eventually("in sync", 5, || h.synced()).await;
+    eventually("in sync", SYNC_SECS, || h.synced()).await;
     server.shutdown().await;
 }
 
@@ -58,7 +58,7 @@ async fn user_pause_in_player_propagates() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     a.remote().user_pause(true);
     eventually("b paused", 2, || b.remote().paused()).await;
     let (pa, pb) = (a.remote().position_ms() as i64, b.remote().position_ms() as i64);
@@ -91,7 +91,7 @@ async fn user_resume_in_player_continues_from_the_pause() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     a.remote().user_pause(true);
     eventually("room paused", 2, || !is_playing(&a) && b.remote().paused()).await;
     let paused_at = a.remote().position_ms();
@@ -100,7 +100,7 @@ async fn user_resume_in_player_continues_from_the_pause() {
     eventually("room playing", 2, || is_playing(&b) && !b.remote().paused()).await;
     let room = snap(&b.handle).playback.unwrap().position_ms;
     assert!(room < paused_at + 500, "paused at {paused_at} ms, the room went on from {room} ms");
-    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     assert!(a.remote().position_ms() < paused_at + 1500, "a jumped ahead");
     server.shutdown().await;
 }
@@ -112,10 +112,10 @@ async fn user_seek_in_player_propagates() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     b.remote().user_seek(300_000);
     eventually("a jumped", 3, || a.remote().position_ms() > 299_000).await;
-    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     server.shutdown().await;
 }
 
@@ -127,14 +127,14 @@ async fn denied_user_pause_reverted() {
     let b = guest(&server, "bob", FakeConfig::default()).await;
     a.send(UiCommand::SetControlMode(ControlMode::HostOnly));
     add_and_play(&a, &["u1"]).await;
-    eventually("b in sync", 5, || b.synced()).await;
+    eventually("b in sync", SYNC_SECS, || b.synced()).await;
     b.remote().user_pause(true);
     eventually("b resumed", 3, || !b.remote().paused()).await;
     assert!(
         b.remote().commands().contains(&FakeCmd::Osd("No permission to control playback".into()))
     );
     assert!(is_playing(&a));
-    eventually("b in sync again", 5, || b.synced()).await;
+    eventually("b in sync again", SYNC_SECS, || b.synced()).await;
     server.shutdown().await;
 }
 
@@ -174,7 +174,7 @@ async fn player_crash_restarts_once() {
             .contains(&FakeCmd::Load(MediaSource::Link("https://example.invalid/u1".into())))
     })
     .await;
-    eventually("in sync", 5, || a.synced()).await;
+    eventually("in sync", SYNC_SECS, || a.synced()).await;
     assert!(snap(&a.handle).player_open);
     server.shutdown().await;
 }
@@ -214,7 +214,7 @@ async fn clean_exit_marks_closed_and_open_player_relaunches() {
     assert!(is_playing(&a), "room goes on without b");
     b.send(UiCommand::OpenPlayer);
     eventually("b relaunched", 3, || b.launcher.launches() == 2).await;
-    eventually("b in sync", 5, || b.synced()).await;
+    eventually("b in sync", SYNC_SECS, || b.synced()).await;
     server.shutdown().await;
 }
 
@@ -229,7 +229,7 @@ async fn load_failure_reported_room_continues() {
     eventually("failed status", 3, || matches!(my_status(&b), Some(MediaStatus::Failed { .. })))
         .await;
     assert!(is_playing(&a));
-    eventually("a in sync", 5, || a.synced()).await;
+    eventually("a in sync", SYNC_SECS, || a.synced()).await;
     server.shutdown().await;
 }
 
@@ -255,7 +255,7 @@ async fn reselecting_the_current_item_does_not_wait_forever() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     // Double-click on the item that is already playing: the server restarts it and resets
     // everyone to Loading; the players already have the file loaded.
     let seq = snap(&a.handle).playback.unwrap().seq;
@@ -269,7 +269,7 @@ async fn reselecting_the_current_item_does_not_wait_forever() {
         snap(&a.handle).playback.is_some_and(|p| p.hold.is_none())
     })
     .await;
-    eventually("both playing in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both playing in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     server.shutdown().await;
 }
 
@@ -282,7 +282,7 @@ async fn pressing_play_while_the_room_waits_explains_why() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     b.remote().set_cache_ahead(0, false);
     b.remote().set_buffering(true);
     eventually("room waits for bob, a paused", 5, || a.remote().paused()).await;
@@ -308,7 +308,7 @@ async fn drift_of_each_participant_is_visible_to_everyone() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     let bob = snap(&b.handle).me.unwrap();
     eventually("a sees bob's drift", 5, || {
         snap(&a.handle).progress.get(&bob).and_then(|e| e.drift_ms).is_some_and(|d| d.abs() < 200)
@@ -324,7 +324,7 @@ async fn own_actions_are_not_repeated_on_the_osd() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 8, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     a.remote().user_pause(true);
     let osd = |p: &Peer, text: &str| {
         p.remote().commands().iter().any(|c| matches!(c, FakeCmd::Osd(t) if t == text))
@@ -342,10 +342,10 @@ async fn restart_player_relaunches_and_resyncs() {
     let server = start_server(dir.path(), test_config()).await;
     let a = host(&server, FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("in sync", 8, || a.synced()).await;
+    eventually("in sync", SYNC_SECS, || a.synced()).await;
     a.send(UiCommand::RestartPlayer);
     eventually("relaunched", 3, || a.launcher.launches() == 2).await;
-    eventually("in sync again", 8, || a.synced()).await;
+    eventually("in sync again", SYNC_SECS, || a.synced()).await;
     assert!(snap(&a.handle).player_open);
     server.shutdown().await;
 }
@@ -447,7 +447,7 @@ async fn a_jump_can_be_undone_by_anyone_in_control() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     let before = a.handle.expected_position_ms().unwrap();
     b.remote().user_seek(300_000);
     eventually("a offered the undo", 3, || snap(&a.handle).undo_seek.is_some()).await;
@@ -461,7 +461,7 @@ async fn a_jump_can_be_undone_by_anyone_in_control() {
 
     a.send(UiCommand::UndoSeek);
     eventually("b back", 5, || b.remote().position_ms() < 60_000).await;
-    eventually("both in sync", 5, || a.synced() && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     assert!(snap(&a.handle).undo_seek.is_none(), "the undo is not offered back");
     eventually("bob may take the undo back", 3, || {
         snap(&b.handle).undo_seek.is_some_and(|u| u.by == "host")

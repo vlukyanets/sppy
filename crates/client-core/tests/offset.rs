@@ -34,8 +34,8 @@ async fn my_player_runs_ahead_by_the_offset_and_the_room_does_not() {
     let a = host_with(&server, FakeConfig::default(), with_offset("host", 3_000)).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("a ahead by 3 s", 15, || in_sync_with_offset(&a, 3_000)).await;
-    eventually("b on the room", 5, || b.synced()).await;
+    eventually("a ahead by 3 s", SYNC_SECS, || in_sync_with_offset(&a, 3_000)).await;
+    eventually("b on the room", SYNC_SECS, || b.synced()).await;
     // A drift report takes the offset out: the room sees a in sync.
     eventually("a reported in sync", 5, || {
         let s = snap(&b.handle);
@@ -54,11 +54,11 @@ async fn a_seek_in_my_player_moves_the_room_without_the_offset() {
     let a = host_with(&server, FakeConfig::default(), with_offset("host", 3_000)).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
-    eventually("a ahead by 3 s", 15, || in_sync_with_offset(&a, 3_000)).await;
+    eventually("a ahead by 3 s", SYNC_SECS, || in_sync_with_offset(&a, 3_000)).await;
     a.remote().user_seek(300_000);
     eventually("b jumped to 297 s", 5, || (296_500..299_000).contains(&b.remote().position_ms()))
         .await;
-    eventually("both in sync", 5, || in_sync_with_offset(&a, 3_000) && b.synced()).await;
+    eventually("both in sync", SYNC_SECS, || in_sync_with_offset(&a, 3_000) && b.synced()).await;
     server.shutdown().await;
 }
 
@@ -75,7 +75,7 @@ async fn behind_the_start_my_player_waits_then_follows() {
     let r = b.remote();
     assert!(r.paused() && r.position_ms() < 300, "b at {} ms", r.position_ms());
     assert!(is_playing(&a), "the room does not wait for b");
-    eventually("b behind by 2 s", 15, || in_sync_with_offset(&b, -2_000)).await;
+    eventually("b behind by 2 s", SYNC_SECS, || in_sync_with_offset(&b, -2_000)).await;
     server.shutdown().await;
 }
 
@@ -91,7 +91,7 @@ async fn a_new_offset_applies_while_playing() {
     // machine: a start lag of 200 ms closes at only 2 % speed.)
     eventually("playing", 5, || a.launcher.remote().is_some_and(|r| !r.paused())).await;
     a.send(UiCommand::SetOffset(2_000));
-    eventually("a ahead by 2 s", 15, || in_sync_with_offset(&a, 2_000)).await;
+    eventually("a ahead by 2 s", SYNC_SECS, || in_sync_with_offset(&a, 2_000)).await;
     server.shutdown().await;
 }
 
@@ -112,6 +112,6 @@ async fn play_while_waiting_at_the_start_does_not_move_the_room() {
     let room = a.handle.expected_position_ms().unwrap();
     assert!(room < 2_500, "the room jumped to {room} ms");
     eventually("b waits again", 3, || b.remote().paused() && b.remote().position_ms() < 300).await;
-    eventually("b behind by 3 s", 15, || in_sync_with_offset(&b, -3_000)).await;
+    eventually("b behind by 3 s", SYNC_SECS, || in_sync_with_offset(&b, -3_000)).await;
     server.shutdown().await;
 }
