@@ -146,3 +146,80 @@ fn room_names_are_checked() {
     assert!(rooms::list(dir.path()).is_empty());
     assert!(rooms::remove(dir.path(), "Movies_2-b").is_err(), "no such room");
 }
+
+/// Join with `auth` until the server answers as `want` says (it looks at the files a
+/// command line changed within a tick or so).
+async fn eventually_joins(addr: std::net::SocketAddr, auth: Auth, nick: &str, want: bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (_c, first) = TestClient::hello(addr, auth.clone(), nick).await;
+        if matches!(first, ServerMsg::Welcome(_)) == want {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{nick}: still {first:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// `sppy-server rotate-invite` / `rotate-host-token` on a running server: the new links
+/// work and the old ones no longer let anyone in, without a restart. Those in the room
+/// stay.
+#[tokio::test]
+async fn new_tokens_from_the_command_line_apply_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let addr = server.local_addr;
+    let (old_invite, old_host) = (server.invite_token(), server.host_token.clone());
+    let (mut inside, _) =
+        TestClient::join(addr, Auth::Invite { token: old_invite.clone() }, "in").await;
+
+    let new = sppy_server::tokens::rotate_invite(dir.path()).unwrap();
+    eventually_joins(addr, Auth::Invite { token: new.invite.clone() }, "new", true).await;
+    eventually_joins(addr, Auth::Invite { token: old_invite }, "old", false).await;
+    assert_eq!(server.invite_token(), new.invite);
+
+    let new = sppy_server::tokens::rotate_host(dir.path()).unwrap();
+    eventually_joins(addr, Auth::Host { token: new.host.clone() }, "newhost", true).await;
+    eventually_joins(addr, Auth::Host { token: old_host }, "oldhost", false).await;
+
+    inside.send(ClientMsg::Chat { text: "still here".into() }).await;
+    inside
+        .recv_until(|m| matches!(m, ServerMsg::Event(Event::Chat(c)) if c.text == "still here"))
+        .await;
+    server.shutdown().await;
+}
+
+/// `sppy-server room remove` on a running server closes the room at once; added again,
+/// it is a new, empty room.
+#[tokio::test]
+async fn a_room_removed_while_the_server_runs_closes_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = rooms::add(dir.path(), "movies").unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let addr = server.local_addr;
+    let (mut b, _) = TestClient::join(addr, invite(&movies), "bob").await;
+    let req = b.req();
+    b.send(ClientMsg::PlaylistAdd {
+        req_id: req,
+        sources: vec![Source::Url { url: "https://example.org/v".into() }],
+        after: None,
+    })
+    .await;
+    b.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if !items.is_empty())).await;
+
+    rooms::remove(dir.path(), "movies").unwrap();
+    b.recv_until_closed().await;
+    eventually_joins(addr, invite(&movies), "ann", false).await;
+    // The main room is untouched.
+    TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "eve").await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(!rooms::room_dir(dir.path(), "movies").exists(), "nothing saved back into it");
+    let again = rooms::add(dir.path(), "movies").unwrap();
+    // New rooms are looked for at most once a second after a wrong token, as above.
+    eventually_joins(addr, invite(&again), "probe", true).await;
+    let (_c, w) = TestClient::join(addr, invite(&again), "cid").await;
+    assert_eq!(w.room.room_id, RoomId("movies".into()));
+    assert!(w.playlist.is_empty(), "a new room");
+    server.shutdown().await;
+}

@@ -309,8 +309,10 @@ Needs VLC 3 with its window (the automated tests only run it headless).
    new files.
 4. While the server runs: `sppy-server room add late` → its invite link joins at once.
 5. Restart the server → both rooms have their playlists and positions back.
-6. `sppy-server room remove movies` → after a restart its links are refused ("This invite
-   link is not valid any more").
+6. `sppy-server room remove movies` while the server runs → B is disconnected at once and
+   movies' links are refused ("This invite link is not valid any more").
+7. While the server runs: `sppy-server rotate-invite` → the printed link joins, the old
+   one is refused; those in the room stay. The same for `rotate-host-token`.
 
 ## Manual: behind a TLS proxy
 

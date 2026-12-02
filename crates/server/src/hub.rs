@@ -106,6 +106,11 @@ pub struct RoomSlot {
     /// Its tokens and state live here.
     pub dir: PathBuf,
     pub tokens: SharedTokens,
+    /// The tokens file as last read ([`tokens::stamp`]): the command line may change it.
+    tokens_stamp: Option<(std::time::SystemTime, u64)>,
+    /// Removed from the command line while the server runs: nobody joins it any more and
+    /// nothing is saved for it. It keeps its place, so that the other rooms' seats stay.
+    closed: bool,
     conns: HashMap<ParticipantId, (u64, Outbound)>,
     /// Participants whose queue is full, to be let go ([`RoomSlot::drop_overflowed`]).
     overflowed: Vec<ParticipantId>,
@@ -115,10 +120,13 @@ pub struct RoomSlot {
 
 impl RoomSlot {
     pub fn new(room: Room, dir: PathBuf, tokens: SharedTokens) -> RoomSlot {
+        let tokens_stamp = tokens::stamp(&dir);
         RoomSlot {
             room,
             dir,
             tokens,
+            tokens_stamp,
+            closed: false,
             conns: HashMap::new(),
             overflowed: Vec::new(),
             dirty: false,
@@ -164,6 +172,48 @@ impl RoomSlot {
         }
     }
 
+    /// Take up changes the command line made while the server runs: new tokens (the old
+    /// links no longer let anyone in; those in the room stay), or the room removed.
+    fn watch_files(&mut self, removable: bool) {
+        if self.closed {
+            return;
+        }
+        if removable && !self.dir.join(tokens::TOKENS_FILE).is_file() {
+            tracing::info!("room {} removed; closing it", self.room.state().room_id.0);
+            for (_, (_, out)) in self.conns.drain() {
+                let _ = out.try_send(ServerMsg::Closing { reason: CloseReason::ServerShutdown });
+            }
+            self.room = Room::new(self.room.config().clone());
+            self.closed = true;
+            self.dirty = false;
+            return;
+        }
+        let stamp = tokens::stamp(&self.dir);
+        if stamp == self.tokens_stamp {
+            return;
+        }
+        self.tokens_stamp = stamp;
+        let fresh = match tokens::load(&self.dir) {
+            Ok(Some(t)) => t,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!("cannot read the new tokens: {e}");
+                return;
+            }
+        };
+        if fresh.host != self.tokens.host {
+            tracing::info!("new host token taken up");
+            self.tokens.host = fresh.host;
+        }
+        if fresh.invite != self.invite() {
+            tracing::info!("new invite token taken up");
+            *self.tokens.invite.write().expect("invite lock") = fresh.invite.clone();
+            for h in self.hosts() {
+                self.send(h, ServerMsg::InviteToken { token: fresh.invite.clone() });
+            }
+        }
+    }
+
     /// Let go of the participants who do not read: dropping their queue ends their
     /// connection, and the room keeps their place for a resume, as after any drop.
     fn drop_overflowed(&mut self, now: u64) {
@@ -178,6 +228,9 @@ impl RoomSlot {
 
     /// Debounced save: on change at most every 5 s; every 10 s while playing (position).
     fn maybe_save(&mut self, now: u64) {
+        if self.closed {
+            return;
+        }
         let since = self.last_save_ms.map(|t| now.saturating_sub(t));
         let due = match since {
             None => self.dirty,
@@ -192,6 +245,9 @@ impl RoomSlot {
     }
 
     fn save(&mut self, now: u64) {
+        if self.closed {
+            return;
+        }
         match crate::persist::save_state(&self.dir, &self.room.persisted(now)) {
             Ok(()) => {
                 self.dirty = false;
@@ -284,6 +340,9 @@ impl Hub {
                 },
                 _ = tick.tick() => {
                     let now = self.clock.now_ms();
+                    for (i, slot) in self.slots.iter_mut().enumerate() {
+                        slot.watch_files(i != MAIN);
+                    }
                     for slot in &mut self.slots {
                         let effects = slot.room.tick(now);
                         slot.apply(effects);
@@ -431,7 +490,7 @@ impl Hub {
         nickname: String,
     ) -> Result<(usize, Joined), ErrorCode> {
         if let Auth::Resume { session_token } = &auth {
-            for (i, slot) in self.slots.iter_mut().enumerate() {
+            for (i, slot) in self.slots.iter_mut().enumerate().filter(|(_, s)| !s.closed) {
                 match slot.room.resume(now, session_token) {
                     Err(ErrorCode::SessionExpired) => continue,
                     other => return other.map(|joined| (i, joined)),
@@ -440,7 +499,7 @@ impl Hub {
             return Err(ErrorCode::SessionExpired);
         }
         let found = |slots: &[RoomSlot], auth: &Auth| {
-            slots.iter().enumerate().find_map(|(i, slot)| match auth {
+            slots.iter().enumerate().filter(|(_, s)| !s.closed).find_map(|(i, slot)| match auth {
                 // A link carries one token: the host token in it makes you the host.
                 Auth::Host { token } | Auth::Invite { token }
                     if tokens::token_eq(token, &slot.tokens.host) =>
@@ -474,14 +533,19 @@ impl Hub {
     fn open_new_rooms(&mut self) {
         for name in rooms::list(&self.data_dir) {
             let id = sppy_proto::RoomId(name.clone());
-            if self.slots.iter().any(|s| s.room.state().room_id == id) {
+            let same = |s: &RoomSlot| s.room.state().room_id == id;
+            if self.slots.iter().any(|s| same(s) && !s.closed) {
                 continue;
             }
             let dir = rooms::room_dir(&self.data_dir, &name);
-            match open_room(&dir, RoomConfig { room_id: id, ..self.room_config.clone() }) {
+            match open_room(&dir, RoomConfig { room_id: id.clone(), ..self.room_config.clone() }) {
                 Ok(slot) => {
                     tracing::info!("room {name} opened");
-                    self.slots.push(slot);
+                    // A room removed and added again takes the place of the old one.
+                    match self.slots.iter().position(same) {
+                        Some(i) => self.slots[i] = slot,
+                        None => self.slots.push(slot),
+                    }
                 }
                 Err(e) => tracing::warn!("cannot open room {name}: {e}"),
             }

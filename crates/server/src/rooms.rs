@@ -50,7 +50,7 @@ pub fn add(data_dir: &Path, name: &str) -> Result<Tokens, ServerError> {
 }
 
 /// Delete a room: its tokens (links stop working), playlist and position. A running
-/// server keeps it until it restarts.
+/// server notices within a tick and closes it.
 pub fn remove(data_dir: &Path, name: &str) -> Result<(), ServerError> {
     check_name(name)?;
     let dir = room_dir(data_dir, name);

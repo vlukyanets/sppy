@@ -150,6 +150,10 @@ impl Room {
         }
     }
 
+    pub fn config(&self) -> &RoomConfig {
+        &self.config
+    }
+
     pub fn playlist(&self) -> &[Item] {
         &self.playlist
     }

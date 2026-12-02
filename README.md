@@ -210,8 +210,10 @@ sppy-server room remove movies    # its links stop working, its playlist is gone
 sppy-server print-tokens --room movies   # also rotate-invite / rotate-host-token --room
 ```
 
-A running server opens a new room as soon as someone uses its link; a removed room goes
-away when the server restarts. The host of a room controls that room; only the main room's
+A running server takes these commands up at once: it opens a new room as soon as someone
+uses its link, closes a removed one (everyone in it is disconnected), and after
+`rotate-invite` or `rotate-host-token` the new link works and the old one no longer lets
+anyone in (those already in the room stay). Only `rotate-cert` needs a restart. The host of a room controls that room; only the main room's
 host link changes the server's media folders (⚙ Settings → *Server folders*). The app
 shows the room's name at the top. *Become host* in the app always has one room.
 

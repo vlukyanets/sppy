@@ -42,6 +42,25 @@ pub fn load_or_create(data_dir: &Path) -> Result<(Tokens, bool), ServerError> {
     }
 }
 
+/// The tokens in `data_dir`, if there are any (`None`: the file is gone).
+pub fn load(data_dir: &Path) -> Result<Option<Tokens>, ServerError> {
+    let path = data_dir.join(TOKENS_FILE);
+    match fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|e| ServerError::State(format!("{}: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// When the tokens file of `data_dir` last changed, and its size: what a running server
+/// compares to notice a change made from the command line.
+pub fn stamp(data_dir: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = fs::metadata(data_dir.join(TOKENS_FILE)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 pub fn rotate_host(data_dir: &Path) -> Result<Tokens, ServerError> {
     let (mut tokens, _) = load_or_create(data_dir)?;
     tokens.host = generate_token();

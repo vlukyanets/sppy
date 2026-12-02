@@ -201,7 +201,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Room(RoomCommand::Remove { name }) => {
             sppy_server::rooms::remove(&data_dir, &name)?;
-            println!("Room {name} removed. A running server keeps it until it restarts.");
+            println!("Room {name} removed. A running server closes it within a moment.");
         }
         Command::Run => {
             // Folders the host adds or removes from the app are saved into this file.
