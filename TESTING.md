@@ -98,11 +98,11 @@ Run each instance with its own home so they do not share config and cache:
 17. Languages: a file with two audio tracks (e.g. `rus` and `jpn`) and an `eng` subtitle track
     inside. Settings → *Audio languages* `ja`, *Subtitle languages* `en`, Save, select the
     file → Japanese audio with English subtitles, without pressing `#` or `j`.
-18. Invite links: Settings → *Invite links* → **Register this app as the sppy:// handler**
-    → the card says links open this app. Click an `sppy://` link in a browser: sppy starts
+18. Invite links: Settings → *Invite links* → **Register this app for sppy:// links**
+    → the card says links open this app. Click an `sppys://` link and an `sppy://` one in a browser: sppy starts
     with the link in the join form (not joined). Click another while sppy is open: no second
     window; the link replaces the one in the form, and while in a room a note says so.
-    **Unregister this app as the sppy:// handler** → clicking links no longer opens sppy.
+    **Unregister this app for sppy:// links** → clicking links no longer opens sppy.
     (Linux: `xdg-mime query default x-scheme-handler/sppy` prints `sppy-link.desktop` while
     registered.)
 19. Look: rows light up under the pointer, the current item has an accent bar, row actions

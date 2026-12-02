@@ -7,6 +7,13 @@ use std::path::Path;
 const MAX_LINK_LEN: usize = 2048;
 const SCHEMES: [&str; 2] = ["sppy", "sppys"];
 
+/// Whether this app handles links of every scheme, given whether it handles one (`None`
+/// when that cannot be told): only then do encrypted and plain links both open here.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+fn every_scheme(ours: impl Fn(&str) -> Option<bool>) -> Option<bool> {
+    SCHEMES.iter().try_fold(true, |all, s| Some(all & ours(s)?))
+}
+
 /// The invite link among the program's arguments, if there is one.
 pub fn link_from_args(args: impl IntoIterator<Item = String>) -> Option<String> {
     args.into_iter().map(|a| a.trim().to_owned()).find(|a| is_invite_link(a))
@@ -152,8 +159,12 @@ mod os {
     }
 
     pub fn is_registered() -> Option<bool> {
-        let handler = xdg_mime(&["query", "default", "x-scheme-handler/sppy"]).ok()?;
-        Some(handler == DESKTOP_FILE && applications_dir()?.join(DESKTOP_FILE).is_file())
+        let installed = applications_dir()?.join(DESKTOP_FILE).is_file();
+        let ours = super::every_scheme(|s| {
+            let handler = xdg_mime(&["query", "default", &format!("x-scheme-handler/{s}")]).ok()?;
+            Some(handler == DESKTOP_FILE)
+        })?;
+        Some(installed && ours)
     }
 
     pub fn register() -> Result<(), String> {
@@ -204,10 +215,12 @@ mod os {
     }
 
     pub fn is_registered() -> Option<bool> {
-        let exe = std::env::current_exe().ok()?;
-        let key = r"HKCU\Software\Classes\sppy\shell\open\command".to_owned();
-        let found = reg(&["query".into(), key, "/ve".into()]).ok();
-        Some(found.is_some_and(|out| out.contains(&exe.display().to_string())))
+        let exe = std::env::current_exe().ok()?.display().to_string();
+        super::every_scheme(|s| {
+            let key = format!(r"HKCU\Software\Classes\{s}\shell\open\command");
+            let found = reg(&["query".into(), key, "/ve".into()]).ok();
+            Some(found.is_some_and(|out| out.contains(&exe)))
+        })
     }
 
     pub fn register() -> Result<(), String> {
@@ -243,6 +256,16 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Links are ours only if both schemes are: an sppys:// link handled elsewhere would
+    /// not open here, however sppy:// is set up.
+    #[test]
+    fn registered_only_with_both_schemes() {
+        assert_eq!(every_scheme(|_| Some(true)), Some(true));
+        assert_eq!(every_scheme(|s| Some(s == "sppy")), Some(false));
+        assert_eq!(every_scheme(|s| Some(s == "sppys")), Some(false));
+        assert_eq!(every_scheme(|s| (s == "sppy").then_some(true)), None, "cannot tell");
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

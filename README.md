@@ -127,7 +127,7 @@ over a local connection only. Compared with mpv:
    The list next to it picks the address in the link: one of this computer's
    addresses (LAN, VPN such as Tailscale) or the *Public address* from Settings.
 3. Friends paste the link into **Invite link**, enter a nickname and click **Connect**.
-   With ⚙ Settings → *Invite links* → **Register this app as the sppy:// handler**
+   With ⚙ Settings → *Invite links* → **Register this app for sppy:// links**
    (Linux, Windows), clicking such a link in a browser or messenger opens sppy with the
    link filled in; if sppy is already open, the link goes to that window. It never joins
    by itself.
