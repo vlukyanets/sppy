@@ -272,7 +272,7 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 
 ## Manual: headless server in Docker
 
-1. Build and run as in README → *In Docker*, with a folder of videos mounted at `/media`
+1. Run as in README → *In Docker* (the published image, or one built from this tree), with a folder of videos mounted at `/media`
    and `public_address` set to this machine's address in `sppy/server.toml`.
    `docker logs sppy` shows links to that address.
 2. Connect from the app with the host link: Settings → *Server folders* adds

@@ -253,12 +253,16 @@ sudo -u sppy sppy-server --config /var/lib/sppy-server/server.toml \
 ### In Docker
 
 ```sh
-docker build -f sppy-server.Dockerfile -t sppy-server .
 mkdir sppy                                    # server.toml and data/ go here
 docker run -d --name sppy --restart unless-stopped --user "$(id -u):$(id -g)" \
-  -p 8740:8740 -v ./sppy:/sppy -v /srv/media:/media:ro sppy-server
+  -p 8740:8740 -v ./sppy:/sppy -v /srv/media:/media:ro ghcr.io/vlukyanets/sppy-server:0.5
 docker logs sppy                              # the invite and host links
 ```
+
+The image is published with every release: `:0.5.0` for an exact version, `:0.5` for the
+latest 0.5.x, `:latest` for the latest release. Podman takes the same commands. To build
+it yourself instead: `docker build -f sppy-server.Dockerfile -t sppy-server .` and run
+`sppy-server` in place of the `ghcr.io/…` name.
 
 Inside the container the config is `/sppy/server.toml` and the state is `/sppy/data/`.
 Media folders are listed by their path inside the container (`path = "/media/movies"`,
