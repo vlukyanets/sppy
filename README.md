@@ -260,9 +260,16 @@ docker logs sppy                              # the invite and host links
 ```
 
 The image is published with every release: `:0.5.0` for an exact version, `:0.5` for the
-latest 0.5.x, `:latest` for the latest release. Podman takes the same commands. To build
-it yourself instead: `docker build -f sppy-server.Dockerfile -t sppy-server .` and run
-`sppy-server` in place of the `ghcr.io/…` name.
+latest 0.5.x, `:latest` for the latest release. To build it yourself instead:
+`docker build -f sppy-server.Dockerfile -t sppy-server .` and run `sppy-server` in place
+of the `ghcr.io/…` name.
+
+The server in the image runs as user 10001, which cannot write to a folder of yours:
+`--user "$(id -u):$(id -g)"` runs it as you, so it writes `./sppy` and reads your media.
+Rootless Podman maps users differently: there use `--userns=keep-id` instead of `--user`
+(with the same `--user`, Podman's user would not be you on the host and could not write
+`./sppy`). With SELinux (Fedora and the like), add `:Z` to the `./sppy` volume and `:ro,z`
+to the media.
 
 Inside the container the config is `/sppy/server.toml` and the state is `/sppy/data/`.
 Media folders are listed by their path inside the container (`path = "/media/movies"`,
