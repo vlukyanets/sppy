@@ -115,3 +115,37 @@ fn rooms_from_the_command_line() {
     let (_, list) = run_cli(dir.path(), &["room", "list"]);
     assert!(!list.contains("movies"), "{list}");
 }
+
+/// A new certificate (its key may have leaked): every link gets the new pin, the tokens
+/// stay, and the server uses it from its next start.
+#[test]
+fn rotate_cert_makes_a_new_certificate_and_prints_the_new_links() {
+    let dir = tempfile::tempdir().unwrap();
+    local_config(dir.path());
+    let (_, room) = run_cli(dir.path(), &["room", "add", "movies"]);
+    let old_link = invite_link_printed_by_run(dir.path());
+    let old = sppy_common::link::parse_address(&old_link).unwrap();
+    let old_cert = std::fs::read(dir.path().join("data/tls-cert.der")).unwrap();
+
+    let (ok, out) = run_cli(dir.path(), &["rotate-cert"]);
+    assert!(ok, "{out}");
+    let cert = std::fs::read(dir.path().join("data/tls-cert.der")).unwrap();
+    assert_ne!(cert, old_cert);
+    let pin = sppy_common::link::cert_pin(&cert);
+    let links = invite_links(&out);
+    assert_eq!(links.len(), 2, "the main room and movies: {out}");
+    for link in &links {
+        let addr = sppy_common::link::parse_address(link).unwrap();
+        assert_eq!(addr.pin.as_deref(), Some(pin.as_str()), "{link}");
+    }
+    let main = sppy_common::link::parse_address(&links[0]).unwrap();
+    assert_eq!(main.token, old.token, "the tokens stay");
+    assert!(out.contains("Restart the server"), "{out}");
+    let movies = invite_links(&room)[0].clone();
+    let token = |link: &str| sppy_common::link::parse_address(link).unwrap().token;
+    assert_eq!(token(&links[1]), token(&movies));
+
+    // The next start uses the new certificate.
+    let after = sppy_common::link::parse_address(&invite_link_printed_by_run(dir.path())).unwrap();
+    assert_eq!(after.pin, Some(pin));
+}

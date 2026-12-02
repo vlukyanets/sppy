@@ -44,6 +44,9 @@ enum Command {
         #[arg(long)]
         room: Option<String>,
     },
+    /// Make a new certificate (if its key may have leaked) and print the new links: the
+    /// old ones stop working once the server restarts.
+    RotateCert,
     /// Rooms besides the main one: each has its own links, people and playlist; all share
     /// the media folders, which only the main room's host changes.
     #[command(subcommand)]
@@ -169,6 +172,17 @@ async fn main() -> anyhow::Result<()> {
                 (room_dir(&data_dir, room.as_deref())?, tls::load_or_create(&data_dir)?.pin);
             print_room(&config, room.as_deref(), &tokens::rotate_invite(&dir)?, &pin);
             print_address_hint(&config);
+        }
+        Command::RotateCert => {
+            let pin = tls::rotate(&data_dir)?.pin;
+            println!("New certificate made: the links pin it, so all of them change.");
+            println!();
+            print_room(&config, None, &tokens::load_or_create(&data_dir)?.0, &pin);
+            print_other_rooms(&config, &data_dir, &pin)?;
+            print_address_hint(&config);
+            println!();
+            println!("Restart the server to use it; until then it keeps the old one. Then hand");
+            println!("out the new links: the old ones no longer connect.");
         }
         Command::Room(RoomCommand::List) => {
             if sppy_server::rooms::list(&data_dir).is_empty() {

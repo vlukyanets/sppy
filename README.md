@@ -194,7 +194,8 @@ what it does. The first start creates the tokens; every start prints the links t
 Invite link: `sppys://mybox.tailnet.ts.net:8740/<invite token>#<pin>`, encrypted with the
 server's own certificate (see [Encryption](#encryption)). Connecting with the host link
 instead (the host token in place of the invite token) makes you the host: you control the
-room and manage the shared folders in ⚙ Settings → *Server folders*. Keep that link private. Other commands: `rotate-invite`, `rotate-host-token`.
+room and manage the shared folders in ⚙ Settings → *Server folders*. Keep that link private. Other commands: `rotate-invite`, `rotate-host-token`,
+`rotate-cert` (see [Encryption](#encryption)).
 State (tokens, the certificate, playlist, position) lives in `~/.local/share/sppy/server/`.
 
 ### Several rooms
@@ -289,6 +290,10 @@ needed, and nobody between you and the server can read the token, the chat or th
 or pass for the server. A link pinning another certificate does not connect: the app
 says so. The player gets the video from the app (over `127.0.0.1`), which fetches it over
 the encrypted connection.
+
+If the server's key may have leaked (its data folder was copied, say), `sppy-server
+rotate-cert` makes a new certificate and prints the new links; restart the server, then
+hand them out: links with the old pin no longer connect. The tokens stay the same.
 
 Plain `sppy://` links (without TLS) still work on the same port: on a home network or
 over Tailscale they are fine, over the open internet the app shows *⚠ Not encrypted*. To

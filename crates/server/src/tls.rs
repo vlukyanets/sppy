@@ -40,16 +40,30 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServerTls, ServerError> {
     let (cert_path, key_path) = (data_dir.join(CERT_FILE), data_dir.join(KEY_FILE));
     let (cert, key) = match (std::fs::read(&cert_path), std::fs::read(&key_path)) {
         (Ok(cert), Ok(key)) => (cert, key),
-        _ => {
-            let made = rcgen::generate_simple_self_signed(vec!["sppy".to_owned()])
-                .map_err(|e| ServerError::State(format!("cannot make a certificate: {e}")))?;
-            let (cert, key) = (made.cert.der().to_vec(), made.signing_key.serialize_der());
-            std::fs::create_dir_all(data_dir)?;
-            crate::tokens::write_private_atomic(&key_path, &key)?;
-            crate::tokens::write_private_atomic(&cert_path, &cert)?;
-            (cert, key)
-        }
+        _ => make(data_dir)?,
     };
+    server_tls(cert, key)
+}
+
+/// A new certificate and key in place of those in `data_dir`, for when the key may have
+/// leaked: links pinning the old one no longer connect once the server uses the new one.
+pub fn rotate(data_dir: &Path) -> Result<ServerTls, ServerError> {
+    let (cert, key) = make(data_dir)?;
+    server_tls(cert, key)
+}
+
+/// A new self-signed certificate and its key (DER), saved in `data_dir`.
+fn make(data_dir: &Path) -> Result<(Vec<u8>, Vec<u8>), ServerError> {
+    let made = rcgen::generate_simple_self_signed(vec!["sppy".to_owned()])
+        .map_err(|e| ServerError::State(format!("cannot make a certificate: {e}")))?;
+    let (cert, key) = (made.cert.der().to_vec(), made.signing_key.serialize_der());
+    std::fs::create_dir_all(data_dir)?;
+    crate::tokens::write_private_atomic(&data_dir.join(KEY_FILE), &key)?;
+    crate::tokens::write_private_atomic(&data_dir.join(CERT_FILE), &cert)?;
+    Ok((cert, key))
+}
+
+fn server_tls(cert: Vec<u8>, key: Vec<u8>) -> Result<ServerTls, ServerError> {
     let pin = sppy_common::link::cert_pin(&cert);
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let bad = |e: rustls::Error| ServerError::State(format!("unusable certificate: {e}"));

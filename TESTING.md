@@ -292,6 +292,9 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 2. Change one character of the pin in the link → B does not connect and says the
    server's certificate does not match the invite link.
 3. Restart A's app and host again → the same pin: old links still work.
+   With `sppy-server`: `sppy-server rotate-cert` prints links with a new pin; the server
+   still answers the old ones until restarted, and after the restart only the new ones
+   connect (the old ones say the certificate does not match).
 4. A plain `sppy://<address>:8740/<token>` link to the same server still connects.
 
 ## Manual: several rooms
