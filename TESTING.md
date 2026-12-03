@@ -319,6 +319,17 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 7. While the server runs: `sppy-server rotate-invite` → the printed link joins, the old
    one is refused; those in the room stay. The same for `rotate-host-token`.
 
+## Manual: hostile traffic
+
+Run [tools/sppy-attack](tools/sppy-attack/README.md) (built by hand, not in CI):
+
+1. Against `sppy-server` with a shared folder holding a video:
+   `sppy-attack all <invite link> --host-link <host link>` → every line OK (plain is INFO
+   unless `allow_unencrypted = false`), exit code 0.
+2. `sppy-attack fake-server`, and join it from the app → the app stays responsive, asks
+   before opening each link, refuses `file:`, `javascript:` and the `\@` link, shows the
+   chat line on one line; Disconnect works.
+
 ## Manual: behind a TLS proxy
 
 1. Run the server with `listen = "127.0.0.1:8740"` and

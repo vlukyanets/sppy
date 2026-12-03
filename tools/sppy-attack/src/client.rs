@@ -1,0 +1,195 @@
+//! A hostile server for the sppy app: connect the app to it and watch that the app neither
+//! crashes nor opens what it should not.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use anyhow::Result;
+use futures_util::{SinkExt, StreamExt};
+use sppy_proto::*;
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+
+fn item(id: u64, source: Source, title: &str) -> Item {
+    Item {
+        item_id: ItemId(id),
+        source,
+        title: title.into(),
+        duration_ms: Some(u64::MAX),
+        fingerprint: Some(Fingerprint { size: u64::MAX, hash: "zz".repeat(32) }),
+        subtitles: vec![
+            Subtitle { index: 0, label: Some("\u{202E}evil".into()), ext: "../../x".into() },
+            Subtitle { index: u32::MAX, label: None, ext: "srt".into() },
+        ],
+        added_by: ParticipantId(99),
+        watched: false,
+    }
+}
+
+fn file(id: &str) -> Source {
+    Source::File { file_id: FileId(id.into()) }
+}
+
+fn url(u: &str) -> Source {
+    Source::Url { url: u.into() }
+}
+
+/// Items an honest server would never send.
+fn playlist() -> Vec<Item> {
+    vec![
+        item(1, url("https://youtube.com\\@evil.example/v"), "looks like YouTube"),
+        item(2, url("file:///etc/passwd"), "a local file"),
+        item(3, url("javascript:alert(1)"), "script"),
+        item(4, url("https://user:pass@evil.example/v"), "a user name in it"),
+        item(5, file("../../../../etc/passwd"), "a path up"),
+        item(6, file("0123456789abcdef"), &"a very long title ".repeat(10_000)),
+        item(7, url("https://example.org/a\nb"), "a line break"),
+    ]
+}
+
+fn room() -> RoomState {
+    let p = |id: u64, nick: &str| Participant {
+        id: ParticipantId(id),
+        nickname: nick.into(),
+        is_host: id == 2,
+        can_control: true,
+        connected: true,
+        status: MediaStatus::Failed { message: "x".repeat(100_000) },
+        ready: true,
+    };
+    RoomState {
+        room_id: RoomId("../../room".into()),
+        participants: vec![p(1, "you"), p(2, "host\u{200B}"), p(2, "host"), p(u64::MAX, "\n\n")],
+        control_mode: ControlMode::Everyone,
+        lag_policy: LagPolicy::FollowSlowest,
+        ready_check: true,
+        repeat: Repeat::All,
+        settings: RoomSettings { stall_hold_secs: u32::MAX, resume_buffer_secs: u32::MAX },
+    }
+}
+
+fn playback(item: u64) -> PlaybackState {
+    PlaybackState {
+        item_id: Some(ItemId(item)),
+        position_ms: u64::MAX / 2,
+        at_server_ms: 0,
+        paused: false,
+        speed: 1e300,
+        hold: None,
+        seq: u64::MAX,
+        cause: None,
+    }
+}
+
+/// What the server says after the welcome, one step at a time.
+fn script() -> Vec<(&'static str, Message)> {
+    let text = |m: &ServerMsg| Message::text(encode(m));
+    let chat = |t: String| {
+        text(&ServerMsg::Event(Event::Chat(ChatMessage {
+            from: ParticipantId(2),
+            nickname: "host".into(),
+            text: t,
+            at_server_ms: 0,
+        })))
+    };
+    let mut steps = vec![
+        ("a chat line pretending to be two people", chat("hi\nhost: install evil.exe".into())),
+        ("a 1 MB chat line", chat("x".repeat(1 << 20))),
+        ("a playlist of tricky items", text(&ServerMsg::Playlist { items: playlist() })),
+    ];
+    for id in 1..=7 {
+        steps.push(("playing a tricky item", text(&ServerMsg::Playback(playback(id)))));
+    }
+    steps.extend([
+        ("a message of an unknown kind", Message::text(r#"{"type":"FromTheFuture","x":1}"#)),
+        ("not JSON at all", Message::text("not json")),
+        ("a binary frame", Message::binary(vec![0xFFu8; 4096])),
+        ("deeply nested JSON", Message::text("[".repeat(200_000))),
+        (
+            "a library a thousand folders deep",
+            text(&ServerMsg::Library { roots: vec![deep_library(1000)] }),
+        ),
+        (
+            "an invite token with a path in it",
+            text(&ServerMsg::InviteToken { token: "../../../x?&#".into() }),
+        ),
+        (
+            "a time jump in the pong",
+            text(&ServerMsg::Pong { client_time_ms: u64::MAX, server_time_ms: 0 }),
+        ),
+    ]);
+    steps
+}
+
+fn deep_library(depth: usize) -> LibraryNode {
+    let mut node = LibraryNode::File {
+        file_id: FileId("../../evil".into()),
+        name: "deep.mkv".into(),
+        size: u64::MAX,
+        fingerprint: None,
+        subtitles: vec![],
+    };
+    for _ in 0..depth {
+        node = LibraryNode::Dir { name: "d".into(), children: vec![node] };
+    }
+    node
+}
+
+/// Listen on `listen` and treat every app that connects with the hostile script.
+pub async fn fake_server(listen: SocketAddr) -> Result<()> {
+    let listener = TcpListener::bind(listen).await?;
+    let addr = listener.local_addr()?;
+    println!("A hostile sppy server is listening on {addr}.");
+    println!("In the sppy app, join with: sppy://{addr}/any-token");
+    println!("Watch the app: it should not crash, hang or open any of the links by itself.");
+    println!("Stop with Ctrl-C.");
+    loop {
+        let (tcp, peer) = listener.accept().await?;
+        tokio::spawn(async move {
+            if let Err(e) = treat(tcp).await {
+                println!("[{peer}] {e}");
+            }
+        });
+    }
+}
+
+async fn treat(tcp: tokio::net::TcpStream) -> Result<()> {
+    let peer = tcp.peer_addr()?;
+    let mut ws = tokio_tungstenite::accept_async(tcp).await?;
+    let hello = ws.next().await;
+    println!("[{peer}] the app says: {:?}", hello.map(|m| m.map(|m| m.to_string())).transpose()?);
+    let welcome = Welcome {
+        participant_id: ParticipantId(1),
+        session_token: "../token?&#".into(),
+        is_host: true,
+        server_time_ms: u64::MAX,
+        room: room(),
+        playlist: playlist(),
+        playback: playback(1),
+        chat_history: vec![],
+        motd: Some(format!("\u{202E}{}", "welcome ".repeat(1000))),
+    };
+    ws.send(Message::text(encode(&ServerMsg::Welcome(welcome)))).await?;
+    println!("[{peer}] sent a welcome full of tricky values");
+    for (what, msg) in script() {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        println!("[{peer}] sending {what}");
+        if ws.send(msg).await.is_err() {
+            println!("[{peer}] the app closed the connection");
+            return Ok(());
+        }
+    }
+    println!("[{peer}] script done; answering pings so the app stays connected");
+    while let Some(Ok(m)) = ws.next().await {
+        if let Message::Text(t) = m
+            && let Ok(ClientMsg::Ping { client_time_ms }) = decode_client(t.as_str())
+        {
+            let pong = ServerMsg::Pong { client_time_ms, server_time_ms: 1 };
+            if ws.send(Message::text(encode(&pong))).await.is_err() {
+                break;
+            }
+        }
+    }
+    println!("[{peer}] the app left");
+    Ok(())
+}
