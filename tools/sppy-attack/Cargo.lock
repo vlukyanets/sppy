@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "sppy-common"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64",
  "blake3",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "sppy-proto"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
