@@ -28,6 +28,7 @@ trusted_sites = []
 cache_limit_gb = 20
 
 # Ask GitHub at start whether a newer sppy is out (only the app's version is sent).
+# Only an install made by the Windows installer looks for updates at all.
 check_updates = false
 
 # Host put into the invite links you hand out while hosting: a local address or the

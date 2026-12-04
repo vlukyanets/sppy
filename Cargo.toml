@@ -38,6 +38,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "h
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
+# SHA-256 of a downloaded installer, from the same aws-lc-rs.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 # data
 serde = { version = "1.0.229", features = ["derive"] }

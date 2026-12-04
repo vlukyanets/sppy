@@ -79,6 +79,18 @@ pub struct UiState {
     pub update: Option<UpdateCheck>,
     /// The banner about a newer version was closed.
     pub update_dismissed: bool,
+    /// Installing the newer version, once asked to.
+    pub install: Option<InstallState>,
+    /// "Install" was clicked while in a room: asked once more, as it closes the app.
+    pub confirm_install: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InstallState {
+    Downloading,
+    /// The installer runs once this app has closed, then starts the new version.
+    Closing,
+    Failed(String),
 }
 
 pub struct SppyApp {
@@ -103,6 +115,10 @@ pub struct SppyApp {
     update_check: Option<std::sync::mpsc::Receiver<UpdateCheck>>,
     /// The check at start (when turned on) was made.
     start_check_done: bool,
+    /// Only an install made by the Windows installer has one: elsewhere sppy neither
+    /// looks for updates nor installs them.
+    pub updater: Option<crate::updater::Updater>,
+    install_download: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
 }
 
 impl SppyApp {
@@ -174,7 +190,10 @@ impl SppyApp {
             config_problems: Vec::new(),
             update: None,
             update_dismissed: false,
+            install: None,
+            confirm_install: false,
         };
+        let updater = crate::updater::detect(&paths.cache_dir);
         let events = handle.subscribe_events();
         SppyApp {
             rt,
@@ -191,6 +210,8 @@ impl SppyApp {
             update_url: sppy_client_core::update::LATEST_RELEASE_URL.into(),
             update_check: None,
             start_check_done: false,
+            updater,
+            install_download: None,
         }
     }
 
@@ -308,7 +329,7 @@ impl SppyApp {
 
     /// Ask whether a newer sppy is out; the answer lands in `ui.update`.
     pub fn check_for_updates(&mut self, ctx: &egui::Context) {
-        if self.update_check.is_some() {
+        if self.update_check.is_some() || self.updater.is_none() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -325,6 +346,70 @@ impl SppyApp {
         self.update_check.is_some()
     }
 
+    /// Whether closing the app ends a room: this person's, or everyone's when hosting.
+    pub fn in_a_room(&self) -> bool {
+        use sppy_client_core::api::ConnState;
+        let connection = self.handle.state.borrow().connection.clone();
+        self.host.is_some()
+            || matches!(
+                connection,
+                ConnState::Connecting | ConnState::Connected | ConnState::Reconnecting { .. }
+            )
+    }
+
+    /// Download the newer version the check found and install it: the app closes, the
+    /// installer runs and starts the new version. In a room this asks first, unless
+    /// `confirmed`.
+    pub fn install_update(&mut self, ctx: &egui::Context, confirmed: bool) {
+        let Some(UpdateCheck::Newer(release)) = &self.ui.update else { return };
+        let (Some(installer), Some(updater)) = (release.installer.clone(), &self.updater) else {
+            return;
+        };
+        if self.install_download.is_some() {
+            return;
+        }
+        if !confirmed && self.in_a_room() {
+            self.ui.confirm_install = true;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (dir, ctx) = (updater.dir.clone(), ctx.clone());
+        self.rt.spawn(async move {
+            let _ = tx.send(sppy_client_core::update::download_installer(&installer, &dir).await);
+            ctx.request_repaint();
+        });
+        self.install_download = Some(rx);
+        self.ui.install = Some(InstallState::Downloading);
+    }
+
+    fn poll_install(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.install_download else { return };
+        let downloaded = match rx.try_recv() {
+            Ok(downloaded) => downloaded,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the download stopped".to_owned())
+            }
+        };
+        self.install_download = None;
+        let started = downloaded.and_then(|msi| {
+            let updater = self.updater.as_ref().ok_or("this install does not update itself")?;
+            (updater.launch)(&msi).map_err(|e| format!("cannot start the installer: {e}"))?;
+            tracing::info!("installing {}; closing", msi.display());
+            Ok(())
+        });
+        self.ui.install = Some(match started {
+            Ok(()) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                InstallState::Closing
+            }
+            Err(e) => {
+                tracing::warn!("update failed: {e}");
+                InstallState::Failed(e)
+            }
+        });
+    }
+
     fn poll_update(&mut self, ctx: &egui::Context) {
         if !self.start_check_done {
             self.start_check_done = true;
@@ -332,6 +417,7 @@ impl SppyApp {
                 self.check_for_updates(ctx);
             }
         }
+        self.poll_install(ctx);
         let Some(rx) = &self.update_check else { return };
         match rx.try_recv() {
             Ok(found) => {
@@ -490,6 +576,7 @@ impl eframe::App for SppyApp {
         ui::settings::show(self, &ctx, &snap);
         ui::participants::kick_dialog(self, &ctx);
         ui::connect::stop_hosting_dialog(self, &ctx);
+        ui::updates::confirm_dialog(self, &ctx);
         if snap.room.is_none() {
             self.ui.library_requested = false;
             let content = ui::theme::content_frame(ui);

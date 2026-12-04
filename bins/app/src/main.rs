@@ -12,6 +12,7 @@ mod log;
 mod logging;
 mod search;
 mod ui;
+mod updater;
 
 #[cfg(test)]
 mod testing;

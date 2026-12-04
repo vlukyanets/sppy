@@ -1,6 +1,8 @@
 //! The whole app in a test: a real window state and UI, no session, server or player
 //! behind it. The test reads the commands the app sends and sets the snapshot it shows.
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -13,6 +15,8 @@ use crate::app::SppyApp;
 pub struct TestApp {
     pub harness: Harness<'static, SppyApp>,
     pub ends: DetachedEnds,
+    /// The installers the app started (the updater of a test records them instead).
+    pub launched: Arc<Mutex<Vec<PathBuf>>>,
     /// Config, data and the embedded server's files live here.
     _home: tempfile::TempDir,
 }
@@ -28,9 +32,22 @@ pub fn app(config: ClientConfig) -> TestApp {
     app_asking(config, "http://127.0.0.1:9/never-asked".into())
 }
 
-/// [`app`] whose update check asks `update_url` instead of GitHub.
+/// [`app`] whose update check asks `update_url` instead of GitHub. It is an install that
+/// updates itself, as the Windows installer makes it, with the installer recorded in
+/// [`TestApp::launched`] instead of started.
 pub fn app_asking(config: ClientConfig, update_url: String) -> TestApp {
+    build(config, update_url, true)
+}
+
+/// An app of an install that does not update itself (any but the Windows installer's).
+pub fn app_without_updates(config: ClientConfig, update_url: String) -> TestApp {
+    build(config, update_url, false)
+}
+
+fn build(config: ClientConfig, update_url: String, updates: bool) -> TestApp {
     let home = tempfile::tempdir().expect("temp dir");
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    let record = launched.clone();
     let paths = ClientPaths::under(home.path());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -45,12 +62,20 @@ pub fn app_asking(config: ClientConfig, update_url: String) -> TestApp {
         // and a test has not.
         .allow_missing_glyphs()
         .build_eframe(move |cc| {
+            let update_dir = paths.cache_dir.join("update");
             let mut app = SppyApp::new(cc, rt, handle, launcher, config, paths, None);
             app.update_url = update_url;
+            app.updater = updates.then(|| crate::updater::Updater {
+                dir: update_dir,
+                launch: Box::new(move |msi| {
+                    record.lock().expect("not poisoned").push(msi.to_owned());
+                    Ok(())
+                }),
+            });
             app
         });
     harness.run();
-    TestApp { harness, ends, _home: home }
+    TestApp { harness, ends, launched, _home: home }
 }
 
 impl TestApp {
@@ -108,4 +133,32 @@ pub fn http_answering(
         }
     });
     (url, hits)
+}
+
+/// A web server answering each path `files` lists (given the server's URL) with its
+/// contents, 404 otherwise; its URL.
+pub fn http_files(files: impl FnOnce(&str) -> Vec<(String, Vec<u8>)>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let files = files(&base);
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+            let (status, body) = match files.iter().find(|(p, _)| *p == path) {
+                Some((_, body)) => ("200 OK", body.clone()),
+                None => ("404 Not Found", Vec::new()),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(head.as_bytes());
+            let _ = s.write_all(&body);
+        }
+    });
+    base
 }

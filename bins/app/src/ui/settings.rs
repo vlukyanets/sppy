@@ -438,6 +438,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     let mut restart = false;
     let mut rescan = false;
     let mut check_now = false;
+    let mut install = false;
     let checking = app.checking_for_updates();
     let screen = ctx.content_rect();
     egui::Window::new("Settings")
@@ -661,8 +662,17 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 });
             });
 
-            check_now =
-                super::updates::card(ui, &mut c.check_updates, checking, app.ui.update.as_ref());
+            if app.updater.is_some() {
+                let action = super::updates::card(
+                    ui,
+                    &mut c.check_updates,
+                    checking,
+                    app.ui.update.as_ref(),
+                    app.ui.install.as_ref(),
+                );
+                check_now = action.check_now;
+                install = action.install;
+            }
 
             ui.add_space(4.0);
             let blocker =
@@ -687,6 +697,9 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     app.ui.settings_open = open;
     if check_now {
         app.check_for_updates(ctx);
+    }
+    if install {
+        app.install_update(ctx, false);
     }
     if reset {
         app.config = app.config.with_default_settings();

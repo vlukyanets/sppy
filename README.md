@@ -94,9 +94,13 @@ opens and the video starts. If not:
   follows; often it is too old (`yt-dlp -U`, or update it with your package manager). Run
   `yt-dlp <the link>` in a terminal to see more.
 
-**Updates.** ⚙ Settings → *Updates* → **Check now** asks GitHub whether a newer sppy is
-out; tick *Check for updates when sppy starts* to have it asked at every start (off by
-default). Only the app's version is sent. Update before your friends do (or together): a
+**Updates.** Installed with the Windows installer, sppy updates itself: ⚙ Settings →
+*Updates* → **Check now** asks GitHub whether a newer sppy is out; tick *Check for updates
+when sppy starts* to have it asked at every start (off by default). Only the app's
+version is sent. **Install and restart** downloads the new installer, checks it against
+the release's `SHA256SUMS`, closes sppy, installs it and starts the new version. Anywhere
+else (the AUR, an unpacked archive, a build from source) sppy does not look for updates:
+update it the way you installed it. Update before your friends do (or together): a
 different protocol version cannot join.
 
 ### VLC

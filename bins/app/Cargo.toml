@@ -29,6 +29,8 @@ tracing-appender.workspace = true
 eframe = { workspace = true, features = ["wgpu"] }
 # Print --version and --help into the console sppy was started from.
 windows-sys.workspace = true
+# The updater hands PowerShell its script as -EncodedCommand.
+base64.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 eframe = { workspace = true, features = ["glow"] }

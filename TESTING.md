@@ -212,12 +212,24 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 
 ## Manual: updates
 
+Windows, installed from the MSI (an older release, so that a newer one is out):
+
 1. Fresh config → no request to GitHub at start (nothing about updates on screen).
-2. Settings → *Updates* → **Check now** → "Checking…", then "You have the latest version
-   (…)" (or "sppy … is available" with **Download** when a newer release is out). Offline →
-   "Could not check: cannot reach GitHub: …".
-3. Tick *Check for updates when sppy starts*, **Save**, restart: with a newer release out, a
-   banner says "sppy … is available (you have …)" with **Download** and **Dismiss**.
+2. Settings → *Updates* → **Check now** → "Checking…", then "sppy … is available" with
+   **Install and restart** (or "You have the latest version (…)"). Offline → "Could not
+   check: cannot reach GitHub: …".
+3. Tick *Check for updates when sppy starts*, **Save**, restart: a banner says "sppy … is
+   available (you have …)" with **Install and restart** and **Dismiss**.
+4. **Install and restart** → "Downloading the update…", sppy closes, the installer's
+   progress bar shows, the new version starts by itself (Settings → *Updates* → **Check
+   now** says it is the latest). `%LOCALAPPDATA%\sppy\cache\update` holds the MSI and
+   its log.
+5. Join a room first, then **Install and restart** → asked first; **Cancel** keeps you in
+   the room. Hosting, the question says the room stops for everyone.
+
+The portable zip on Windows, and Linux (AUR, archive, build from source): Settings has no
+*Updates* card and nothing is asked of GitHub, even with `check_updates = true` in
+client.toml.
 
 ## Manual: reset to defaults
 
