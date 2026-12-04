@@ -24,12 +24,14 @@ other sites.
 administrator rights, adds sppy to the Start menu and updates an older install; remove
 sppy in *Settings → Apps*. Or take `sppy-…-windows-x86_64.zip` and unpack it anywhere.
 
-sppy is not signed with a code signing certificate, so for a file downloaded with a
-browser Windows may show *Windows protected your PC* (SmartScreen) with an unknown
-publisher. Click **More info**, check that the file is `sppy-…-windows-x86_64.msi` (or
-`sppy.exe`), then **Run anyway**. Windows asks only on the first run of each downloaded
-file. To make sure the file is the one from Releases, compare its checksum (below). See
-also the [Code signing policy](#code-signing-policy).
+The Windows files are signed through [SignPath Foundation](https://signpath.org), which
+gives open source projects free code signing (see the
+[Code signing policy](#code-signing-policy)). Releases made before signing was set up are
+not signed: for such a file downloaded with a browser Windows may show *Windows protected
+your PC* (SmartScreen) with an unknown publisher. Click **More info**, check that the file
+is `sppy-…-windows-x86_64.msi` (or `sppy.exe`), then **Run anyway**. Windows asks only on
+the first run of each downloaded file. To make sure the file is the one from Releases,
+compare its checksum (below).
 
 **Linux.** On Arch Linux and its derivatives sppy is in the AUR: `paru -S sppy` (or any
 other AUR helper). Elsewhere download `sppy-…-linux-x86_64.tar.gz` from
@@ -461,11 +463,15 @@ hand.
 - Committers and reviewers: [vlukyanets](https://github.com/vlukyanets)
 - Approvers: [vlukyanets](https://github.com/vlukyanets)
 
-**Privacy.** sppy sends nothing to any networked system unless you ask it to: it connects
-to the server or room you host or join, the players and yt-dlp it starts fetch the links
-you add, and it asks GitHub whether a newer version is out only when you press
-**Check now** or turn on the check at start (off by default; only the app's version is
-sent).
+See [Privacy](#privacy) for what sppy sends over the network.
+
+### Privacy
+
+sppy collects no data about you and sends nothing to any networked system unless you ask
+it to: it connects to the server or room you host or join, the players and yt-dlp it
+starts fetch the links you add, and an install made by the Windows installer asks GitHub
+whether a newer version is out only when you press **Check now** or turn on the check at
+start (off by default; only the app's version is sent).
 
 ## License
 

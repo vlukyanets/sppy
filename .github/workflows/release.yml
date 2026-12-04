@@ -224,11 +224,18 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      # Put before the generated notes: SignPath Foundation asks that the download page
+      # name it. Keep it when replacing the notes with hand-written ones.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNING_NOTE: >-
+            Free code signing provided by [SignPath.io](https://about.signpath.io),
+            certificate by [SignPath Foundation](https://signpath.org). See the
+            [Code signing policy](https://github.com/vlukyanets/sppy#code-signing-policy).
         run: >
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY"
           --title "sppy $GITHUB_REF_NAME"
+          --notes "$SIGNING_NOTE"
           --generate-notes
