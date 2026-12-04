@@ -5,11 +5,6 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      sign:
-        description: Sign the Windows files too (asks for an approval in SignPath)
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -27,16 +22,6 @@ jobs:
 
   build:
     needs: ci
-    permissions:
-      contents: read
-      # SignPath reads the job and downloads the unsigned files with this job's token.
-      actions: read
-    # The Windows files are signed through SignPath Foundation (README, Code signing
-    # policy): for a tag, or a manual run that asks for it, once the repository has the
-    # variable SIGNPATH_ORGANIZATION_ID and the secret SIGNPATH_API_TOKEN. Without them
-    # they are built unsigned, as before.
-    env:
-      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (startsWith(github.ref, 'refs/tags/v') || inputs.sign) }}
     strategy:
       fail-fast: false
       matrix:
@@ -94,56 +79,6 @@ jobs:
           }
           "MSI=$msi" | Out-File -FilePath $env:GITHUB_ENV -Append
           "SERVER_MSI=$serverMsi" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
-      # One signing request for everything, so that a release asks for one approval:
-      # sppy.exe (for the zip) and both MSIs with the executables inside them
-      # (.github/signpath/artifact-configuration.xml). The zip is made afterwards from
-      # the signed sppy.exe.
-      - name: Gather the files to sign (Windows)
-        if: runner.os == 'Windows' && env.SIGN == 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory unsigned/app, unsigned/server | Out-Null
-          Copy-Item target/dist/sppy.exe unsigned
-          Copy-Item $env:MSI unsigned/app
-          Copy-Item $env:SERVER_MSI unsigned/server
-      - name: Upload the files to sign (Windows)
-        id: unsigned
-        if: runner.os == 'Windows' && env.SIGN == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.platform }}-unsigned
-          path: unsigned/
-          if-no-files-found: error
-          retention-days: 1
-      - name: Sign (Windows)
-        if: runner.os == 'Windows' && env.SIGN == 'true'
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: sppy
-          signing-policy-slug: release-signing
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          parameters: |
-            version: "${{ env.VERSION }}"
-          # Every request waits for a person to approve it in SignPath.
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed
-      - name: Take the signed files (Windows)
-        if: runner.os == 'Windows' && env.SIGN == 'true'
-        shell: pwsh
-        run: |
-          Copy-Item signed/sppy.exe target/dist -Force
-          Copy-Item "signed/app/$env:MSI", "signed/server/$env:SERVER_MSI" . -Force
-          foreach ($file in "target/dist/sppy.exe", $env:MSI, $env:SERVER_MSI) {
-            $signature = Get-AuthenticodeSignature $file
-            if ($signature.Status -ne 'Valid') {
-              throw "${file}: $($signature.Status), $($signature.StatusMessage)"
-            }
-            "${file}: signed by $($signature.SignerCertificate.Subject)"
-          }
-          Remove-Item -Recurse unsigned, signed
       # The portable app; the server has only its installer on Windows.
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -197,11 +132,6 @@ jobs:
               if (Test-Path $path) { throw "$path is still there after uninstalling" }
             }
           }
-          function Check-Signed($file) {
-            if ($env:SIGN -eq 'true' -and (Get-AuthenticodeSignature $file).Status -ne 'Valid') {
-              throw "$file is not signed"
-            }
-          }
           # The folders on the user's PATH.
           function User-Path {
             $path = (Get-ItemProperty HKCU:\Environment -ErrorAction SilentlyContinue).Path
@@ -214,7 +144,6 @@ jobs:
           $lnk = "$startMenu\sppy.lnk"
           Install-Over-Old bins/app/installer/sppy.wxs $env:MSI $code
           if (-not (Test-Path $exe)) { throw "sppy.exe was not installed" }
-          Check-Signed $exe
           if (-not (Test-Path $lnk)) { throw "no Start menu shortcut for sppy" }
           $target = $shell.CreateShortcut($lnk).TargetPath
           if ($target -ne $exe) { throw "the sppy shortcut points to $target" }
@@ -227,7 +156,6 @@ jobs:
           $lnk = "$startMenu\sppy server.lnk"
           Install-Over-Old bins/server/installer/sppy-server.wxs $env:SERVER_MSI $code
           if (-not (Test-Path $exe)) { throw "sppy-server.exe was not installed" }
-          Check-Signed $exe
           & $exe --version
           if ($LASTEXITCODE) { throw "the installed sppy-server does not run" }
           $onPath = @(User-Path | Where-Object { $_ -eq $folder }).Count
@@ -270,24 +198,15 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          # The release files, not the unsigned ones sent to SignPath.
-          pattern: "*-x86_64"
           merge-multiple: true
       - name: Checksums
         working-directory: dist
         run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
-      # Put before the generated notes: SignPath Foundation asks that the download page
-      # name it. Keep it when replacing the notes with hand-written ones.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          SIGNING_NOTE: >-
-            Free code signing provided by [SignPath.io](https://about.signpath.io),
-            certificate by [SignPath Foundation](https://signpath.org). See the
-            [Code signing policy](https://github.com/vlukyanets/sppy#code-signing-policy).
         run: >
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY"
           --title "sppy $GITHUB_REF_NAME"
-          --notes "$SIGNING_NOTE"
           --generate-notes

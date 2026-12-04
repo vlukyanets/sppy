@@ -24,14 +24,11 @@ other sites.
 administrator rights, adds sppy to the Start menu and updates an older install; remove
 sppy in *Settings → Apps*. Or take `sppy-…-windows-x86_64.zip` and unpack it anywhere.
 
-The Windows files are signed through [SignPath Foundation](https://signpath.org), which
-gives open source projects free code signing (see the
-[Code signing policy](#code-signing-policy)). Releases made before signing was set up are
-not signed: for such a file downloaded with a browser Windows may show *Windows protected
-your PC* (SmartScreen) with an unknown publisher. Click **More info**, check that the file
-is `sppy-…-windows-x86_64.msi` (or `sppy.exe`), then **Run anyway**. Windows asks only on
-the first run of each downloaded file. To make sure the file is the one from Releases,
-compare its checksum (below).
+sppy is not signed with a code signing certificate, so for a file downloaded with a
+browser Windows may show *Windows protected your PC* (SmartScreen) with an unknown
+publisher. Click **More info**, check that the file is `sppy-…-windows-x86_64.msi` (or
+`sppy.exe`), then **Run anyway**. Windows asks only on the first run of each downloaded
+file. To make sure the file is the one from Releases, compare its checksum (below).
 
 **Linux.** On Arch Linux and its derivatives sppy is in the AUR: `paru -S sppy` (or any
 other AUR helper). Elsewhere download `sppy-…-linux-x86_64.tar.gz` from
@@ -461,22 +458,7 @@ as tracks (`j` in mpv, `v` in VLC). Without such a file, the same languages pick
 the video (MKV, MP4); `en` and `eng` both work. *Audio languages* likewise pick the audio
 track (e.g. `ja` for the original of a dubbed series). Changes apply from the next item.
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
-
-The Windows files of a release (`sppy.exe`, the app's MSI and the server's MSI) are built
-and signed by the [release workflow](.github/workflows/release.yml) from the tagged source
-in this repository; nothing built elsewhere is signed. Each signing request is approved by
-hand.
-
-- Committers and reviewers: [vlukyanets](https://github.com/vlukyanets)
-- Approvers: [vlukyanets](https://github.com/vlukyanets)
-
-See [Privacy](#privacy) for what sppy sends over the network.
-
-### Privacy
+## Privacy
 
 sppy collects no data about you and sends nothing to any networked system unless you ask
 it to: it connects to the server or room you host or join, the players and yt-dlp it
