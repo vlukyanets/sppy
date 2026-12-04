@@ -28,7 +28,8 @@ sppy is not signed with a code signing certificate, so for a file downloaded wit
 browser Windows may show *Windows protected your PC* (SmartScreen) with an unknown
 publisher. Click **More info**, check that the file is `sppy-…-windows-x86_64.msi` (or
 `sppy.exe`), then **Run anyway**. Windows asks only on the first run of each downloaded
-file. To make sure the file is the one from Releases, compare its checksum (below).
+file. To make sure the file is the one from Releases, compare its checksum (below). See
+also the [Code signing policy](#code-signing-policy).
 
 **Linux.** On Arch Linux and its derivatives sppy is in the AUR: `paru -S sppy` (or any
 other AUR helper). Elsewhere download `sppy-…-linux-x86_64.tar.gz` from
@@ -442,6 +443,25 @@ your *Subtitle languages* (Settings), otherwise an unlabeled one; the others are
 as tracks (`j` in mpv, `v` in VLC). Without such a file, the same languages pick a subtitle track inside
 the video (MKV, MP4); `en` and `eng` both work. *Audio languages* likewise pick the audio
 track (e.g. `ja` for the original of a dubbed series). Changes apply from the next item.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+The Windows files of a release (`sppy.exe`, `sppy-server.exe` and the MSI) are built and
+signed by the [release workflow](.github/workflows/release.yml) from the tagged source in
+this repository; nothing built elsewhere is signed. Each signing request is approved by
+hand.
+
+- Committers and reviewers: [vlukyanets](https://github.com/vlukyanets)
+- Approvers: [vlukyanets](https://github.com/vlukyanets)
+
+**Privacy.** sppy sends nothing to any networked system unless you ask it to: it connects
+to the server or room you host or join, the players and yt-dlp it starts fetch the links
+you add, and it asks GitHub whether a newer version is out only when you press
+**Check now** or turn on the check at start (off by default; only the app's version is
+sent).
 
 ## License
 

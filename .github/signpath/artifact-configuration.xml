@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What SignPath signs in a release: the artifact the release workflow uploads holds
+  sppy.exe, sppy-server.exe and the app's MSI. The sppy.exe inside the MSI is signed too,
+  then the MSI itself. SignPath does not read this file: it is the copy of the project's
+  artifact configuration there (SignPath → sppy → Artifact configurations); change both.
+  The product name and version in the executables are checked against the release, as
+  SignPath Foundation requires; bins/*/build.rs set them.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="sppy.exe" product-name="sppy" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="sppy-server.exe" product-name="sppy" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <msi-file path="sppy-*.msi">
+      <!-- Inside the MSI it sits under its install folder, not at the top. -->
+      <pe-file path="**/sppy.exe" product-name="sppy" product-version="${version}">
+        <authenticode-sign />
+      </pe-file>
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

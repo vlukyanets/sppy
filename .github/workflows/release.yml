@@ -5,6 +5,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign the Windows files too (asks for an approval in SignPath)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -22,6 +27,16 @@ jobs:
 
   build:
     needs: ci
+    permissions:
+      contents: read
+      # SignPath reads the job and downloads the unsigned files with this job's token.
+      actions: read
+    # The Windows files are signed through SignPath Foundation (README, Code signing
+    # policy): for a tag, or a manual run that asks for it, once the repository has the
+    # variable SIGNPATH_ORGANIZATION_ID and the secret SIGNPATH_API_TOKEN. Without them
+    # they are built unsigned, as before.
+    env:
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (startsWith(github.ref, 'refs/tags/v') || inputs.sign) }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,17 +72,6 @@ jobs:
             cp "target/dist/$bin" README.md LICENSE-MIT LICENSE-APACHE "$name/"
             tar czf "$name.tar.gz" "$name"
           done
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ref = $env:GITHUB_REF_NAME -replace '/', '-'
-          foreach ($bin in "sppy", "sppy-server") {
-            $name = "$bin-$ref-${{ matrix.platform }}"
-            New-Item -ItemType Directory $name | Out-Null
-            Copy-Item "target/dist/$bin.exe", README.md, LICENSE-MIT, LICENSE-APACHE $name
-            Compress-Archive -Path $name -DestinationPath "$name.zip"
-          }
       - name: Installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -84,6 +88,65 @@ jobs:
             -d "RepoDir=$PWD" -d "BinDir=$PWD\target\dist" -o $msi
           if ($LASTEXITCODE) { throw "wix build failed" }
           "MSI=$msi" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+      # One signing request for everything, so that a release asks for one approval:
+      # the two executables, and the MSI with the sppy.exe inside it
+      # (.github/signpath/artifact-configuration.xml). The archives are made afterwards
+      # from the signed executables.
+      - name: Gather the files to sign (Windows)
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory unsigned | Out-Null
+          Copy-Item target/dist/sppy.exe, target/dist/sppy-server.exe, $env:MSI unsigned
+      - name: Upload the files to sign (Windows)
+        id: unsigned
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}-unsigned
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign (Windows)
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: sppy
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.VERSION }}"
+          # Every request waits for a person to approve it in SignPath.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+      - name: Take the signed files (Windows)
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item signed/sppy.exe, signed/sppy-server.exe target/dist -Force
+          Copy-Item "signed/$env:MSI" . -Force
+          foreach ($file in "target/dist/sppy.exe", "target/dist/sppy-server.exe", $env:MSI) {
+            $signature = Get-AuthenticodeSignature $file
+            if ($signature.Status -ne 'Valid') {
+              throw "${file}: $($signature.Status), $($signature.StatusMessage)"
+            }
+            "${file}: signed by $($signature.SignerCertificate.Subject)"
+          }
+          Remove-Item -Recurse unsigned, signed
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ref = $env:GITHUB_REF_NAME -replace '/', '-'
+          foreach ($bin in "sppy", "sppy-server") {
+            $name = "$bin-$ref-${{ matrix.platform }}"
+            New-Item -ItemType Directory $name | Out-Null
+            Copy-Item "target/dist/$bin.exe", README.md, LICENSE-MIT, LICENSE-APACHE $name
+            Compress-Archive -Path $name -DestinationPath "$name.zip"
+          }
       # Install, look, uninstall: the MSI is only ever built here, so this is its test.
       - name: Check the installer (Windows)
         if: runner.os == 'Windows'
@@ -116,6 +179,9 @@ jobs:
           Run-Msiexec "/i `"$env:MSI`" /qn /l*v msiexec.log"
           if ((Installed-Count) -ne 1) { throw "$(Installed-Count) sppy installs after upgrading" }
           if (-not (Test-Path $exe)) { throw "sppy.exe was not installed" }
+          if ($env:SIGN -eq 'true' -and (Get-AuthenticodeSignature $exe).Status -ne 'Valid') {
+            throw "the installed sppy.exe is not signed"
+          }
           if (-not (Test-Path $lnk)) { throw "no Start menu shortcut" }
           $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
           if ($target -ne $exe) { throw "the shortcut points to $target" }
@@ -152,6 +218,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          # The release files, not the unsigned ones sent to SignPath.
+          pattern: "*-x86_64"
           merge-multiple: true
       - name: Checksums
         working-directory: dist
