@@ -135,3 +135,83 @@ impl TestClient {
         out
     }
 }
+
+/// A client that keeps itself alive in the background: it pings every 200 ms and takes
+/// every frame off the socket as it arrives. However long the test spends on a message
+/// (a playlist of megabytes in a debug build on a slow machine), the server never sees it
+/// as silent or as not reading.
+pub struct LiveClient {
+    out: tokio::sync::mpsc::UnboundedSender<ClientMsg>,
+    inbox: tokio::sync::mpsc::UnboundedReceiver<String>,
+    tasks: [tokio::task::JoinHandle<()>; 2],
+}
+
+impl TestClient {
+    pub fn keep_alive(self) -> LiveClient {
+        let (mut sink, mut stream) = self.ws.split();
+        let (out, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<ClientMsg>();
+        let (to_inbox, inbox) = tokio::sync::mpsc::unbounded_channel();
+        let writer = tokio::spawn(async move {
+            let mut ping = tokio::time::interval(Duration::from_millis(200));
+            loop {
+                let msg = tokio::select! {
+                    msg = outgoing.recv() => match msg {
+                        Some(msg) => msg,
+                        None => return,
+                    },
+                    _ = ping.tick() => ClientMsg::Ping { client_time_ms: 0 },
+                };
+                if sink.send(Message::text(encode(&msg))).await.is_err() {
+                    return;
+                }
+            }
+        });
+        // Only taken off the socket here; decoding is left to whoever reads the inbox.
+        let reader = tokio::spawn(async move {
+            while let Some(Ok(frame)) = stream.next().await {
+                match frame {
+                    Message::Text(t) => {
+                        if to_inbox.send(t.as_str().to_owned()).is_err() {
+                            return;
+                        }
+                    }
+                    Message::Close(_) => return,
+                    _ => {}
+                }
+            }
+        });
+        LiveClient { out, inbox, tasks: [writer, reader] }
+    }
+}
+
+impl LiveClient {
+    pub fn send(&self, msg: ClientMsg) {
+        self.out.send(msg).expect("the writer runs until the client is dropped");
+    }
+
+    /// Next server message; panics after [`TIMEOUT`] or when the socket closes.
+    pub async fn recv(&mut self) -> ServerMsg {
+        let text = tokio::time::timeout(TIMEOUT, self.inbox.recv())
+            .await
+            .expect("timed out")
+            .expect("socket closed while waiting for a message");
+        decode_server(&text).unwrap()
+    }
+
+    pub async fn recv_until(&mut self, pred: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+        loop {
+            let m = self.recv().await;
+            if pred(&m) {
+                return m;
+            }
+        }
+    }
+}
+
+impl Drop for LiveClient {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}

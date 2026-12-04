@@ -95,9 +95,12 @@ async fn a_client_that_stops_reading_is_disconnected() {
     let dir = tempfile::tempdir().unwrap();
     let config = sppy_server::ServerConfig { ping_timeout_ms: 1_000, ..test_config() };
     let server = start_server(dir.path(), config).await;
-    let (mut host, _) =
+    let (host, _) =
         TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
             .await;
+    // The host reads megabytes every round, which can take longer than the ping timeout
+    // on a slow machine: it is kept alive apart from that, or it would be dropped too.
+    let mut host = host.keep_alive();
     let (mut stuck, _) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "s")
             .await;
@@ -118,9 +121,7 @@ async fn a_client_that_stops_reading_is_disconnected() {
             req_id: req,
             sources: (0..60).map(|j| Source::Url { url: long(req, j) }).collect(),
             after: None,
-        })
-        .await;
-        host.send(ClientMsg::Ping { client_time_ms: 0 }).await;
+        });
         let room = host
             .recv_until(|m| {
                 gone(m) || matches!(m, ServerMsg::Playlist { items } if items.len() == 60 * req as usize)
@@ -134,7 +135,6 @@ async fn a_client_that_stops_reading_is_disconnected() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !disconnected {
         assert!(tokio::time::Instant::now() < deadline, "the stuck client is still connected");
-        host.send(ClientMsg::Ping { client_time_ms: 0 }).await;
         disconnected = matches!(
             tokio::time::timeout(Duration::from_millis(300), host.recv()).await,
             Ok(m) if gone(&m)
