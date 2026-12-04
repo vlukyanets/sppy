@@ -193,6 +193,17 @@ The release workflow installs, upgrades and removes both MSIs itself; what it ca
    with the links, which stays open after Ctrl-C. Uninstall from *Apps* → the Start menu
    entry is gone and a new terminal no longer finds `sppy-server`.
 
+## Manual: licenses
+
+1. ⚙ Settings → *About* → **Third-party licenses** → a window of its own: the libraries on
+   the left (scrolling smoothly through some 450, the filter narrows them), the license
+   files of the chosen one on the right. Closing it leaves Settings open; the button
+   brings it back.
+2. `sppy show-licenses` and `sppy-server show-licenses` in a terminal → `less` (or
+   `$PAGER`), `q` returns to the shell; `| head` prints without a pager. The server's
+   works with a broken `server.toml` too. On Windows `sppy show-licenses` prints into the
+   console without a pager.
+
 ## Manual: VLC
 
 Needs VLC 3 with its window (the automated tests only run it headless).

@@ -51,6 +51,9 @@ enum Command {
     /// the media folders, which only the main room's host changes.
     #[command(subcommand)]
     Room(RoomCommand),
+    /// Show the licenses of the libraries built into sppy-server (through a pager in a
+    /// terminal: $PAGER, else less).
+    ShowLicenses,
 }
 
 #[derive(Subcommand)]
@@ -72,6 +75,10 @@ fn room_dir(data_dir: &Path, room: Option<&str>) -> anyhow::Result<PathBuf> {
         }
         Some(name) => anyhow::bail!("no room {name:?} (see: sppy-server room list)"),
     }
+}
+
+fn show_licenses() -> anyhow::Result<()> {
+    sppy_licenses::show(&sppy_licenses::SERVER.document(), true).context("show the licenses")
 }
 
 fn load_config(path: &Path) -> anyhow::Result<ServerConfig> {
@@ -151,6 +158,10 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    // Needs no config or data: it says only what is inside this file.
+    if matches!(cli.command, Some(Command::ShowLicenses)) {
+        return show_licenses();
+    }
     let data_dir = cli.data_dir.unwrap_or_else(paths::default_data_dir);
     let config_path = cli.config.unwrap_or_else(paths::default_config_path);
     let config = load_config(&config_path)?;
@@ -203,6 +214,7 @@ async fn main() -> anyhow::Result<()> {
             sppy_server::rooms::remove(&data_dir, &name)?;
             println!("Room {name} removed. A running server closes it within a moment.");
         }
+        Command::ShowLicenses => show_licenses()?,
         Command::Run => {
             // Folders the host adds or removes from the app are saved into this file.
             let options = sppy_server::StartOptions {

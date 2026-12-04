@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 sppy-server.workspace = true
 sppy-common.workspace = true
+sppy-licenses.workspace = true
 tokio.workspace = true
 clap.workspace = true
 anyhow.workspace = true

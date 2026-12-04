@@ -17,6 +17,7 @@ sppy-common = { path = "crates/common" }
 sppy-server = { path = "crates/server" }
 sppy-player = { path = "crates/player" }
 sppy-client-core = { path = "crates/client-core" }
+sppy-licenses = { path = "crates/licenses" }
 
 # async
 tokio = { version = "1.54", features = ["full"] }
@@ -47,6 +48,8 @@ serde_json = "1.0.154"
 toml = "1.2"
 serde_ignored = "0.1.14"
 toml_edit = "0.25"
+# Packs the license texts built into the programs (deflate); the app has it anyway (PNGs).
+miniz_oxide = "0.9.1"
 
 # tokens, hashes
 rand = "0.10"

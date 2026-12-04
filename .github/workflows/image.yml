@@ -66,6 +66,8 @@ jobs:
           version=$(docker run --rm sppy-server:test --version)
           echo "$version"
           [ "$version" = "sppy-server ${TAG#v}" ] || { echo "expected sppy-server ${TAG#v}"; exit 1; }
+          docker run --rm sppy-server:test show-licenses | head -1 | grep -q "^Third-party software" \
+            || { echo "sppy-server show-licenses printed no licenses"; exit 1; }
           # A first start: it makes its tokens and certificate and prints the links.
           docker run -d --name first sppy-server:test
           for _ in $(seq 30); do

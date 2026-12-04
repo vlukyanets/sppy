@@ -673,6 +673,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 check_now = action.check_now;
                 install = action.install;
             }
+            super::about::card(ui, &mut app.ui.licenses);
 
             ui.add_space(4.0);
             let blocker =

@@ -473,3 +473,8 @@ start (off by default; only the app's version is sent).
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option.
+
+sppy and sppy-server contain libraries under their own licenses (mostly MIT and Apache 2.0),
+and carry their license texts inside: ⚙ Settings → *About* → **Third-party licenses** in
+the app (the libraries with a filter, the license files of each), and `sppy show-licenses`
+or `sppy-server show-licenses` in a terminal (through `$PAGER`, else `less`).

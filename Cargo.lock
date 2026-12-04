@@ -4343,6 +4343,7 @@ dependencies = [
  "rfd",
  "sppy-client-core",
  "sppy-common",
+ "sppy-licenses",
  "sppy-player",
  "sppy-proto",
  "sppy-server",
@@ -4402,6 +4403,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sppy-licenses"
+version = "0.6.1"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde_json",
+]
+
+[[package]]
 name = "sppy-player"
 version = "0.6.1"
 dependencies = [
@@ -4458,6 +4467,7 @@ dependencies = [
  "anyhow",
  "clap",
  "sppy-common",
+ "sppy-licenses",
  "sppy-server",
  "tempfile",
  "tokio",

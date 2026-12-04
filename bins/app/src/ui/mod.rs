@@ -1,5 +1,6 @@
 //! UI panels.
 
+pub mod about;
 pub mod chat;
 pub mod connect;
 pub mod host;

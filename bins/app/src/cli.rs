@@ -1,10 +1,12 @@
-//! The command line: `--version` and `--help` answer in the terminal; anything else
-//! starts the window (an invite link among the arguments fills in the join form).
+//! The command line: `--version`, `--help` and `show-licenses` answer in the terminal;
+//! anything else starts the window (an invite link among the arguments fills in the join
+//! form).
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Window { link: Option<String> },
     Print(String),
+    ShowLicenses,
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Command {
@@ -13,6 +15,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Command {
         Command::Print(help())
     } else if args.iter().any(|a| a == "-V" || a == "--version") {
         Command::Print(crate::ui::version_text())
+    } else if args.first().is_some_and(|a| a == "show-licenses") {
+        Command::ShowLicenses
     } else {
         Command::Window { link: crate::links::link_from_args(args) }
     }
@@ -23,9 +27,12 @@ fn help() -> String {
         "{} - watch videos together, in sync
 
 Usage: sppy [INVITE_LINK]
+       sppy show-licenses
 
   INVITE_LINK    sppy://host:port/token: fills in the join form (an sppy window that is
                  already open gets it instead). sppy never joins by itself.
+  show-licenses  Show the licenses of the libraries built into sppy (through a pager
+                 in a terminal: $PAGER, else less)
 
 Options:
   -h, --help     Print this help
@@ -69,6 +76,19 @@ mod tests {
         let Command::Print(help) = parse(args(&["--help"])) else { panic!() };
         assert!(help.contains("Usage: sppy") && help.contains("--version"), "{help}");
         assert_eq!(parse(args(&["-h", "--version"])), Command::Print(help), "help wins");
+    }
+
+    #[test]
+    fn show_licenses_is_a_command() {
+        assert_eq!(parse(args(&["show-licenses"])), Command::ShowLicenses);
+        let Command::Print(help) = parse(args(&["show-licenses", "--help"])) else { panic!() };
+        assert!(help.contains("show-licenses"), "{help}");
+        // Only as the command, not as some other argument.
+        let link = "sppy://example.org:8740/abc";
+        assert_eq!(
+            parse(args(&[link, "show-licenses"])),
+            Command::Window { link: Some(link.into()) }
+        );
     }
 
     #[test]

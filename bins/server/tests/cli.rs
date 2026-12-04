@@ -149,3 +149,18 @@ fn rotate_cert_makes_a_new_certificate_and_prints_the_new_links() {
     let after = sppy_common::link::parse_address(&invite_link_printed_by_run(dir.path())).unwrap();
     assert_eq!(after.pin, Some(pin));
 }
+
+/// The licenses of the libraries inside, from the program alone: no config is read, so a
+/// broken one does not stand in the way.
+#[test]
+fn licenses_are_shown_without_reading_the_config() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("server.toml"), "this is = not toml [").unwrap();
+    // Not a terminal: printed, no pager.
+    let out = server(dir.path()).arg("show-licenses").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("Third-party software in sppy-server\n"), "{text:.200}");
+    assert!(text.contains("- tokio ") && text.contains("- axum "), "names the libraries");
+    assert!(!dir.path().join("data").exists(), "nothing written");
+}

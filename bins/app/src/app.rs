@@ -83,6 +83,8 @@ pub struct UiState {
     pub install: Option<InstallState>,
     /// "Install" was clicked while in a room: asked once more, as it closes the app.
     pub confirm_install: bool,
+    /// The window with the licenses of the libraries inside sppy, while open.
+    pub licenses: Option<ui::about::LicensesView>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +194,7 @@ impl SppyApp {
             update_dismissed: false,
             install: None,
             confirm_install: false,
+            licenses: None,
         };
         let updater = crate::updater::detect(&paths.cache_dir);
         let events = handle.subscribe_events();
@@ -577,6 +580,7 @@ impl eframe::App for SppyApp {
         ui::participants::kick_dialog(self, &ctx);
         ui::connect::stop_hosting_dialog(self, &ctx);
         ui::updates::confirm_dialog(self, &ctx);
+        ui::about::licenses_window(self, &ctx);
         if snap.room.is_none() {
             self.ui.library_requested = false;
             let content = ui::theme::content_frame(ui);

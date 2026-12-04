@@ -29,6 +29,14 @@ fn main() -> anyhow::Result<()> {
             println!("{text}");
             return Ok(());
         }
+        cli::Command::ShowLicenses => {
+            cli::attach_console();
+            // A Windows release build is a GUI program: the console it borrows goes on
+            // reading commands meanwhile, so a pager there would fight the shell for keys.
+            let page = cfg!(not(windows));
+            return sppy_licenses::show(&sppy_licenses::APP.document(), page)
+                .context("show the licenses");
+        }
         cli::Command::Window { link } => link,
     };
     let paths = client_paths();
