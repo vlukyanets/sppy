@@ -66,16 +66,19 @@ async fn wait_for(
     secs: u64,
     pred: impl Fn(&PlayerEvent) -> bool,
 ) -> PlayerEvent {
-    tokio::time::timeout(Duration::from_secs(secs), async {
+    // What came instead, for telling a slow VLC from one that never reports.
+    let mut seen = Vec::new();
+    let found = tokio::time::timeout(Duration::from_secs(secs), async {
         loop {
             let ev = p.next_event().await.expect("player alive");
             if pred(&ev) {
                 return ev;
             }
+            seen.push(format!("{ev:?}"));
         }
     })
-    .await
-    .expect("event did not arrive in time")
+    .await;
+    found.unwrap_or_else(|_| panic!("event did not arrive in {secs} s; came instead: {seen:?}"))
 }
 
 /// Launch VLC and open a clip of `secs` seconds.
