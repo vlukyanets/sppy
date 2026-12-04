@@ -5,3 +5,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # 2.0.0 breaks the install from its cache (see ci.yml, Install mpv and VLC).
+      - dependency-name: awalsh128/cache-apt-pkgs-action
+        update-types: ["version-update:semver-major"]
