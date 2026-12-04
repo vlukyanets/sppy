@@ -62,11 +62,15 @@ async fn user_pause_in_player_propagates() {
     a.remote().user_pause(true);
     eventually("b paused", 2, || b.remote().paused()).await;
     let (pa, pb) = (a.remote().position_ms() as i64, b.remote().position_ms() as i64);
-    // B lands there after its settle time (up to a second) and a seek: on a slow machine
-    // that takes more than 2 s.
-    eventually("same frame", 5, || {
+    // Each player stops within the dead band of the room's pause, not on one frame: the
+    // room takes A's estimate of where it paused (a slow machine sees the pause late, so
+    // a few tens of ms on), and B, up to the dead band from the room while playing, is
+    // not moved for that. B lands after its settle time (up to a second) and a seek: on
+    // a slow machine that takes more than 2 s.
+    let band = sppy_sync::SyncParams::default().dead_band_ms as i64;
+    eventually("both within the dead band of the room's pause", 5, || {
         let (ra, rb) = (a.remote(), b.remote());
-        let room = snap(&b.handle).playback.map(|p| p.position_ms);
+        let room = snap(&b.handle).playback.filter(|p| p.paused).map(|p| p.position_ms as i64);
         trace(format!(
             "a pos={} paused={} | b pos={} paused={} | room {room:?}",
             ra.position_ms(),
@@ -74,7 +78,9 @@ async fn user_pause_in_player_propagates() {
             rb.position_ms(),
             rb.paused()
         ));
-        (ra.position_ms() as i64 - rb.position_ms() as i64).abs() < 100
+        room.is_some_and(|room| {
+            [ra.position_ms(), rb.position_ms()].iter().all(|&p| (p as i64 - room).abs() <= band)
+        })
     })
     .await;
     assert!((pa - pb).abs() < 1000, "{pa} vs {pb}");
