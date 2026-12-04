@@ -292,6 +292,7 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
     if !matches!(snap.connection, ConnState::Idle) {
         ui.label(egui::RichText::new(state_text(&snap.connection)).color(theme::MUTED));
+        super::updates::refused_as_older_offer(app, ui);
     }
     ui.add_space(6.0);
 }

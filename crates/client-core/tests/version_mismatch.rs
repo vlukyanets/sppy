@@ -71,7 +71,7 @@ async fn a_server_of_another_version_is_refused_once_and_explained() {
         }
     }
     assert!(
-        shown.iter().any(|t| t.contains("different version")),
+        shown.iter().any(|t| t.contains("older sppy") && t.contains("Ask the host")),
         "the user is told what is wrong: {shown:?}"
     );
 }

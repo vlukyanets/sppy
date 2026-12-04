@@ -100,7 +100,10 @@ version is sent. **Install and restart** downloads the new installer, checks it 
 the release's `SHA256SUMS`, closes sppy, installs it and starts the new version. Anywhere
 else (the AUR, an unpacked archive, a build from source) sppy does not look for updates:
 update it the way you installed it. Update before your friends do (or together): a
-different protocol version cannot join.
+different protocol version cannot join. When a server refuses sppy as too old, the app
+says so and offers the update right there (**Check for updates**, then **Install and
+restart**; elsewhere a link to the release). A server that is older than the app asks
+for the host to update it.
 
 ### VLC
 

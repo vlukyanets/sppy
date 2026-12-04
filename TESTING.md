@@ -230,10 +230,14 @@ Windows, installed from the MSI (an older release, so that a newer one is out):
    its log.
 5. Join a room first, then **Install and restart** → asked first; **Cancel** keeps you in
    the room. Hosting, the question says the room stops for everyone.
+6. Join a server built from a newer protocol (e.g. a newer `sppy-server`) → "This server
+   runs a newer sppy … Update this app to join." with **Check for updates**; click → the
+   release with **Install and restart** under it, no banner at the top. The other way round
+   (this app newer than the server) → "Ask the host to update sppy on it.", no button.
 
 The portable zip on Windows, and Linux (AUR, archive, build from source): Settings has no
 *Updates* card and nothing is asked of GitHub, even with `check_updates = true` in
-client.toml.
+client.toml. Refused by a newer server, they show a *Get the latest sppy* link instead.
 
 ## Manual: reset to defaults
 

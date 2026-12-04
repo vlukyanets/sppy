@@ -196,11 +196,23 @@ pub fn reject_text(code: &sppy_proto::ErrorCode, server_message: &str) -> String
     match code {
         // A join is refused so only for a plain link (see `connection`).
         ErrorCode::NotPermitted => ENCRYPTED_ONLY.to_owned(),
-        ErrorCode::VersionMismatch { server_protocol } => format!(
-            "This server runs a different version of sppy (protocol v{server_protocol}, this app \
-             v{}). Use the same sppy version on both sides.",
-            sppy_proto::PROTOCOL_VERSION
-        ),
+        ErrorCode::VersionMismatch { server_protocol } => {
+            let ours = sppy_proto::PROTOCOL_VERSION;
+            let versions = format!("protocol v{server_protocol}, this app v{ours}");
+            match server_protocol.cmp(&ours) {
+                std::cmp::Ordering::Greater => {
+                    format!("This server runs a newer sppy ({versions}). Update this app to join.")
+                }
+                std::cmp::Ordering::Less => format!(
+                    "This server runs an older sppy ({versions}). Ask the host to update sppy on \
+                     it."
+                ),
+                std::cmp::Ordering::Equal => format!(
+                    "This server runs a different version of sppy ({versions}). Use the same \
+                     sppy version on both sides."
+                ),
+            }
+        }
         ErrorCode::BadToken => {
             "This invite link is not valid any more. Ask the host for a new invite link.".into()
         }
@@ -274,6 +286,21 @@ mod tests {
         assert!(reject_text(&ErrorCode::InvalidRequest, "").contains("32"));
         assert!(reject_text(&ErrorCode::NicknameTaken, "").contains("another"));
         assert!(reject_text(&ErrorCode::BadToken, "").contains("new invite link"));
+    }
+
+    /// Who has to update: this app for a newer server, the host for an older one.
+    #[test]
+    fn a_version_mismatch_says_who_updates() {
+        let newer =
+            reject_text(&ErrorCode::VersionMismatch { server_protocol: PROTOCOL_VERSION + 1 }, "");
+        assert!(newer.contains("newer") && newer.contains("Update this app"), "{newer}");
+        let older =
+            reject_text(&ErrorCode::VersionMismatch { server_protocol: PROTOCOL_VERSION - 1 }, "");
+        assert!(older.contains("older") && older.contains("Ask the host"), "{older}");
+        for text in [newer, older] {
+            assert!(text.contains(&format!("this app v{PROTOCOL_VERSION}")), "{text}");
+            assert!(text.ends_with('.'), "a sentence: {text}");
+        }
     }
 
     #[test]

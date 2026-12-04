@@ -1,14 +1,16 @@
 //! "Is there a newer sppy?": the banner when there is, the Updates card in Settings and
 //! installing it. Only an install made by the Windows installer has any of them.
 
-use sppy_client_core::update::{CURRENT, Release, UpdateCheck};
+use sppy_client_core::api::ConnState;
+use sppy_client_core::update::{CURRENT, RELEASES_URL, Release, UpdateCheck};
 
 use super::theme;
 use crate::app::{InstallState, SppyApp};
 
 /// "sppy 0.4.1 is available", until dismissed.
 pub fn banner(app: &mut SppyApp, ui: &mut egui::Ui) {
-    if app.updater.is_none() || app.ui.update_dismissed {
+    // Refused by a newer server, the offer stands under the refusal instead.
+    if app.updater.is_none() || app.ui.update_dismissed || refused_as_older(app).is_some() {
         return;
     }
     let Some(UpdateCheck::Newer(release)) = &app.ui.update else { return };
@@ -25,6 +27,58 @@ pub fn banner(app: &mut SppyApp, ui: &mut egui::Ui) {
             }
         });
     });
+    if install {
+        app.install_update(ui.ctx(), false);
+    }
+}
+
+/// The protocol of the server that refused this app as too old for it.
+fn refused_as_older(app: &SppyApp) -> Option<u32> {
+    match app.handle.state.borrow().connection {
+        ConnState::Rejected(sppy_proto::ErrorCode::VersionMismatch { server_protocol })
+            if server_protocol > sppy_proto::PROTOCOL_VERSION =>
+        {
+            Some(server_protocol)
+        }
+        _ => None,
+    }
+}
+
+/// Under "This server runs a newer sppy": how to get it. An install that updates itself
+/// checks when asked (nothing is sent to GitHub before) and installs from here; any other
+/// links to the release, to be updated the way it was installed.
+pub fn refused_as_older_offer(app: &mut SppyApp, ui: &mut egui::Ui) {
+    if refused_as_older(app).is_none() {
+        return;
+    }
+    if app.updater.is_none() {
+        ui.hyperlink_to("Get the latest sppy", RELEASES_URL);
+        return;
+    }
+    let (mut check, mut install) = (false, false);
+    ui.horizontal_wrapped(|ui| match (app.checking_for_updates(), &app.ui.update) {
+        (true, _) => theme::muted(ui, "Checking for updates…"),
+        (false, Some(UpdateCheck::Newer(release))) => {
+            ui.label(format!("sppy {} is available.", release.version));
+            install = install_controls(ui, release, app.ui.install.as_ref());
+        }
+        (false, Some(UpdateCheck::UpToDate)) => theme::muted(
+            ui,
+            &format!(
+                "You have the latest release ({CURRENT}): the server runs a newer build. Ask \
+                 the host which one."
+            ),
+        ),
+        (false, Some(UpdateCheck::Failed(e))) => {
+            ui.colored_label(super::RED, format!("Could not check: {e}"));
+            check = ui.button("Try again").clicked();
+            ui.hyperlink_to("Download", RELEASES_URL);
+        }
+        (false, None) => check = ui.add(theme::primary("Check for updates")).clicked(),
+    });
+    if check {
+        app.check_for_updates(ui.ctx());
+    }
     if install {
         app.install_update(ui.ctx(), false);
     }
@@ -267,6 +321,65 @@ mod tests {
         app.wait_for_label("sppy 99.0.0 is available");
         assert!(app.harness.query_by_label("Download").is_some());
         assert!(app.harness.query_by_label("Install and restart").is_none());
+    }
+
+    fn refused_by(app: &testing::TestApp, server_protocol: u32) {
+        use sppy_client_core::api::{ConnState, Snapshot};
+        let code = sppy_proto::ErrorCode::VersionMismatch { server_protocol };
+        let snap = Snapshot { connection: ConnState::Rejected(code), ..Snapshot::default() };
+        app.ends.state.send(snap).unwrap();
+    }
+
+    /// Refused by a newer server: one click checks, the next installs, right there (and
+    /// only there: the banner stays away). Nothing is asked of GitHub before the click.
+    #[test]
+    fn refused_by_a_newer_server_the_update_installs_from_the_refusal() {
+        let url = release_with_installer(b"the new installer", good_sums);
+        let mut app = testing::app_asking(testing::config(), url);
+        refused_by(&app, sppy_proto::PROTOCOL_VERSION + 1);
+        app.harness.run();
+        assert!(app.harness.query_by_label_contains("Update this app to join").is_some());
+        app.harness.get_by_label("Check for updates").click();
+        app.wait_for_label("Install and restart");
+        assert_eq!(app.harness.query_all_by_label("Install and restart").count(), 1);
+        app.harness.get_by_label("Install and restart").click();
+        app.wait_for_label("Closing to install the update");
+        assert_eq!(app.launched.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn refused_by_a_newer_server_without_a_newer_release_says_so() {
+        let (url, hits) = testing::http_answering(SAME);
+        let mut app = testing::app_asking(testing::config(), url);
+        refused_by(&app, sppy_proto::PROTOCOL_VERSION + 1);
+        app.harness.run();
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "asked before the click");
+        app.harness.get_by_label("Check for updates").click();
+        app.wait_for_label("You have the latest release");
+    }
+
+    /// An install that does not update itself only links to the release.
+    #[test]
+    fn refused_by_a_newer_server_elsewhere_links_to_the_release() {
+        let (url, hits) = testing::http_answering(NEWER);
+        let mut app = testing::app_without_updates(testing::config(), url);
+        refused_by(&app, sppy_proto::PROTOCOL_VERSION + 1);
+        app.harness.run();
+        assert!(app.harness.query_by_label("Get the latest sppy").is_some());
+        assert!(app.harness.query_by_label("Check for updates").is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    /// An older server is the host's to update: nothing to do here.
+    #[test]
+    fn refused_by_an_older_server_asks_the_host() {
+        let (url, _) = testing::http_answering(NEWER);
+        let mut app = testing::app_asking(testing::config(), url);
+        refused_by(&app, sppy_proto::PROTOCOL_VERSION - 1);
+        app.harness.run();
+        assert!(app.harness.query_by_label_contains("Ask the host to update").is_some());
+        assert!(app.harness.query_by_label("Check for updates").is_none());
+        assert!(app.harness.query_by_label("Get the latest sppy").is_none());
     }
 
     /// AUR, a build from source, an unpacked archive: no checking, no card, no banner,

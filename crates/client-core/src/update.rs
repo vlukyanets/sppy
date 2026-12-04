@@ -9,6 +9,9 @@ use std::time::Duration;
 /// The newest published release of sppy.
 pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/vlukyanets/sppy/releases/latest";
 
+/// The page of the newest release, for downloading it by hand.
+pub const RELEASES_URL: &str = "https://github.com/vlukyanets/sppy/releases/latest";
+
 /// The version of this build.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
