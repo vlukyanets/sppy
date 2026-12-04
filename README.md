@@ -205,6 +205,17 @@ room and manage the shared folders in ⚙ Settings → *Server folders*. Keep th
 `rotate-cert` (see [Encryption](#encryption)).
 State (tokens, the certificate, playlist, position) lives in `~/.local/share/sppy/server/`.
 
+### On Windows
+
+From [Releases](https://github.com/vlukyanets/sppy/releases) download
+`sppy-server-…-windows-x86_64.msi` and run it. Like the app's installer it installs for
+your account only and needs no administrator rights. It puts `sppy-server` on your PATH
+(open a new terminal to use it) and adds *sppy server* to the Start menu, which runs the
+server in a console that stays open, so the links and any error can be read. It does not
+start the server with Windows. A newer MSI updates the install; remove it in *Settings →
+Apps*. The config is `%APPDATA%\sppy\config\server.toml`, the state is in
+`%APPDATA%\sppy\data\server`.
+
 ### Several rooms
 
 One server can hold several rooms, each with its own links, people, playlist and position;
@@ -455,9 +466,9 @@ track (e.g. `ja` for the original of a dubbed series). Changes apply from the ne
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
 [SignPath Foundation](https://signpath.org).
 
-The Windows files of a release (`sppy.exe`, `sppy-server.exe` and the MSI) are built and
-signed by the [release workflow](.github/workflows/release.yml) from the tagged source in
-this repository; nothing built elsewhere is signed. Each signing request is approved by
+The Windows files of a release (`sppy.exe`, the app's MSI and the server's MSI) are built
+and signed by the [release workflow](.github/workflows/release.yml) from the tagged source
+in this repository; nothing built elsewhere is signed. Each signing request is approved by
 hand.
 
 - Committers and reviewers: [vlukyanets](https://github.com/vlukyanets)

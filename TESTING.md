@@ -179,7 +179,7 @@ Run each instance with its own home so they do not share config and cache:
 
 ## Manual: Windows installer
 
-The release workflow installs, upgrades and removes the MSI itself; what it cannot see:
+The release workflow installs, upgrades and removes both MSIs itself; what it cannot see:
 
 1. Double-click `sppy-…-windows-x86_64.msi` → a progress bar, no administrator prompt.
    **sppy** is in the Start menu with its icon and starts; *Settings → Apps* lists sppy with
@@ -188,6 +188,10 @@ The release workflow installs, upgrades and removes the MSI itself; what it cann
    in *Apps*, the newer version in the status line. Settings and the cache are kept.
 3. Uninstall from *Apps* → the Start menu entry and `%LOCALAPPDATA%\Programs\sppy` are gone;
    `%APPDATA%\sppy` (settings) stays.
+4. Server: double-click `sppy-server-…-windows-x86_64.msi` → no administrator prompt. In a
+   new terminal `sppy-server --version` works. Start menu → **sppy server** → a console
+   with the links, which stays open after Ctrl-C. Uninstall from *Apps* → the Start menu
+   entry is gone and a new terminal no longer finds `sppy-server`.
 
 ## Manual: VLC
 

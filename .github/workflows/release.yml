@@ -72,7 +72,8 @@ jobs:
             cp "target/dist/$bin" README.md LICENSE-MIT LICENSE-APACHE "$name/"
             tar czf "$name.tar.gz" "$name"
           done
-      - name: Installer (Windows)
+      # The app's MSI and the server's: on Windows the server comes only as an installer.
+      - name: Installers (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -84,21 +85,28 @@ jobs:
           $version = ($meta.packages | Where-Object name -eq 'sppy-app').version
           $ref = $env:GITHUB_REF_NAME -replace '/', '-'
           $msi = "sppy-$ref-${{ matrix.platform }}.msi"
-          & $wix build bins/app/installer/sppy.wxs -arch x64 -d "Version=$version" `
-            -d "RepoDir=$PWD" -d "BinDir=$PWD\target\dist" -o $msi
-          if ($LASTEXITCODE) { throw "wix build failed" }
+          $serverMsi = "sppy-server-$ref-${{ matrix.platform }}.msi"
+          foreach ($build in @(@("bins/app/installer/sppy.wxs", $msi),
+                               @("bins/server/installer/sppy-server.wxs", $serverMsi))) {
+            & $wix build $build[0] -arch x64 -d "Version=$version" `
+              -d "RepoDir=$PWD" -d "BinDir=$PWD\target\dist" -o $build[1]
+            if ($LASTEXITCODE) { throw "wix build of $($build[0]) failed" }
+          }
           "MSI=$msi" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SERVER_MSI=$serverMsi" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
       # One signing request for everything, so that a release asks for one approval:
-      # the two executables, and the MSI with the sppy.exe inside it
-      # (.github/signpath/artifact-configuration.xml). The archives are made afterwards
-      # from the signed executables.
+      # sppy.exe (for the zip) and both MSIs with the executables inside them
+      # (.github/signpath/artifact-configuration.xml). The zip is made afterwards from
+      # the signed sppy.exe.
       - name: Gather the files to sign (Windows)
         if: runner.os == 'Windows' && env.SIGN == 'true'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory unsigned | Out-Null
-          Copy-Item target/dist/sppy.exe, target/dist/sppy-server.exe, $env:MSI unsigned
+          New-Item -ItemType Directory unsigned/app, unsigned/server | Out-Null
+          Copy-Item target/dist/sppy.exe unsigned
+          Copy-Item $env:MSI unsigned/app
+          Copy-Item $env:SERVER_MSI unsigned/server
       - name: Upload the files to sign (Windows)
         id: unsigned
         if: runner.os == 'Windows' && env.SIGN == 'true'
@@ -126,9 +134,9 @@ jobs:
         if: runner.os == 'Windows' && env.SIGN == 'true'
         shell: pwsh
         run: |
-          Copy-Item signed/sppy.exe, signed/sppy-server.exe target/dist -Force
-          Copy-Item "signed/$env:MSI" . -Force
-          foreach ($file in "target/dist/sppy.exe", "target/dist/sppy-server.exe", $env:MSI) {
+          Copy-Item signed/sppy.exe target/dist -Force
+          Copy-Item "signed/app/$env:MSI", "signed/server/$env:SERVER_MSI" . -Force
+          foreach ($file in "target/dist/sppy.exe", $env:MSI, $env:SERVER_MSI) {
             $signature = Get-AuthenticodeSignature $file
             if ($signature.Status -ne 'Valid') {
               throw "${file}: $($signature.Status), $($signature.StatusMessage)"
@@ -136,22 +144,25 @@ jobs:
             "${file}: signed by $($signature.SignerCertificate.Subject)"
           }
           Remove-Item -Recurse unsigned, signed
+      # The portable app; the server has only its installer on Windows.
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ref = $env:GITHUB_REF_NAME -replace '/', '-'
-          foreach ($bin in "sppy", "sppy-server") {
-            $name = "$bin-$ref-${{ matrix.platform }}"
-            New-Item -ItemType Directory $name | Out-Null
-            Copy-Item "target/dist/$bin.exe", README.md, LICENSE-MIT, LICENSE-APACHE $name
-            Compress-Archive -Path $name -DestinationPath "$name.zip"
-          }
-      # Install, look, uninstall: the MSI is only ever built here, so this is its test.
-      - name: Check the installer (Windows)
+          $name = "sppy-$ref-${{ matrix.platform }}"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/dist/sppy.exe, README.md, LICENSE-MIT, LICENSE-APACHE $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+      # Install over an older version, look, uninstall: the MSIs are only ever built
+      # here, so this is their test.
+      - name: Check the installers (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $wix = "$env:USERPROFILE\.dotnet\tools\wix.exe"
+          $shell = New-Object -ComObject WScript.Shell
+          $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
           function Run-Msiexec($arguments) {
             $p = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
             if ($p.ExitCode -ne 0) {
@@ -159,37 +170,78 @@ jobs:
               throw "msiexec $arguments exited with $($p.ExitCode)"
             }
           }
-          # Installed products with the UpgradeCode of bins/app/installer/sppy.wxs.
-          function Installed-Count {
+          # Installed products with the UpgradeCode of a .wxs.
+          function Installed-Count($upgradeCode) {
             $installer = New-Object -ComObject WindowsInstaller.Installer
             $codes = $installer.GetType().InvokeMember('RelatedProducts', 'GetProperty', $null,
-              $installer, @('{66964DF3-D4C0-4C4A-A321-A77892016211}'))
+              $installer, @($upgradeCode))
             @($codes).Count
           }
-          $exe = "$env:LOCALAPPDATA\Programs\sppy\sppy.exe"
-          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\sppy.lnk"
           # An older version first, so that the real MSI has to upgrade it. It is built
           # outside the workspace so that it is not uploaded with the release files.
-          $old = "$env:RUNNER_TEMP\sppy-0.0.1.msi"
-          & "$env:USERPROFILE\.dotnet\tools\wix.exe" build bins/app/installer/sppy.wxs -arch x64 `
-            -d "Version=0.0.1" -d "RepoDir=$PWD" -d "BinDir=$PWD\target\dist" -o $old
-          if ($LASTEXITCODE) { throw "wix build failed" }
-          Run-Msiexec "/i `"$old`" /qn /l*v msiexec.log"
-          if ((Installed-Count) -ne 1) { throw "the old version is not installed" }
-          Run-Msiexec "/i `"$env:MSI`" /qn /l*v msiexec.log"
-          if ((Installed-Count) -ne 1) { throw "$(Installed-Count) sppy installs after upgrading" }
-          if (-not (Test-Path $exe)) { throw "sppy.exe was not installed" }
-          if ($env:SIGN -eq 'true' -and (Get-AuthenticodeSignature $exe).Status -ne 'Valid') {
-            throw "the installed sppy.exe is not signed"
+          function Install-Over-Old($wxs, $msi, $upgradeCode) {
+            $old = Join-Path $env:RUNNER_TEMP "old-$msi"
+            & $wix build $wxs -arch x64 -d "Version=0.0.1" -d "RepoDir=$PWD" `
+              -d "BinDir=$PWD\target\dist" -o $old
+            if ($LASTEXITCODE) { throw "wix build of $wxs failed" }
+            Run-Msiexec "/i `"$old`" /qn /l*v msiexec.log"
+            if ((Installed-Count $upgradeCode) -ne 1) { throw "the old $msi is not installed" }
+            Run-Msiexec "/i `"$msi`" /qn /l*v msiexec.log"
+            $count = Installed-Count $upgradeCode
+            if ($count -ne 1) { throw "$count installs after upgrading to $msi" }
           }
-          if (-not (Test-Path $lnk)) { throw "no Start menu shortcut" }
-          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
-          if ($target -ne $exe) { throw "the shortcut points to $target" }
-          Run-Msiexec "/x `"$env:MSI`" /qn /l*v msiexec.log"
-          if ((Installed-Count) -ne 0) { throw "sppy is still installed" }
-          if (Test-Path $exe) { throw "sppy.exe is still there after uninstalling" }
-          if (Test-Path $lnk) { throw "the Start menu shortcut is still there" }
-          if (Test-Path (Split-Path $exe)) { throw "the install folder is still there" }
+          function Uninstall($msi, $upgradeCode, $exe, $lnk) {
+            Run-Msiexec "/x `"$msi`" /qn /l*v msiexec.log"
+            if ((Installed-Count $upgradeCode) -ne 0) { throw "$msi is still installed" }
+            foreach ($path in $exe, $lnk, (Split-Path $exe)) {
+              if (Test-Path $path) { throw "$path is still there after uninstalling" }
+            }
+          }
+          function Check-Signed($file) {
+            if ($env:SIGN -eq 'true' -and (Get-AuthenticodeSignature $file).Status -ne 'Valid') {
+              throw "$file is not signed"
+            }
+          }
+          # The folders on the user's PATH.
+          function User-Path {
+            $path = (Get-ItemProperty HKCU:\Environment -ErrorAction SilentlyContinue).Path
+            @(($path -split ';') | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+          }
+
+          # The app (UpgradeCode of bins/app/installer/sppy.wxs).
+          $code = '{66964DF3-D4C0-4C4A-A321-A77892016211}'
+          $exe = "$env:LOCALAPPDATA\Programs\sppy\sppy.exe"
+          $lnk = "$startMenu\sppy.lnk"
+          Install-Over-Old bins/app/installer/sppy.wxs $env:MSI $code
+          if (-not (Test-Path $exe)) { throw "sppy.exe was not installed" }
+          Check-Signed $exe
+          if (-not (Test-Path $lnk)) { throw "no Start menu shortcut for sppy" }
+          $target = $shell.CreateShortcut($lnk).TargetPath
+          if ($target -ne $exe) { throw "the sppy shortcut points to $target" }
+          Uninstall $env:MSI $code $exe $lnk
+
+          # The server (UpgradeCode of bins/server/installer/sppy-server.wxs).
+          $code = '{5FB49948-5B03-43E4-9E77-465004DDC9C4}'
+          $exe = "$env:LOCALAPPDATA\Programs\sppy-server\sppy-server.exe"
+          $folder = Split-Path $exe
+          $lnk = "$startMenu\sppy server.lnk"
+          Install-Over-Old bins/server/installer/sppy-server.wxs $env:SERVER_MSI $code
+          if (-not (Test-Path $exe)) { throw "sppy-server.exe was not installed" }
+          Check-Signed $exe
+          & $exe --version
+          if ($LASTEXITCODE) { throw "the installed sppy-server does not run" }
+          $onPath = @(User-Path | Where-Object { $_ -eq $folder }).Count
+          if ($onPath -ne 1) { throw "$folder is $onPath times on PATH: $((User-Path) -join ';')" }
+          if (-not (Test-Path $lnk)) { throw "no Start menu shortcut for the server" }
+          $shortcut = $shell.CreateShortcut($lnk)
+          if ($shortcut.TargetPath -ne "$env:SystemRoot\System32\cmd.exe") {
+            throw "the server shortcut runs $($shortcut.TargetPath)"
+          }
+          if ($shortcut.Arguments -ne "/k `"$exe`"") {
+            throw "the server shortcut passes $($shortcut.Arguments)"
+          }
+          Uninstall $env:SERVER_MSI $code $exe $lnk
+          if ((User-Path) -contains $folder) { throw "$folder is still on PATH" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.platform }}

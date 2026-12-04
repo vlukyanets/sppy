@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The headless server's Windows installer (WiX 5). Per user: no administrator prompt and
+  no Windows service; installs into %LOCALAPPDATA%\Programs\sppy-server, puts that folder
+  on the user's PATH (so `sppy-server room add …` works in any terminal) and adds a Start
+  menu shortcut that runs the server in a console which stays open after it exits. A
+  newer MSI replaces an older install. The release workflow builds it:
+    wix build bins/server/installer/sppy-server.wxs -arch x64 -d Version=X.Y.Z -d RepoDir=<repo> -d BinDir=<repo>\target\dist
+  The UpgradeCode ties all versions together: never change it.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="sppy server" Manufacturer="sppy" Version="$(Version)" Scope="perUser"
+           UpgradeCode="5fb49948-5b03-43e4-9e77-465004ddc9c4">
+    <SummaryInformation Description="sppy server: rooms for watching videos in sync" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of the sppy server is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="sppy_server.ico" SourceFile="$(RepoDir)\assets\sppy-server.ico" />
+    <Property Id="ARPPRODUCTICON" Value="sppy_server.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/vlukyanets/sppy#headless-server" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Per-user folders: Windows Installer wants a registry key path and RemoveFolder
+         entries for them (ICE38, ICE64). -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="sppy-server">
+          <Component Id="Server" Guid="0be05c3e-2b38-4b3b-87e7-8ad4bda8b865">
+            <File Id="ServerExe" Source="$(BinDir)\sppy-server.exe" />
+            <File Id="LicenseMit" Source="$(RepoDir)\LICENSE-MIT" />
+            <File Id="LicenseApache" Source="$(RepoDir)\LICENSE-APACHE" />
+            <!-- Appended to the user's PATH, and taken off again on uninstall. -->
+            <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last"
+                         Action="set" System="no" Permanent="no" />
+            <RegistryValue Root="HKCU" Key="Software\sppy\ServerInstaller" Name="Server"
+                           Type="integer" Value="1" KeyPath="yes" />
+            <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+            <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="f004e33f-2cf8-4bbe-9796-1616c6d679ab">
+        <!-- Through cmd /k: the console stays open after the server exits, so its links
+             and any error can be read. -->
+        <Shortcut Id="StartMenuShortcut" Name="sppy server"
+                  Description="Run the sppy server and show its invite links"
+                  Target="[System64Folder]cmd.exe" Arguments="/k &quot;[#ServerExe]&quot;"
+                  Icon="sppy_server.ico" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\sppy\ServerInstaller" Name="StartMenu"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>
