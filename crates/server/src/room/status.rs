@@ -116,14 +116,17 @@ impl Room {
         }
     }
 
-    /// Pressed Ready, or took it back. With the room's ready check on, the start of an item
-    /// and a resume wait for it.
+    /// Pressed Ready, or took it back, while the start of an item waits (with the room's
+    /// ready check on, for everyone's Ready). Outside a start it means nothing: ignored.
     pub(super) fn set_ready(
         &mut self,
         now_ms: u64,
         pid: ParticipantId,
         ready: bool,
     ) -> Vec<Effect> {
+        if !self.playback.hold.as_ref().is_some_and(|h| h.reason == HoldReason::ItemStart) {
+            return Vec::new();
+        }
         let Some(m) = self.member_mut(pid) else { return Vec::new() };
         if m.info.ready == ready {
             return Vec::new();
@@ -142,12 +145,10 @@ impl Room {
         };
         let wants_ready = hold.reason.wants_ready()
             && sppy_proto::ready_needed(self.ready_check, self.members.iter().map(|m| &m.info));
-        // A resume waits only for Ready: the players are already in the item.
-        let wants_loaded = hold.reason != HoldReason::Resume;
         let still_waiting = hold.waiting_for.iter().any(|pid| {
             self.member(*pid).is_some_and(|m| {
                 self.is_active(m.info.id)
-                    && ((wants_loaded && !matches!(m.info.status, MediaStatus::Ready { .. }))
+                    && (!matches!(m.info.status, MediaStatus::Ready { .. })
                         || (wants_ready && !m.info.ready))
             })
         });

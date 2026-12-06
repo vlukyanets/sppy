@@ -144,12 +144,9 @@ Run each instance with its own home so they do not share config and cache:
    **I'm ready**.
 7. With **Start on Ready** on, B leaves the room; A selects another item → it starts as
    soon as A's player has loaded it: no tick, and the OSD says only "Now playing: …".
-8. With **Start on Ready** on and an item playing, B unticks *ready* in B's own row of the
-   participant list → playback goes on; A's list shows B as "not ready". A pauses and
-   resumes (in the player window or the app) → the room stays paused, both OSDs say
-   "Waiting for: B (not ready)" and the waiting line has the **I'm ready** tick. B ticks it
-   → playback goes on from where it paused. Again with B away: A pauses, resumes, then
-   **Start without waiting** → it plays without B. C joins mid-item → C counts as ready.
+8. With **Start on Ready** on and an item playing, the participant list shows no
+   "ready" or "not ready" next to anyone and has no *ready* tick. A pauses and resumes →
+   it plays on at once.
 
 ## Manual: offset
 

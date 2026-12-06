@@ -37,8 +37,8 @@ pub fn sync_text(drift_ms: i64, dead_band_ms: u64) -> (String, egui::Color32) {
     (text, color)
 }
 
-/// Whether someone is ready, shown only while it matters: the room's ready check is on
-/// and there is someone else to wait for.
+/// Whether someone is ready, shown only while it matters: the start of an item waits for
+/// it (the room's ready check is on and there is someone else to wait for).
 pub fn ready_pill(waits_for_ready: bool, ready: bool) -> Option<(&'static str, egui::Color32)> {
     match (waits_for_ready, ready) {
         (false, _) => None,
@@ -50,7 +50,8 @@ pub fn ready_pill(waits_for_ready: bool, ready: bool) -> Option<(&'static str, e
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let Some(room) = &snap.room else { return };
     let playing = snap.playback.as_ref().is_some_and(|p| p.is_playing());
-    let waits_for_ready = room.ready_needed();
+    let hold = snap.playback.as_ref().and_then(|p| p.hold.as_ref());
+    let waits_for_ready = room.ready_needed() && hold.is_some_and(|h| h.reason.wants_ready());
     for p in &room.participants {
         let id = ui.scope_id().with(("participant", p.id));
         theme::row(ui, id, false, |ui, _| {
@@ -102,15 +103,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     if let Some(details) = details {
                         pill.on_hover_text(details);
                     }
-                    if waits_for_ready && Some(p.id) == snap.me {
-                        let mut ready = p.ready;
-                        let tick = theme::tick(ui, &mut ready, "ready").on_hover_text(
-                            "Untick it when you step away: the room does not resume without you",
-                        );
-                        if tick.changed() {
-                            app.send(UiCommand::SetReady(ready));
-                        }
-                    } else if let Some((text, color)) = ready_pill(waits_for_ready, p.ready) {
+                    if let Some((text, color)) = ready_pill(waits_for_ready, p.ready) {
                         theme::pill(ui, text, color);
                     }
                     let entry = snap.progress.get(&p.id);
@@ -230,14 +223,14 @@ mod tests {
         assert_eq!(ready_pill(true, false), Some(("not ready", theme::MUTED)));
     }
 
-    /// While an item plays, Ready can be taken back ("away for a moment": the room does
-    /// not resume without you), and everyone's Ready stays in view.
+    /// Ready is about the start of an item: the pills show only while a start waits for
+    /// it, and nobody's row has a tick to take it back while watching.
     #[test]
-    fn ready_is_taken_back_while_watching() {
+    fn ready_is_shown_only_while_a_start_waits() {
+        use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
         use sppy_client_core::api::{ConnState, Snapshot};
         use sppy_proto::*;
-        let mut app = crate::testing::app(crate::testing::config());
         let me = Participant {
             id: ParticipantId(1),
             nickname: "me".into(),
@@ -262,27 +255,38 @@ mod tests {
             repeat: Repeat::Off,
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         };
-        let playback = PlaybackState {
-            item_id: Some(ItemId(1)),
-            position_ms: 0,
-            at_server_ms: 0,
-            paused: false,
-            speed: 1.0,
-            hold: None,
-            seq: 1,
-            cause: None,
-        };
-        let snap = Snapshot {
-            connection: ConnState::Connected,
-            me: Some(ParticipantId(1)),
-            room: Some(room),
-            playback: Some(playback),
-            ..Snapshot::default()
-        };
-        app.ends.state.send(snap).unwrap();
-        app.harness.run();
-        assert!(app.harness.query_by_label("not ready").is_some(), "ann's Ready is in view");
-        app.harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "ready").click();
-        app.wait_for("Ready taken back", |c| matches!(c, UiCommand::SetReady(false)).then_some(()));
+        for (hold, shown) in [
+            (None, false),
+            (Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![] }), false),
+            (
+                Some(Hold { reason: HoldReason::ItemStart, waiting_for: vec![ParticipantId(2)] }),
+                true,
+            ),
+        ] {
+            let mut app = crate::testing::app(crate::testing::config());
+            let playback = PlaybackState {
+                item_id: Some(ItemId(1)),
+                position_ms: 0,
+                at_server_ms: 0,
+                paused: false,
+                speed: 1.0,
+                hold: hold.clone(),
+                seq: 1,
+                cause: None,
+            };
+            let snap = Snapshot {
+                connection: ConnState::Connected,
+                me: Some(ParticipantId(1)),
+                room: Some(room.clone()),
+                playback: Some(playback),
+                ..Snapshot::default()
+            };
+            app.ends.state.send(snap).unwrap();
+            app.harness.run();
+            let h = &app.harness;
+            assert_eq!(h.query_by_label("not ready").is_some(), shown, "ann, {hold:?}");
+            assert_eq!(h.query_by_label("ready").is_some(), shown, "me, {hold:?}");
+            assert!(h.query_by_role_and_label(Role::CheckBox, "ready").is_none(), "{hold:?}");
+        }
     }
 }

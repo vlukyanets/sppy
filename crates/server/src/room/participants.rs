@@ -43,8 +43,8 @@ impl Room {
         }
         let pid = ParticipantId(self.next_participant_id);
         self.next_participant_id += 1;
-        // Joining while an item plays, they missed its start: ready, or the next resume
-        // would wait for a Ready they were never asked for.
+        // Joining while an item plays, they missed its start: ready. Joining while it
+        // waits to start, they are asked like everyone.
         let starting =
             self.playback.hold.as_ref().is_some_and(|h| h.reason == HoldReason::ItemStart);
         let ready = self.playback.item_id.is_some() && !starting;

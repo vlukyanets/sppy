@@ -432,12 +432,8 @@ A new item starts as soon as everyone has loaded it. With *Start* **on Ready** (
 *Room*) it also waits until everyone has ticked **I'm ready** in the yellow waiting line;
 the players say "Press Ready in sppy" and the participant list shows who is ready (the
 green *loaded* next to a name only means that the player has opened the file). Alone in the
-room there is nobody to wait for: the item starts once it has loaded.
-
-While an item plays, untick *ready* in your row of the participant list when you step
-away: the room plays on, but once it is paused it does not resume until you tick it
-again (the host can **Start without waiting**). Whoever presses Play counts as ready, and
-so does someone who joins in the middle of an item.
+room there is nobody to wait for: the item starts once it has loaded. Ready is only about
+the start: once the item plays, pausing and resuming wait for nobody.
 
 ## Delivery modes
 

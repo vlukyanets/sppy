@@ -1797,22 +1797,18 @@ mod ready_check {
         r.command(now, pid, ClientMsg::Play { req_id: 21, position_ms: None })
     }
 
-    /// Taking Ready back while watching ("away for a moment") does not stop the room, but
-    /// once it pauses, it does not go on without them.
+    /// Ready is about the start of an item. Taken back while watching (an older app
+    /// had a tick for it), it changes nothing, and nobody is told: the room pauses and
+    /// resumes as without the check.
     #[test]
-    fn a_resume_waits_for_whoever_took_ready_back() {
+    fn ready_counts_only_at_the_start_of_an_item() {
         let (mut r, h, g) = watching_room();
-        press_ready(&mut r, 1_000, g, false);
-        assert!(r.playback().is_playing(), "taking Ready back does not stop the room");
+        assert!(press_ready(&mut r, 1_000, g, false).is_empty());
+        assert!(is_ready(&r, g));
         pause(&mut r, 2_000, h);
         play(&mut r, 3_000, h);
-        let hold = r.playback().hold.clone().expect("waits for the guest");
-        assert_eq!((hold.reason, hold.waiting_for), (HoldReason::Resume, vec![g]));
-        assert!(!r.playback().is_playing());
-        assert_eq!(r.playback().expected_position_ms(9_000), 2_000, "stands where it paused");
-        press_ready(&mut r, 10_000, g, true);
+        assert_eq!(r.playback().hold, None);
         assert!(r.playback().is_playing(), "{:?}", r.playback());
-        assert_eq!(r.playback().expected_position_ms(11_000), 3_000, "goes on from there");
     }
 
     /// Whoever joins while an item plays missed its start: they count as ready instead of
@@ -1830,45 +1826,6 @@ mod ready_check {
         let (mut r, _, _) = starting_room();
         let early = join(&mut r, "early");
         assert!(!is_ready(&r, early));
-    }
-
-    #[test]
-    fn whoever_presses_play_is_ready() {
-        let (mut r, h, g) = watching_room();
-        press_ready(&mut r, 1_000, g, false);
-        pause(&mut r, 2_000, h);
-        play(&mut r, 3_000, g);
-        assert!(is_ready(&r, g));
-        assert!(r.playback().is_playing(), "{:?}", r.playback());
-    }
-
-    #[test]
-    fn a_pause_or_the_host_ends_the_wait_for_ready() {
-        let (mut r, h, g) = watching_room();
-        press_ready(&mut r, 1_000, g, false);
-        pause(&mut r, 2_000, h);
-        play(&mut r, 3_000, h);
-        pause(&mut r, 4_000, h);
-        assert_eq!(r.playback().hold, None, "paused again: nothing to wait for");
-        assert!(r.playback().paused);
-
-        play(&mut r, 5_000, h);
-        r.command(6_000, h, ClientMsg::StartWithoutWaiting { req_id: 22 });
-        assert!(r.playback().is_playing(), "{:?}", r.playback());
-        assert!(!is_ready(&r, g), "still away");
-    }
-
-    #[test]
-    fn without_the_ready_check_a_resume_waits_for_nobody() {
-        let (mut r, h, g) = watching_room();
-        press_ready(&mut r, 1_000, g, false);
-        pause(&mut r, 2_000, h);
-        play(&mut r, 3_000, h);
-        ready_check(&mut r, h, false);
-        assert!(r.playback().is_playing(), "turning the check off releases the wait");
-        pause(&mut r, 4_000, h);
-        play(&mut r, 5_000, h);
-        assert!(r.playback().is_playing());
     }
 
     #[test]
