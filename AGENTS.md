@@ -75,6 +75,8 @@ Ask before changing any of these, and before other choices that are hard to reve
 - Playlist and position survive a server restart (`state.json`).
 - Local copies are found by fingerprint, whatever their name or folder.
 - VLC support is the next player after mpv.
+- The licenses accepted for libraries built into the programs (`ACCEPTED` in
+  `crates/licenses/spdx.rs`; the build stops at any other).
 
 ## Protocol
 

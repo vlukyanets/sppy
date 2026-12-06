@@ -11,6 +11,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
+mod spdx;
+
 /// The programs: their package, the static they become and their name.
 const PROGRAMS: [(&str, &str, &str); 2] =
     [("sppy-app", "APP", "sppy"), ("sppy-server-cli", "SERVER", "sppy-server")];
@@ -43,6 +45,7 @@ fn main() {
     let mut code = String::new();
     for (package, name, program) in PROGRAMS {
         let libraries = libraries_of(&root, &target, package, packages, &members);
+        check_licenses(&libraries);
         let texts = collect(&libraries, &fallback);
         let packed = miniz_oxide::deflate::compress_to_vec(texts.blob.as_bytes(), 10);
         let file = format!("{}.deflate", program);
@@ -143,6 +146,26 @@ fn libraries_of<'a>(
     found.into_values().collect()
 }
 
+/// Stops the build at a library under a license sppy does not accept (see
+/// [`spdx::ACCEPTED`]), before it ships in a release.
+fn check_licenses(libraries: &[Library]) {
+    for library in libraries {
+        let (name, version, license) = (library.name, library.version, library.license);
+        match spdx::accepted(license) {
+            Ok(true) => {}
+            Ok(false) => panic!(
+                "{name} {version} is under {license}, which sppy does not accept: drop the \
+                 library, or decide about that license first (crates/licenses/spdx.rs)"
+            ),
+            Err(e) if license.is_empty() => panic!(
+                "{name} {version} names no license in its manifest ({e}): read its license \
+                 files before anything else"
+            ),
+            Err(e) => panic!("{name} {version}: cannot read its license {license:?}: {e}"),
+        }
+    }
+}
+
 /// Whether a file is a license or notice text, by its name.
 fn is_license_file(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
@@ -220,7 +243,7 @@ fn license_texts(library: &Library, fallback: &Path) -> Vec<(String, String)> {
     if has_own {
         return texts;
     }
-    let ids = spdx_ids(library.license);
+    let ids = spdx::ids(library.license);
     assert!(
         !ids.is_empty(),
         "{} {} has neither license files nor a license field",
@@ -253,18 +276,6 @@ fn read(path: &Path) -> String {
     let bytes =
         std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     normalize(&String::from_utf8_lossy(&bytes))
-}
-
-/// The license ids of an SPDX expression such as `(MIT OR Apache-2.0) AND Unicode-3.0`,
-/// exceptions (`WITH LLVM-exception`) included.
-fn spdx_ids(expression: &str) -> Vec<String> {
-    let mut ids: Vec<String> = expression
-        .split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == '/')
-        .filter(|w| !w.is_empty() && !["OR", "AND", "WITH"].contains(w))
-        .map(|w| w.trim_end_matches('+').to_string())
-        .collect();
-    ids.dedup();
-    ids
 }
 
 /// A library's files as (file name, index of the text).

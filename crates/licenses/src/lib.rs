@@ -96,6 +96,11 @@ impl Licenses {
 
 include!(concat!(env!("OUT_DIR"), "/licenses.rs"));
 
+/// The build script's check of license expressions, tested here.
+#[cfg(test)]
+#[path = "../spdx.rs"]
+mod spdx;
+
 /// Prints `text`: through a pager (`$PAGER`, else `less` or Windows' `more`) when `page`
 /// is set and the output is a terminal, else straight out. Output closed early (`| head`,
 /// or the pager quit) is not an error.
