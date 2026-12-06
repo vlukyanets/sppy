@@ -224,6 +224,9 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 8. Windows: with VLC installed by its installer and the path left at `vlc`, sppy finds it;
    adding a link shows no console window.
 9. Close VLC's window → the app shows the player as closed, like with mpv.
+10. A link to a server that takes the connection and never answers (`nc -l 9999`, add
+    `http://127.0.0.1:9999/x.mkv`, **Play**) → after 30 s "VLC could not open the media
+    in 30 s", the room is not held up; the next item plays.
 
 ## Manual: updates
 
