@@ -302,7 +302,9 @@ async fn oversized_message_closes_connection() {
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
     let huge = format!("{{\"type\":\"Chat\",\"text\":\"{}\"}}", "x".repeat(2 * 1024 * 1024));
-    c.send_raw(&huge).await;
+    // The server closes as soon as it sees the frame's length, while the rest is still on
+    // its way: the send itself may fail (Windows resets the connection).
+    c.try_send_raw(&huge).await;
     let rest = c.recv_until_closed().await;
     assert!(
         !rest.iter().any(|m| matches!(m, ServerMsg::Event(Event::Chat(_)))),

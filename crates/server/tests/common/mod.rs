@@ -186,6 +186,11 @@ impl TestClient {
         self.ws.send(Message::text(text.to_owned())).await.unwrap();
     }
 
+    /// Send text as is; false when the server closed the connection before taking it all.
+    pub async fn try_send_raw(&mut self, text: &str) -> bool {
+        self.ws.send(Message::text(text.to_owned())).await.is_ok()
+    }
+
     /// Next server message; panics after [`TIMEOUT`] or when the socket closes.
     pub async fn recv(&mut self) -> ServerMsg {
         self.try_recv().await.expect("socket closed while waiting for a message")
