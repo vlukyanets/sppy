@@ -10,6 +10,9 @@ use crate::PlayerEvent;
 
 /// No input this long after a load (and none seen) means VLC could not open the media.
 pub const LOAD_FAIL_MS: u64 = 1500;
+/// Still opening this long after a load: VLC would go on trying (a server that takes the
+/// connection and never answers) and say nothing, so sppy gives up.
+pub const OPEN_FAIL_MS: u64 = 30_000;
 /// An input that goes away this close to its end has ended.
 pub const END_WINDOW_MS: u64 = 2000;
 /// Extrapolation stops this far past the last step (VLC stalls, or a step is late).
@@ -37,6 +40,8 @@ pub enum Action {
     AddSubtitles,
     /// The input went away in the middle (VLC's Stop button): open the item again.
     Reload,
+    /// The item takes too long to open: make VLC stop trying.
+    StopOpening,
     /// The item opened again: put it back where it was.
     Restore {
         position_ms: u64,
@@ -211,9 +216,25 @@ impl Tracker {
                     Phase::Loading { .. } => self.cannot_open(),
                     _ => self.input_gone(now_ms),
                 },
-                InputState::Opening => Vec::new(),
+                InputState::Opening => self.still_opening(now_ms),
                 InputState::Playing | InputState::Paused => self.input_open(now_ms, s),
             },
+        }
+    }
+
+    fn still_opening(&mut self, now_ms: u64) -> Vec<Action> {
+        match self.phase {
+            Phase::Loading { since_ms, .. } if now_ms.saturating_sub(since_ms) >= OPEN_FAIL_MS => {
+                let mut out = vec![Action::StopOpening];
+                if self.without_ytdlp {
+                    out.extend(self.cannot_open());
+                } else {
+                    let seconds = OPEN_FAIL_MS / 1000;
+                    out.extend(self.fail(format!("VLC could not open the media in {seconds} s")));
+                }
+                out
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -446,6 +467,34 @@ mod tests {
                 Action::AddSubtitles,
             ]
         );
+    }
+
+    /// A server that takes the connection and never answers: VLC goes on opening and
+    /// says nothing, and the room would wait for this participant forever.
+    #[test]
+    fn media_that_stays_opening_fails_and_vlc_stops_trying() {
+        let mut t = Tracker::new();
+        t.load_sent(1000);
+        let opening = st(0, InputState::Opening);
+        assert_eq!(t.observe(1000 + OPEN_FAIL_MS - 1, Some(&opening)), vec![]);
+        assert_eq!(
+            t.observe(1000 + OPEN_FAIL_MS, Some(&opening)),
+            vec![
+                Action::StopOpening,
+                Action::Event(PlayerEvent::LoadFailed {
+                    message: "VLC could not open the media in 30 s".into()
+                }),
+            ]
+        );
+        assert_eq!(t.observe(1000 + OPEN_FAIL_MS + 300, Some(&opening)), vec![], "once");
+        // The same after a reload (VLC's Stop button) whose media no longer opens.
+        let mut t = open_and_play();
+        assert_eq!(t.observe(3000, None), vec![Action::Reload]);
+        assert_eq!(t.observe(3000 + OPEN_FAIL_MS - 1, Some(&opening)), vec![]);
+        assert!(matches!(
+            events(t.observe(3000 + OPEN_FAIL_MS, Some(&opening)))[..],
+            [PlayerEvent::LoadFailed { .. }]
+        ));
     }
 
     #[test]

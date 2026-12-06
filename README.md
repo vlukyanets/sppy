@@ -92,6 +92,8 @@ opens and the video starts. If not:
 - *The player could not open the media: yt-dlp: …* on a link: yt-dlp's own reason
   follows; often it is too old (`yt-dlp -U`, or update it with your package manager). Run
   `yt-dlp <the link>` in a terminal to see more.
+- *VLC could not open the media in 30 s*: VLC was still opening it (a server that takes
+  the connection and never answers). Check that the link or the host's server works.
 
 **Updates.** Installed with the Windows installer, sppy updates itself: ⚙ Settings →
 *Updates* → **Check now** asks GitHub whether a newer sppy is out; tick *Check for updates

@@ -514,6 +514,7 @@ impl Driver {
                 Some(it) => self.link.send(&it.load).await,
                 None => Ok(()),
             },
+            Action::StopOpening => self.link.send(&Command::Clear).await,
             Action::Restore { position_ms, paused } => {
                 let seek = self.link.send(&Command::Seek { us: position_ms * 1000 }).await;
                 let state =
