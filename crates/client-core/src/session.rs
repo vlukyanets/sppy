@@ -286,13 +286,10 @@ impl<L: PlayerLauncher> Session<L> {
                 self.config.nickname = nickname;
                 let target = crate::netaddr::local_connect_addr(listen);
                 let addr = ServerAddress {
-                    // This machine's own server: nothing to encrypt against, unless it
-                    // takes encrypted connections only.
-                    secure: pin.is_some(),
                     host: target.ip().to_string(),
                     port: target.port(),
                     token: None,
-                    pin,
+                    pin: Some(pin),
                 };
                 self.start_connection(addr, AuthToken::Host(host_token));
             }

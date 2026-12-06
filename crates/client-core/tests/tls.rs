@@ -80,13 +80,12 @@ async fn a_link_pinning_another_certificate_does_not_connect() {
     server.shutdown().await;
 }
 
-/// A server that takes only encrypted links: a plain one is refused once, with a reason
-/// that says what to do, and not retried for ever.
+/// An unencrypted link of an app before 0.6.2 is refused before anything goes out, with
+/// what to do instead.
 #[tokio::test]
-async fn a_plain_link_to_an_encrypted_only_server_says_so() {
+async fn a_plain_link_is_refused_with_a_reason() {
     let dir = tempfile::tempdir().unwrap();
-    let server =
-        start_server(dir.path(), ServerConfig { allow_unencrypted: false, ..test_config() }).await;
+    let server = start_server(dir.path(), test_config()).await;
     let h = spawn_client(config("guest"), FakeLauncher::new(FakeConfig::default()));
     let mut events = h.subscribe_events();
     let address = format!("sppy://{}/{}", server.local_addr, server.invite_token());
@@ -101,17 +100,11 @@ async fn a_plain_link_to_an_encrypted_only_server_says_so() {
     .await
     .expect("the app says why");
     assert!(said.contains("sppys://"), "{said}");
-    eventually("given up", 3, || matches!(snap(&h).connection, ConnState::Rejected(_))).await;
-
-    // The encrypted link works.
-    let h = spawn_client(config("guest2"), FakeLauncher::new(FakeConfig::default()));
-    let address = pinned_link(&server, &server.cert_pin);
-    h.commands.send(UiCommand::Connect { address, nickname: "guest2".into() }).unwrap();
-    eventually("connected over TLS", 5, || snap(&h).connection == ConnState::Connected).await;
+    assert_eq!(snap(&h).connection, ConnState::Idle, "nothing was tried");
     server.shutdown().await;
 }
 
-/// The app's own server with unencrypted connections off: the host gets in over TLS.
+/// The app's own server takes only encrypted connections: the host gets in over TLS.
 #[tokio::test]
 async fn the_host_joins_an_encrypted_only_server_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
@@ -123,7 +116,7 @@ async fn the_host_joins_an_encrypted_only_server_of_its_own() {
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname: "host".into(),
-            pin: Some(server.cert_pin.clone()),
+            pin: server.cert_pin.clone(),
         })
         .unwrap();
     eventually("the host is in", 5, || snap(&h).connection == ConnState::Connected).await;

@@ -98,11 +98,13 @@ Run each instance with its own home so they do not share config and cache:
 17. Languages: a file with two audio tracks (e.g. `rus` and `jpn`) and an `eng` subtitle track
     inside. Settings → *Audio languages* `ja`, *Subtitle languages* `en`, Save, select the
     file → Japanese audio with English subtitles, without pressing `#` or `j`.
-18. Invite links: Settings → *Invite links* → **Register this app for sppy:// links**
-    → the card says links open this app. Click an `sppys://` link and an `sppy://` one in a browser: sppy starts
+18. Invite links: Settings → *Invite links* → **Register this app for sppys:// links**
+    → the card says links open this app. Click an `sppys://` link in a browser: sppy starts
     with the link in the join form (not joined). Click another while sppy is open: no second
     window; the link replaces the one in the form, and while in a room a note says so.
-    **Unregister this app for sppy:// links** → clicking links no longer opens sppy.
+    An old `sppy://` link clicked opens sppy too, with a red note under the link that it is
+    unencrypted and to ask for a new one.
+    **Unregister this app for sppys:// links** → clicking links no longer opens sppy.
     (Linux: `xdg-mime query default x-scheme-handler/sppy` prints `sppy-link.desktop` while
     registered.)
 19. Look: rows light up under the pointer, the current item has an accent bar, row actions
@@ -272,9 +274,10 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
 
 1. On the server: create `~/.config/sppy/server.toml` with a `[[media]]` folder, run
    `sppy-server`: it prints the invite and host links, on later starts too.
-2. On two other machines, connect with `sppy://<tailscale-name>:8740/<invite>`.
+2. On two other machines, connect with the invite link it printed, with
+   `public_address = "<tailscale-name>"` set (`sppys://<tailscale-name>:8740/<invite>#<pin>`).
 3. Repeat steps 2–5 above in stream mode, then in preload mode.
-4. Connect with the host token instead of the invite (`sppy://<name>:8740/<host token>`):
+4. Connect with the host link instead of the invite link:
    you are the host. Settings → *Server folders* lists the `[[media]]` folders. Without
    `media_root` in `server.toml` it says to set one and offers no way to add. Set
    `media_root = "/srv/media"` and restart: the hint shows it. Share a folder inside it →
@@ -285,9 +288,9 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
 5. Set `motd = "Hello"` in `server.toml` and restart: everyone who joins sees *Hello* in
    the chat, also with *events* unticked; a dropped connection that comes back does not
    show it again.
-6. Tailscale names and addresses show no warning. Type `sppy://example.org/x` into the
-   invite link field → a yellow *Not encrypted* note appears under it; `sppys://…` does
-   not show it.
+6. Type `sppy://example.org/x` into the invite link field → a red note under it says
+   such links are unencrypted and no longer taken; Connect says the same and tries
+   nothing. `sppys://…` shows no note.
 
 ## Manual: headless server as a systemd service
 
@@ -314,7 +317,7 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
 ## Manual: encrypted links
 
 1. A: **Become host** → the invite link is `sppys://<address>:8740/<token>#<pin>`. B joins
-   with it from another machine: no *Not encrypted* badge; stream, preload and seeking work
+   with it from another machine: stream, preload and seeking work
    (the player reads from `127.0.0.1`: `ss -tn` on B shows no connection from the player to
    A). `tcpdump -A port 8740` on the way shows no token, chat or video in clear text.
 2. Change one character of the pin in the link → B does not connect and says the
@@ -323,12 +326,9 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    With `sppy-server`: `sppy-server rotate-cert` prints links with a new pin; the server
    still answers the old ones until restarted, and after the restart only the new ones
    connect (the old ones say the certificate does not match).
-4. A plain `sppy://<address>:8740/<token>` link to the same server still connects.
-   Settings → *Hosting* → *Copy invite links unencrypted (sppy://)* → **Copy invite link**
-   gives such a link (with the *⚠ Not encrypted* badge over the internet).
-5. Untick *Accept unencrypted links (sppy://)*, stop hosting and host again: the copy
-   option is off, A still gets into its own room, B with a plain link is told to ask for
-   an sppys:// one and stops retrying; with the sppys:// link B gets in.
+4. Settings → *Hosting* has no unencrypted options. `public_address = "sppy://<name>"` in
+   `server.toml` → `sppy-server` prints `sppys://<name>:8740/…#<pin>` links and a note to
+   write the address without `sppy://`.
 
 ## Manual: several rooms
 
@@ -363,5 +363,5 @@ Run [tools/sppy-attack](tools/sppy-attack/README.md) (built by hand, not in CI):
 1. Run the server with `listen = "127.0.0.1:8740"` and
    `public_address = "sppys://<domain>:443"` behind Caddy (see README → Encryption).
 2. `sppy-server print-tokens` prints `sppys://<domain>:443/…` links.
-3. Connect from another machine with that link: no *Not encrypted* badge; streaming,
+3. Connect from another machine with that link: streaming,
    preload and seeking work through the proxy.

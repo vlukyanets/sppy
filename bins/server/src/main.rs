@@ -99,7 +99,7 @@ fn links(
     config: &ServerConfig,
     t: &tokens::Tokens,
     fallback_ip: Option<IpAddr>,
-    pin: Option<&str>,
+    pin: &str,
 ) -> (String, String) {
     let bound = config.listen.ip();
     let ip = if bound.is_unspecified() { fallback_ip } else { Some(bound) };
@@ -114,14 +114,28 @@ fn print_room(config: &ServerConfig, room: Option<&str>, t: &tokens::Tokens, pin
     if let Some(name) = room.filter(|r| *r != sppy_server::rooms::MAIN) {
         println!("Room {name}:");
     }
-    print!("{}", tokens_text(config, t, link::first_non_loopback_ip(), Some(pin)));
+    print!("{}", tokens_text(config, t, link::first_non_loopback_ip(), pin));
 }
 
 fn print_address_hint(config: &ServerConfig) {
-    if config.public_address.is_none() {
+    if let Some(hint) = address_hint(config) {
         println!();
-        println!("If others reach this server by another name or address (e.g. a Tailscale");
-        println!("name), set public_address in the config to put it into the links.");
+        println!("{hint}");
+    }
+}
+
+/// What to tell about `public_address` under the links, if anything.
+fn address_hint(config: &ServerConfig) -> Option<&'static str> {
+    match config.public_address.as_deref() {
+        None => Some(
+            "If others reach this server by another name or address (e.g. a Tailscale\n\
+             name), set public_address in the config to put it into the links.",
+        ),
+        Some(p) if p.trim().starts_with("sppy://") => Some(
+            "public_address starts with sppy://, but links are always encrypted now\n\
+             (sppys://, as above): write the address without sppy:// in the config.",
+        ),
+        Some(_) => None,
     }
 }
 
@@ -135,12 +149,7 @@ fn print_other_rooms(config: &ServerConfig, data_dir: &Path, pin: &str) -> anyho
     Ok(())
 }
 
-fn tokens_text(
-    config: &ServerConfig,
-    t: &tokens::Tokens,
-    ip: Option<IpAddr>,
-    pin: Option<&str>,
-) -> String {
+fn tokens_text(config: &ServerConfig, t: &tokens::Tokens, ip: Option<IpAddr>, pin: &str) -> String {
     let (invite, host) = links(config, t, ip, pin);
     format!(
         "invite token: {}\nhost token:   {}\n\n\
@@ -248,7 +257,7 @@ mod tests {
 
     #[test]
     fn tokens_and_links_come_in_the_same_order() {
-        let text = tokens_text(&ServerConfig::default(), &tokens(), None, None);
+        let text = tokens_text(&ServerConfig::default(), &tokens(), None, "PIN");
         let labels: Vec<&str> =
             text.lines().filter_map(|l| l.split(':').next()).filter(|l| !l.is_empty()).collect();
         assert_eq!(
@@ -272,17 +281,29 @@ mod tests {
         };
         let lan = Some("192.168.1.5".parse().unwrap());
         assert_eq!(
-            links(&config, &tokens(), lan, None),
-            ("sppy://box.ts.net:9000/INV".into(), "sppy://box.ts.net:9000/HOST".into())
+            links(&config, &tokens(), lan, "PIN"),
+            ("sppys://box.ts.net:9000/INV#PIN".into(), "sppys://box.ts.net:9000/HOST#PIN".into())
         );
+    }
+
+    /// A config of the time of `sppy://` links gets encrypted ones, and a word on it.
+    #[test]
+    fn an_old_plain_public_address_is_pointed_out() {
+        let old =
+            ServerConfig { public_address: Some("sppy://box:9000".into()), ..Default::default() };
+        assert_eq!(links(&old, &tokens(), None, "P").0, "sppys://box:9000/INV#P");
+        assert!(address_hint(&old).is_some_and(|h| h.contains("without sppy://")));
+        let named = ServerConfig { public_address: Some("box:9000".into()), ..Default::default() };
+        assert_eq!(address_hint(&named), None);
+        assert!(address_hint(&ServerConfig::default()).is_some_and(|h| h.contains("Tailscale")));
     }
 
     #[test]
     fn links_fall_back_to_this_machine_or_the_bound_address() {
         let lan = Some("192.168.1.5".parse().unwrap());
         let config = ServerConfig::default();
-        assert_eq!(links(&config, &tokens(), lan, None).0, "sppy://192.168.1.5:8740/INV");
+        assert_eq!(links(&config, &tokens(), lan, "P").0, "sppys://192.168.1.5:8740/INV#P");
         let bound = ServerConfig { listen: "100.64.0.7:8740".parse().unwrap(), ..config };
-        assert_eq!(links(&bound, &tokens(), lan, None).1, "sppy://100.64.0.7:8740/HOST");
+        assert_eq!(links(&bound, &tokens(), lan, "P").1, "sppys://100.64.0.7:8740/HOST#P");
     }
 }

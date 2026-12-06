@@ -40,7 +40,7 @@ fn main() -> anyhow::Result<()> {
         cli::Command::Window { link } => link,
     };
     let paths = client_paths();
-    // `sppy sppy://…` (a clicked invite link): hand it to the app if it is already open.
+    // `sppy sppys://…` (a clicked invite link): hand it to the app if it is already open.
     if let Some(link) = &link
         && instance::forward(&paths.data_dir, link)
     {

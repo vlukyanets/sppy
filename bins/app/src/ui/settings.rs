@@ -110,19 +110,6 @@ fn offset_field(ui: &mut egui::Ui, drafts: &mut HashMap<&'static str, Draft>, va
     );
 }
 
-/// Whether the own server takes unencrypted (`sppy://`) links, and whether invite links
-/// are copied so (only while it takes them).
-fn unencrypted_links(ui: &mut egui::Ui, accept: &mut bool, copy: &mut bool) {
-    ui.checkbox(accept, "Accept unencrypted links (sppy://)").on_hover_text(
-        "Off: only encrypted sppys:// links connect; others are told to ask for one",
-    );
-    ui.add_enabled(*accept, egui::Checkbox::new(copy, "Copy invite links unencrypted (sppy://)"))
-        .on_hover_text(
-            "Only if an encrypted link does not work: anyone on the way can read the token, \
-             chat and video",
-        );
-}
-
 /// The one sync threshold in the window: the drift left alone (Bluetooth headphones want
 /// more, see the README). The others are only in client.toml; the range named here keeps
 /// the dead band between them.
@@ -517,15 +504,14 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 theme::card(ui, "Invite links", None, |ui| {
                     let (text, button) = if registered {
                         (
-                            "Clicking an sppy:// or sppys:// link opens this app with the link \
-                             filled in.",
-                            "Unregister this app for sppy:// links",
+                            "Clicking an sppys:// link opens this app with the link filled in.",
+                            "Unregister this app for sppys:// links",
                         )
                     } else {
                         (
-                            "Clicking an sppy:// or sppys:// link in a browser or messenger can \
-                             open this app with the link filled in.",
-                            "Register this app for sppy:// links",
+                            "Clicking an sppys:// link in a browser or messenger can open this \
+                             app with the link filled in.",
+                            "Register this app for sppys:// links",
                         )
                     };
                     theme::muted(ui, text);
@@ -611,8 +597,6 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     }
                     ui.end_row();
                 });
-                ui.add_space(4.0);
-                unencrypted_links(ui, &mut c.host.allow_unencrypted, &mut c.invite_unencrypted);
             });
 
             theme::card(ui, "Sync", None, |ui| {
@@ -808,7 +792,7 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     struct Sync {
         drafts: HashMap<&'static str, Draft>,
@@ -1073,26 +1057,6 @@ mod tests {
         let sent = app.sent();
         assert!(sent.contains(&UiCommand::SetOffset(5)), "{sent:?}");
         assert_eq!(app.harness.state().config.player.offset_ms, 5);
-    }
-
-    #[test]
-    fn copying_unencrypted_needs_the_server_to_take_it() {
-        let mut h = Harness::builder().with_size([520.0, 120.0]).build_ui_state(
-            |ui, s: &mut (bool, bool)| {
-                theme::apply(ui.ctx());
-                unencrypted_links(ui, &mut s.0, &mut s.1);
-            },
-            (true, false),
-        );
-        h.run();
-        h.get_by_role_and_label(Role::CheckBox, "Copy invite links unencrypted (sppy://)").click();
-        h.run();
-        assert_eq!(*h.state(), (true, true));
-        h.get_by_role_and_label(Role::CheckBox, "Accept unencrypted links (sppy://)").click();
-        h.run();
-        let copy =
-            h.get_by_role_and_label(Role::CheckBox, "Copy invite links unencrypted (sppy://)");
-        assert!(copy.accesskit_node().is_disabled(), "off while the server takes no such links");
     }
 
     #[test]

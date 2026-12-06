@@ -51,7 +51,7 @@ impl InviteHost {
     }
 
     /// The invite link for a server on `port` whose certificate has `pin`.
-    pub fn link(&self, port: u16, token: &str, pin: Option<&str>) -> String {
+    pub fn link(&self, port: u16, token: &str, pin: &str) -> String {
         match self {
             InviteHost::Public(p) => invite_link(Some(p), port, token, None, pin),
             InviteHost::Local(l) => invite_link(None, port, token, Some(l.ip), pin),
@@ -150,13 +150,18 @@ pub fn invite_options(public_address: Option<&str>, local: &[LocalIp]) -> Vec<In
 }
 
 /// Check an address typed by the user for invite links (`host`, `host:port` or a
-/// `sppy(s)://` link); returns it trimmed, without a token.
+/// `sppys://` link, for a TLS proxy); returns it trimmed, without a token.
 pub fn parse_custom_host(input: &str) -> Result<String, &'static str> {
     let s = input.trim();
     if s.is_empty() {
         return Err("Enter a name or an IP address");
     }
-    let addr = parse_address(s).map_err(|_| "Not an address: use host or host:port")?;
+    let addr = parse_address(s).map_err(|e| match e {
+        crate::link::LinkError::Unencrypted => {
+            "Links are always encrypted now: enter only host or host:port"
+        }
+        crate::link::LinkError::Invalid(_) => "Not an address: use host or host:port",
+    })?;
     if addr.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified()) {
         return Err("Nobody can connect to this address: enter one others can reach");
     }
@@ -299,7 +304,7 @@ mod choice_tests {
         assert_eq!(parse_custom_host(" box.ts.net "), Ok("box.ts.net".into()));
         assert_eq!(parse_custom_host("203.0.113.7:9000"), Ok("203.0.113.7:9000".into()));
         assert_eq!(parse_custom_host("[2001:db8::1]"), Ok("[2001:db8::1]".into()));
-        assert_eq!(parse_custom_host("sppy://box:9000/oldtoken"), Ok("sppy://box:9000".into()));
+        assert_eq!(parse_custom_host("sppys://box:9000/token"), Ok("sppys://box:9000".into()));
         assert_eq!(parse_custom_host("box:9000/"), Ok("box:9000".into()));
         assert!(parse_custom_host("").is_err());
         assert!(parse_custom_host("my box").is_err());
@@ -307,23 +312,23 @@ mod choice_tests {
         assert!(parse_custom_host("http://box").is_err());
         assert!(parse_custom_host("0.0.0.0").is_err());
         assert!(parse_custom_host("[::]:8740").is_err());
-        let link = InviteHost::Public(parse_custom_host("sppy://box:9000/old").unwrap());
-        assert_eq!(link.link(8740, "new", Some("PIN")), "sppy://box:9000/new");
+        assert!(parse_custom_host("sppy://box:9000").unwrap_err().contains("always encrypted"));
+        let proxy = InviteHost::Public(parse_custom_host("sppys://box:9000/old").unwrap());
+        assert_eq!(proxy.link(8740, "new", "PIN"), "sppys://box:9000/new", "a proxy: no pin");
     }
 
     #[test]
     fn labels_and_links() {
         let lan = InviteHost::Local(l("192.168.1.5", "wlan0"));
         assert_eq!(lan.label(), "192.168.1.5 (wlan0)");
-        assert_eq!(lan.link(8740, "t", None), "sppy://192.168.1.5:8740/t");
-        assert_eq!(lan.link(8740, "t", Some("PIN")), "sppys://192.168.1.5:8740/t#PIN");
+        assert_eq!(lan.link(8740, "t", "PIN"), "sppys://192.168.1.5:8740/t#PIN");
         let lo = InviteHost::Local(l("127.0.0.1", "lo"));
         assert_eq!(lo.label(), "127.0.0.1 (this computer only)");
         let v6 = InviteHost::Local(l("fd7a::1", "tailscale0"));
-        assert_eq!(v6.link(8740, "t", None), "sppy://[fd7a::1]:8740/t");
+        assert_eq!(v6.link(8740, "t", "PIN"), "sppys://[fd7a::1]:8740/t#PIN");
         let public = InviteHost::Public("box.ts.net:9000".into());
         assert_eq!(public.label(), "box.ts.net:9000 (public address)");
-        assert_eq!(public.link(8740, "t", Some("PIN")), "sppys://box.ts.net:9000/t#PIN");
+        assert_eq!(public.link(8740, "t", "PIN"), "sppys://box.ts.net:9000/t#PIN");
         assert_eq!(public.key(), "box.ts.net:9000");
         assert_eq!(lan.key(), "192.168.1.5");
     }

@@ -68,7 +68,7 @@ pub struct UiState {
     pub media_folders: Vec<std::path::PathBuf>,
     /// An invite link that arrived while in a room (it is also in `address`).
     pub invite_received: Option<String>,
-    /// Whether this app opens `sppy://` links: looked up when Settings open.
+    /// Whether this app opens invite links: looked up when Settings open.
     pub link_handler: Option<Option<bool>>,
     pub link_handler_error: Option<String>,
     /// What is typed into the number fields of the settings, while they are open.
@@ -314,8 +314,7 @@ impl SppyApp {
             listen: host.local_addr,
             host_token: host.host_token.clone(),
             nickname: self.ui.nickname.trim().to_owned(),
-            // Without unencrypted connections it takes us only over TLS too.
-            pin: (!host.allow_unencrypted).then(|| host.cert_pin.clone()),
+            pin: host.cert_pin.clone(),
         };
         self.config.nickname = self.ui.nickname.trim().to_owned();
         self.save_config();
@@ -448,7 +447,7 @@ impl SppyApp {
                     listen: handle.local_addr,
                     host_token: handle.host_token.clone(),
                     nickname: self.config.nickname.clone(),
-                    pin: (!handle.allow_unencrypted).then(|| handle.cert_pin.clone()),
+                    pin: handle.cert_pin.clone(),
                 });
                 self.host = Some(handle);
             }
@@ -476,8 +475,7 @@ impl SppyApp {
     /// Invite link for the embedded server.
     pub fn invite_link(&self, token: &str) -> Option<String> {
         let host = self.host.as_ref()?;
-        let plain = self.config.invite_unencrypted && host.allow_unencrypted;
-        let (port, pin) = (host.local_addr.port(), link_pin(plain, &host.cert_pin));
+        let (port, pin) = (host.local_addr.port(), host.cert_pin.as_str());
         let (options, chosen) = self.invite_hosts();
         Some(match options.get(chosen) {
             Some(host) => host.link(port, token, pin),
@@ -530,11 +528,6 @@ impl SppyApp {
             self.rt.block_on(host.shutdown());
         }
     }
-}
-
-/// The pin an invite link carries: none for a plain (`sppy://`) link.
-fn link_pin(plain: bool, pin: &str) -> Option<&str> {
-    (!plain).then_some(pin)
 }
 
 impl eframe::App for SppyApp {
@@ -627,16 +620,5 @@ impl eframe::App for SppyApp {
                 }
             });
         });
-    }
-}
-
-#[cfg(test)]
-mod link_tests {
-    #[test]
-    fn a_plain_invite_link_carries_no_pin() {
-        assert_eq!(super::link_pin(false, "PIN"), Some("PIN"));
-        assert_eq!(super::link_pin(true, "PIN"), None);
-        let plain = sppy_client_core::netaddr::invite_link(None, 8740, "T", None, None);
-        assert!(plain.starts_with("sppy://"), "{plain}");
     }
 }

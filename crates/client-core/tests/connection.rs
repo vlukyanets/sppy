@@ -4,8 +4,18 @@ use std::time::Duration;
 
 use common::*;
 use sppy_client_core::connection::{AuthToken, ConnEvent, spawn_connection};
-use sppy_client_core::link::parse_address;
+use sppy_client_core::link::ServerAddress;
 use sppy_proto::*;
+
+/// The server at `addr` (directly or through a proxy), its certificate pinned.
+fn pinned(addr: std::net::SocketAddr, pin: &str) -> ServerAddress {
+    ServerAddress {
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        token: None,
+        pin: Some(pin.to_owned()),
+    }
+}
 
 async fn next_event(h: &mut sppy_client_core::connection::ConnectionHandle) -> ConnEvent {
     tokio::time::timeout(Duration::from_secs(10), h.events.recv())
@@ -26,7 +36,7 @@ async fn wait_connected(h: &mut sppy_client_core::connection::ConnectionHandle) 
 async fn connects_and_estimates_clock() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
-    let addr = parse_address(&format!("sppy://{}", server.local_addr)).unwrap();
+    let addr = pinned(server.local_addr, &server.cert_pin);
     let mut h = spawn_connection(addr, AuthToken::Invite(server.invite_token()), "alice".into());
     let w = wait_connected(&mut h).await;
     assert_eq!(w.room.participants[0].nickname, "alice");
@@ -43,7 +53,7 @@ async fn connects_and_estimates_clock() {
 async fn forwards_requests_and_messages() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
-    let addr = parse_address(&format!("sppy://{}", server.local_addr)).unwrap();
+    let addr = pinned(server.local_addr, &server.cert_pin);
     let mut h = spawn_connection(addr, AuthToken::Host(server.host_token.clone()), "host".into());
     wait_connected(&mut h).await;
     h.tx.send(ClientMsg::Chat { text: "hi".into() }).unwrap();
@@ -61,7 +71,7 @@ async fn reconnects_with_resume() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     let proxy = Proxy::start(server.local_addr).await;
-    let addr = parse_address(&format!("sppy://{}", proxy.addr)).unwrap();
+    let addr = pinned(proxy.addr, &server.cert_pin);
     let mut h = spawn_connection(addr, AuthToken::Invite(server.invite_token()), "alice".into());
     let first = wait_connected(&mut h).await;
     proxy.cut();
@@ -77,7 +87,7 @@ async fn rejoins_after_session_expired() {
     cfg.resume_grace_secs = 0;
     let server = start_server(dir.path(), cfg).await;
     let proxy = Proxy::start(server.local_addr).await;
-    let addr = parse_address(&format!("sppy://{}", proxy.addr)).unwrap();
+    let addr = pinned(proxy.addr, &server.cert_pin);
     let mut h = spawn_connection(addr, AuthToken::Invite(server.invite_token()), "alice".into());
     let first = wait_connected(&mut h).await;
     proxy.cut();
@@ -95,7 +105,7 @@ async fn reconnects_after_server_restart() {
     let server = start_server(dir.path(), test_config()).await;
     let port_addr = server.local_addr;
     let invite = server.invite_token();
-    let addr = parse_address(&format!("sppy://{port_addr}")).unwrap();
+    let addr = pinned(port_addr, &server.cert_pin);
     let mut h = spawn_connection(addr, AuthToken::Invite(invite), "alice".into());
     wait_connected(&mut h).await;
     server.shutdown().await;
@@ -111,7 +121,7 @@ async fn reconnects_after_server_restart() {
 async fn bad_token_is_final() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
-    let addr = parse_address(&format!("sppy://{}", server.local_addr)).unwrap();
+    let addr = pinned(server.local_addr, &server.cert_pin);
     let mut h = spawn_connection(addr, AuthToken::Invite("wrong".into()), "alice".into());
     loop {
         match next_event(&mut h).await {
@@ -131,7 +141,7 @@ async fn bad_token_is_final() {
 
 #[tokio::test]
 async fn reports_reconnecting_when_server_down() {
-    let addr = parse_address("sppy://127.0.0.1:9").unwrap();
+    let addr = pinned("127.0.0.1:9".parse().unwrap(), "nobody");
     let mut h = spawn_connection(addr, AuthToken::Invite("x".into()), "alice".into());
     match next_event(&mut h).await {
         ConnEvent::Reconnecting { attempt, .. } => assert_eq!(attempt, 1),
@@ -147,13 +157,13 @@ async fn nickname_held_by_a_dropped_session_is_retried() {
     let server = start_server(dir.path(), cfg).await;
     // A previous run of the app: its connection dies without a Bye (crash, kill, sleep).
     let proxy = Proxy::start(server.local_addr).await;
-    let old = parse_address(&format!("sppy://{}", proxy.addr)).unwrap();
+    let old = pinned(proxy.addr, &server.cert_pin);
     let mut first = spawn_connection(old, AuthToken::Invite(server.invite_token()), "alice".into());
     wait_connected(&mut first).await;
     drop(proxy);
     drop(first);
     // The restarted app joins with the same nickname right away.
-    let addr = parse_address(&format!("sppy://{}", server.local_addr)).unwrap();
+    let addr = pinned(server.local_addr, &server.cert_pin);
     let mut h = spawn_connection(addr, AuthToken::Invite(server.invite_token()), "alice".into());
     loop {
         match next_event(&mut h).await {

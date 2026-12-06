@@ -28,11 +28,16 @@ async fn file_item_streams_from_server() {
     let LibraryNode::File { file_id, .. } = &children[0] else { panic!() };
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: file_id.clone() }]));
 
-    let prefix = format!("http://127.0.0.1:{}/media/{}?t=", server.local_addr.port(), file_id.0);
+    // Through the app's relay, which fetches it over TLS.
+    let path = format!("/media/{}?t=", file_id.0);
     let loaded = || {
         h.launcher.remote().and_then(|r| {
             r.commands().into_iter().find_map(|c| match c {
-                FakeCmd::Load(MediaSource::Url(u)) if u.starts_with(&prefix) => Some(u),
+                FakeCmd::Load(MediaSource::Url(u))
+                    if u.starts_with("http://127.0.0.1:") && u.contains(&path) =>
+                {
+                    Some(u)
+                }
                 _ => None,
             })
         })

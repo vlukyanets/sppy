@@ -1,4 +1,4 @@
-//! `sppy://` links: taking one from the command line, and making the system open such links
+//! Invite links: taking one from the command line, and making the system open such links
 //! with this app (only when the user asks for it in Settings).
 
 use std::path::Path;
@@ -19,11 +19,17 @@ pub fn link_from_args(args: impl IntoIterator<Item = String>) -> Option<String> 
     args.into_iter().map(|a| a.trim().to_owned()).find(|a| is_invite_link(a))
 }
 
-/// `sppy://host[:port]/<token>` (or `sppys://`), and nothing else.
+/// `sppys://host[:port]/<token>[#<pin>]`, and nothing else. An old unencrypted
+/// `sppy://` link counts too: the join form then says why it no longer works, instead of
+/// a click that seems to do nothing.
 pub fn is_invite_link(text: &str) -> bool {
+    let encrypted = match text.strip_prefix("sppy://") {
+        Some(rest) => format!("sppys://{rest}"),
+        None => text.to_owned(),
+    };
     text.len() <= MAX_LINK_LEN
         && SCHEMES.iter().any(|s| text.starts_with(&format!("{s}://")))
-        && sppy_common::link::parse_address(text).is_ok_and(|a| a.token.is_some())
+        && sppy_common::link::parse_address(&encrypted).is_ok_and(|a| a.token.is_some())
 }
 
 // What each system needs is built on all of them, so that the tests run everywhere.

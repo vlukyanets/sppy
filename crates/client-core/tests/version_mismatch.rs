@@ -15,7 +15,7 @@ use sppy_proto::*;
 use support::*;
 
 /// Answers every hello with `reply` and counts connections.
-async fn start_fake(reply: ServerMsg) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+async fn start_fake(reply: ServerMsg) -> (String, Arc<AtomicUsize>) {
     let connections = Arc::new(AtomicUsize::new(0));
     let (count, reply) = (connections.clone(), Arc::new(reply));
     let app = axum::Router::new().route(
@@ -32,10 +32,8 @@ async fn start_fake(reply: ServerMsg) -> (std::net::SocketAddr, Arc<AtomicUsize>
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (addr, connections)
+    let (addr, pin) = serve_tls(app).await;
+    (format!("sppys://{addr}/invite#{pin}"), connections)
 }
 
 #[tokio::test]
@@ -44,19 +42,13 @@ async fn a_server_of_another_version_is_refused_once_and_explained() {
         code: ErrorCode::VersionMismatch { server_protocol: 2 },
         message: "server protocol v2, client v3".into(),
     };
-    let (addr, connections) = start_fake(reject).await;
+    let (link, connections) = start_fake(reject).await;
     let handle = spawn_client(
         ClientConfig { nickname: "me".into(), ..ClientConfig::default() },
         FakeLauncher::new(FakeConfig::default()),
     );
     let mut events = handle.subscribe_events();
-    handle
-        .commands
-        .send(UiCommand::Connect {
-            address: format!("sppy://{addr}/invite"),
-            nickname: "me".into(),
-        })
-        .unwrap();
+    handle.commands.send(UiCommand::Connect { address: link, nickname: "me".into() }).unwrap();
     eventually("rejected", 5, || {
         snap(&handle).connection
             == ConnState::Rejected(ErrorCode::VersionMismatch { server_protocol: 2 })

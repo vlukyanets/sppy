@@ -29,7 +29,7 @@ fn help() -> String {
 Usage: sppy [INVITE_LINK]
        sppy show-licenses
 
-  INVITE_LINK    sppy://host:port/token: fills in the join form (an sppy window that is
+  INVITE_LINK    sppys://host:port/token#pin: fills in the join form (an sppy window that is
                  already open gets it instead). sppy never joins by itself.
   show-licenses  Show the licenses of the libraries built into sppy (through a pager
                  in a terminal: $PAGER, else less)
@@ -84,7 +84,7 @@ mod tests {
         let Command::Print(help) = parse(args(&["show-licenses", "--help"])) else { panic!() };
         assert!(help.contains("show-licenses"), "{help}");
         // Only as the command, not as some other argument.
-        let link = "sppy://example.org:8740/abc";
+        let link = "sppys://example.org:8740/abc";
         assert_eq!(
             parse(args(&[link, "show-licenses"])),
             Command::Window { link: Some(link.into()) }
@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn anything_else_opens_the_window() {
         assert_eq!(parse(args(&[])), Command::Window { link: None });
-        let link = "sppy://example.org:8740/abc";
+        let link = "sppys://example.org:8740/abc";
         assert_eq!(parse(args(&["--whatever", link])), Command::Window { link: Some(link.into()) });
     }
 }

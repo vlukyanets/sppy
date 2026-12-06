@@ -64,9 +64,10 @@ async fn main() -> anyhow::Result<()> {
         listen: server.local_addr,
         host_token: server.host_token.clone(),
         nickname: "alice".into(),
-        pin: None,
+        pin: server.cert_pin.clone(),
     })?;
-    let invite = format!("sppy://{}/{}", server.local_addr, server.invite_token());
+    let invite =
+        format!("sppys://{}/{}#{}", server.local_addr, server.invite_token(), server.cert_pin);
     println!("invite link (for a third client): {invite}");
     b.commands.send(UiCommand::Connect { address: invite, nickname: "bob".into() })?;
     while a.state.borrow().connection != ConnState::Connected

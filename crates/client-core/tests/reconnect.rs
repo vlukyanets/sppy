@@ -53,7 +53,7 @@ async fn closed_player_not_reopened_after_reconnect() {
     let handle = sppy_client_core::api::spawn_client(config("bob"), launcher.clone());
     let b = Peer { handle, launcher };
     b.send(UiCommand::Connect {
-        address: format!("sppy://{}/{}", proxy.addr, server.invite_token()),
+        address: format!("sppys://{}/{}#{}", proxy.addr, server.invite_token(), server.cert_pin),
         nickname: "bob".into(),
     });
     eventually("b connected", 5, || snap(&b.handle).connection == ConnState::Connected).await;
@@ -84,7 +84,12 @@ async fn the_message_of_the_day_is_shown_once_per_join() {
     handle
         .commands
         .send(UiCommand::Connect {
-            address: format!("sppy://{}/{}", proxy.addr, server.invite_token()),
+            address: format!(
+                "sppys://{}/{}#{}",
+                proxy.addr,
+                server.invite_token(),
+                server.cert_pin
+            ),
             nickname: "bob".into(),
         })
         .unwrap();

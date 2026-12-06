@@ -13,8 +13,8 @@ cargo run --release -- --help
 
 ## Against a server
 
-Every attack takes an invite link of the server (`sppy://` or `sppys://`; the pin is not
-checked, it is your own server). Some join the room: run them against a room you can spare.
+Every attack takes an invite link of the server (`sppys://`; the pin is not checked, it is
+your own server). Some join the room: run them against a room you can spare.
 
 ```sh
 sppy-attack all 'sppys://host:8740/<invite>#<pin>' --host-link 'sppys://host:8740/<host>#<pin>'
@@ -48,7 +48,8 @@ folder with a video), and `lag` presses Play.
 sppy-attack fake-server --listen 127.0.0.1:18799
 ```
 
-Join `sppy://127.0.0.1:18799/any-token` from the app. The fake server answers with a
+Join the `sppys://127.0.0.1:18799/any-token#<pin>` link it prints (it makes a certificate
+of its own at every start) from the app. The fake server answers with a
 welcome full of tricky values, then sends links the player could read differently, paths
 up, a 1 MB chat line, lines that pass for two people, unknown and broken messages, a
 library a thousand folders deep. The app should not crash or hang, should ask before

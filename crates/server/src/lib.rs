@@ -38,7 +38,7 @@ pub struct ServerHandle {
     pub host_token: String,
     /// What links pin of the server's TLS certificate (`sppys://…/<token>#<pin>`).
     pub cert_pin: String,
-    /// It takes plain (`sppy://`) connections too.
+    /// It takes plain connections too (from a TLS proxy in front of it).
     pub allow_unencrypted: bool,
     invite: Arc<RwLock<String>>,
     hub: mpsc::UnboundedSender<HubInput>,

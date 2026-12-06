@@ -31,17 +31,11 @@ fn nickname_problem(nickname: &str) -> Option<String> {
         .then(|| "A nickname cannot have line breaks or invisible characters.".to_owned())
 }
 
-/// Whether this link would carry the room over the internet unencrypted.
-fn unencrypted(link: &str) -> bool {
-    sppy_common::link::parse_address(link).is_ok_and(|a| a.unencrypted_over_internet())
-}
-
-const UNENCRYPTED: &str = "Not encrypted: the invite token, chat and video cross the internet \
-    readable by anyone on the way. Use an sppys:// link (the server behind a TLS proxy, see \
-    the README) or a VPN such as Tailscale.";
-
-fn unencrypted_badge(ui: &mut egui::Ui) {
-    ui.colored_label(super::YELLOW, "⚠ Not encrypted").on_hover_text(UNENCRYPTED);
+/// What is wrong with an old unencrypted (`sppy://`) link, said before Connect.
+fn old_link_problem(link: &str) -> Option<String> {
+    use sppy_common::link::{LinkError, parse_address};
+    matches!(parse_address(link), Err(LinkError::Unencrypted))
+        .then(|| LinkError::Unencrypted.to_string())
 }
 
 /// How library files reach me. Not shown while I host: my library is my own folders, so
@@ -142,9 +136,6 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 theme::pill(ui, format!("room {name}"), theme::ACCENT)
                     .on_hover_text("One of the rooms on this server");
             }
-            if app.host.is_none() && unencrypted(&app.ui.address) {
-                unencrypted_badge(ui);
-            }
             ui.add_space(10.0);
             mode_switch(app, ui, snap);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -177,14 +168,9 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     ui.add_space(10.0);
                     if let Some(link) =
                         snap.invite_token.as_deref().and_then(|t| app.invite_link(t))
+                        && ui.add(theme::primary("Copy invite link")).on_hover_text(&link).clicked()
                     {
-                        if unencrypted(&link) {
-                            unencrypted_badge(ui);
-                        }
-                        if ui.add(theme::primary("Copy invite link")).on_hover_text(&link).clicked()
-                        {
-                            ui.ctx().copy_text(link.clone());
-                        }
+                        ui.ctx().copy_text(link);
                     }
                     invite_host_choice(app, ui);
                     ui.label(
@@ -237,7 +223,7 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.add_space(4.0);
     };
     let address =
-        egui::TextEdit::singleline(&mut app.ui.address).hint_text("sppy://host:8740/token");
+        egui::TextEdit::singleline(&mut app.ui.address).hint_text("sppys://host:8740/token#…");
     field(ui, "Invite link", address);
     let nickname = egui::TextEdit::singleline(&mut app.ui.nickname)
         .hint_text("How others see you")
@@ -248,8 +234,8 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     if let Some(problem) = problem {
         ui.colored_label(super::RED, problem);
     }
-    if unencrypted(&app.ui.address) {
-        ui.add(egui::Label::new(egui::RichText::new(UNENCRYPTED).color(super::YELLOW)).wrap());
+    if let Some(problem) = old_link_problem(&app.ui.address) {
+        ui.add(egui::Label::new(egui::RichText::new(problem).color(super::RED)).wrap());
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {

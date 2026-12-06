@@ -54,7 +54,7 @@ async fn session(mut ws: WebSocket, fake: Fake) {
 
 /// Serves `/ws` with the script, and the same bytes for every other path (a download of
 /// `/media/../../escaped` lands here).
-async fn start_fake(welcome: ServerMsg, script: Vec<Message>) -> (std::net::SocketAddr, Fake) {
+async fn start_fake(welcome: ServerMsg, script: Vec<Message>) -> (String, Fake) {
     let fake = Fake {
         script: Arc::new(script),
         welcome: Arc::new(welcome),
@@ -71,10 +71,8 @@ async fn start_fake(welcome: ServerMsg, script: Vec<Message>) -> (std::net::Sock
             }),
         )
         .fallback(|| async { "attacker-controlled bytes" });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (addr, fake)
+    let (addr, pin) = support::serve_tls(app).await;
+    (format!("sppys://{addr}/invite#{pin}"), fake)
 }
 
 fn participant(id: u64) -> Participant {
@@ -244,7 +242,7 @@ async fn hostile_server_cannot_break_the_client() {
         chat_history: vec![],
         motd: None,
     });
-    let (addr, fake) = start_fake(welcome, hostile_script()).await;
+    let (link, fake) = start_fake(welcome, hostile_script()).await;
 
     let config = ClientConfig {
         nickname: "me".into(),
@@ -255,13 +253,7 @@ async fn hostile_server_cannot_break_the_client() {
     };
     let launcher = FakeLauncher::new(FakeConfig::default());
     let handle = spawn_client(config, launcher.clone());
-    handle
-        .commands
-        .send(UiCommand::Connect {
-            address: format!("sppy://{addr}/invite"),
-            nickname: "me".into(),
-        })
-        .unwrap();
+    handle.commands.send(UiCommand::Connect { address: link, nickname: "me".into() }).unwrap();
     eventually("connected", 5, || snap(&handle).connection == ConnState::Connected).await;
     // The script has been sent; let the client chew on it and keep pinging.
     let pings_before = fake.pings.load(Ordering::SeqCst);
@@ -303,12 +295,11 @@ async fn a_protocol_error_is_explained() {
         motd: None,
     });
     let closing = ServerMsg::Closing { reason: CloseReason::ProtocolError };
-    let (addr, _fake) = start_fake(welcome, vec![Message::text(encode(&closing))]).await;
+    let (address, _fake) = start_fake(welcome, vec![Message::text(encode(&closing))]).await;
     let launcher = FakeLauncher::new(FakeConfig::default());
     let handle =
         spawn_client(ClientConfig { nickname: "me".into(), ..Default::default() }, launcher);
     let mut events = handle.subscribe_events();
-    let address = format!("sppy://{addr}/invite");
     handle.commands.send(UiCommand::Connect { address, nickname: "me".into() }).unwrap();
     let said = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {

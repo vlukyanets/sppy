@@ -108,7 +108,7 @@ pub async fn host_with(server: &ServerHandle, fake: FakeConfig, cfg: ClientConfi
             listen: server.local_addr,
             host_token: server.host_token.clone(),
             nickname,
-            pin: None,
+            pin: server.cert_pin.clone(),
         })
         .unwrap();
     let p = Peer { handle, launcher };
@@ -128,7 +128,8 @@ pub async fn guest_with(
 ) -> Peer {
     let launcher = FakeLauncher::new(fake);
     let handle = spawn_client(cfg, launcher.clone());
-    let address = format!("sppy://{}/{}", server.local_addr, server.invite_token());
+    let address =
+        format!("sppys://{}/{}#{}", server.local_addr, server.invite_token(), server.cert_pin);
     handle.commands.send(UiCommand::Connect { address, nickname: nick.into() }).unwrap();
     let p = Peer { handle, launcher };
     eventually("guest connected", 5, || snap(&p.handle).connection == ConnState::Connected).await;
@@ -151,4 +152,27 @@ pub async fn add_and_play(h: &Peer, urls: &[&str]) {
     .await;
     h.send(UiCommand::Play);
     eventually("room playing", 5, || is_playing(h)).await;
+}
+
+/// Serves `app` over TLS with a certificate of its own, as sppy-server does, for stand-in
+/// servers: (its address, the pin of its certificate).
+pub async fn serve_tls(app: axum::Router) -> (std::net::SocketAddr, String) {
+    use hyper_util::rt::TokioIo;
+    use hyper_util::service::TowerToHyperService;
+    let dir = tempfile::tempdir().unwrap();
+    let tls = sppy_server::tls::load_or_create(dir.path()).unwrap();
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let mut listener = sppy_server::tls::Listener::new(tcp, tls.acceptor, 0).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (io, _) = listener.accept().await;
+            let service = TowerToHyperService::new(app.clone());
+            let conn = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(io), service)
+                .with_upgrades();
+            tokio::spawn(conn);
+        }
+    });
+    (addr, tls.pin)
 }

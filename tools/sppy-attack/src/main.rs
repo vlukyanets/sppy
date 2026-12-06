@@ -16,7 +16,7 @@ use report::{Report, Verdict};
 #[command(
     name = "sppy-attack",
     about = "Try to break a sppy server, or the sppy app, with hostile traffic. Only against your own.",
-    after_help = "The server attacks need an invite link of the server (sppy:// or sppys://). Some \
+    after_help = "The server attacks need an invite link of the server (sppys://). Some \
                   join the room: run them against a room you can spare."
 )]
 struct Cli {

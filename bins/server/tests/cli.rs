@@ -53,7 +53,7 @@ fn the_first_start_creates_the_tokens_and_prints_the_links() {
     assert!(saved.contains(addr.token.as_deref().unwrap()), "{link}\n{saved}");
     // Encrypted, pinning the certificate the server made and keeps next to the tokens.
     let cert = std::fs::read(dir.path().join("data/tls-cert.der")).unwrap();
-    assert!(addr.secure, "{link}");
+    assert!(link.starts_with("sppys://"), "{link}");
     assert_eq!(addr.pin, Some(sppy_common::link::cert_pin(&cert)), "{link}");
 }
 

@@ -136,7 +136,7 @@ over a local connection only. Compared with mpv:
    The list next to it picks the address in the link: one of this computer's
    addresses (LAN, VPN such as Tailscale) or the *Public address* from Settings.
 3. Friends paste the link into **Invite link**, enter a nickname and click **Connect**.
-   With ⚙ Settings → *Invite links* → **Register this app for sppy:// links**
+   With ⚙ Settings → *Invite links* → **Register this app for sppys:// links**
    (Linux, Windows), clicking such a link in a browser or messenger opens sppy with the
    link filled in; if sppy is already open, the link goes to that window. It never joins
    by itself.
@@ -310,7 +310,7 @@ suits a named volume (`-v sppy:/sppy`).
 
 ## Encryption
 
-Invite links are encrypted by default: `sppys://host:8740/<token>#<pin>`. The server (the
+Invite links are encrypted: `sppys://host:8740/<token>#<pin>`. The server (the
 app's own while hosting, or `sppy-server`) makes a certificate of its own on the first
 start and keeps it with its tokens; the part after `#` pins it. The app checks the
 server's certificate against the link, so no domain, certificate authority or proxy is
@@ -323,16 +323,15 @@ If the server's key may have leaked (its data folder was copied, say), `sppy-ser
 rotate-cert` makes a new certificate and prints the new links; restart the server, then
 hand them out: links with the old pin no longer connect. The tokens stay the same.
 
-Plain `sppy://` links (without TLS) still work on the same port: on a home network or
-over Tailscale they are fine, over the open internet the app shows *⚠ Not encrypted*. To
-hand them out while hosting from the app, tick ⚙ Settings → *Hosting* → *Copy invite
-links unencrypted (sppy://)*; for `sppy-server`, put `sppy://` into the public address:
-`public_address = "sppy://box:8740"`.
+Links are always encrypted. The plain `sppy://` links of sppy before 0.6.2 are refused:
+the app says so and asks for a new `sppys://` link. A `public_address = "sppy://box:8740"`
+left in `server.toml` gives encrypted links to `box:8740` (the server notes it under the
+links; write the address without `sppy://`).
 
-To take only encrypted links, untick *Accept unencrypted links (sppy://)* in the same card,
-or set `allow_unencrypted = false` in `server.toml`: a plain link is then refused, and
-the app tells its user to ask for a new, `sppys://` one. Behind a TLS proxy keep it on: the
-proxy connects to the server without encryption.
+`sppy-server` still takes unencrypted connections on the same port, for a TLS proxy in
+front of it (below), which connects to the server without encryption. Without a proxy,
+`allow_unencrypted = false` in `server.toml` refuses them. The app's own server
+(*Become host*) takes only encrypted ones.
 
 ### Behind a TLS proxy
 

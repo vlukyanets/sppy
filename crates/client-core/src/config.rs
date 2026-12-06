@@ -150,8 +150,6 @@ pub struct ClientConfig {
     /// Host put in invite links: a local IP or the public address (unset = best guess).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_host: Option<String>,
-    /// Copy invite links without encryption (`sppy://`), when the own server takes them.
-    pub invite_unencrypted: bool,
     /// Undocumented: how long to wait for an item's fingerprint before downloading or
     /// streaming it (a local copy may turn up); tests shorten it.
     #[doc(hidden)]
@@ -178,7 +176,6 @@ impl Default for ClientConfig {
             advanced: SyncParams::default(),
             host: ServerConfig::default(),
             invite_host: None,
-            invite_unencrypted: false,
             identify_wait_ms: DEFAULT_IDENTIFY_WAIT_MS,
             download_backoff_ms: Vec::new(),
         }
@@ -409,10 +406,11 @@ mod tests {
         missing(&all, &shown, "", &mut absent);
         // Lists of tables are shown as commented samples: an empty `media = []` next to an
         // uncommented [[host.media]] would be an error. The app's own server never lets
-        // its folders be changed over the network, so that setting is not one.
+        // its folders be changed over the network and takes only encrypted connections,
+        // so those settings are not ones.
         assert_eq!(
             absent,
-            ["host.allow_remote_media_changes", "host.media", "servers"],
+            ["host.allow_remote_media_changes", "host.allow_unencrypted", "host.media", "servers"],
             "settings not in the example"
         );
 
@@ -545,7 +543,7 @@ colour = "red"
             nickname: "bob".into(),
             mode: DeliveryMode::Preload,
             trusted_sites: vec!["example.org".into()],
-            servers: vec![SavedServer { address: "sppy://h:1/t".into() }],
+            servers: vec![SavedServer { address: "sppys://h:1/t".into() }],
             invite_host: Some("10.0.0.2".into()),
             prefetch_next: false,
             cache_limit_gb: 3,
@@ -598,7 +596,7 @@ colour = "red"
             mode: DeliveryMode::Preload,
             ..ClientConfig::default()
         };
-        c.servers.push(SavedServer { address: "sppy://h:1/t".into() });
+        c.servers.push(SavedServer { address: "sppys://h:1/t".into() });
         c.advanced.dead_band_ms = 120;
         c.host.media.push(sppy_common::config::MediaRoot { name: "M".into(), path: "/m".into() });
         c.save(&path).unwrap();

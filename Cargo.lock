@@ -4366,6 +4366,8 @@ dependencies = [
  "axum",
  "directories",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "if-addrs",
  "reqwest",
  "rustls",

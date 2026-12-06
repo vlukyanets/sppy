@@ -135,27 +135,54 @@ fn deep_library(depth: usize) -> LibraryNode {
     node
 }
 
-/// Listen on `listen` and treat every app that connects with the hostile script.
+/// Listen on `listen` and treat every app that connects with the hostile script. Over TLS
+/// with a certificate of its own, as the app joins only so.
 pub async fn fake_server(listen: SocketAddr) -> Result<()> {
     let listener = TcpListener::bind(listen).await?;
     let addr = listener.local_addr()?;
+    let (acceptor, pin) = tls()?;
     println!("A hostile sppy server is listening on {addr}.");
-    println!("In the sppy app, join with: sppy://{addr}/any-token");
+    println!("In the sppy app, join with: sppys://{addr}/any-token#{pin}");
     println!("Watch the app: it should not crash, hang or open any of the links by itself.");
     println!("Stop with Ctrl-C.");
     loop {
         let (tcp, peer) = listener.accept().await?;
+        let acceptor = acceptor.clone();
         tokio::spawn(async move {
-            if let Err(e) = treat(tcp).await {
+            let tls = match acceptor.accept(tcp).await {
+                Ok(tls) => tls,
+                Err(e) => return println!("[{peer}] TLS: {e}"),
+            };
+            if let Err(e) = treat(tls, peer).await {
                 println!("[{peer}] {e}");
             }
         });
     }
 }
 
-async fn treat(tcp: tokio::net::TcpStream) -> Result<()> {
-    let peer = tcp.peer_addr()?;
-    let mut ws = tokio_tungstenite::accept_async(tcp).await?;
+/// A new self-signed certificate, and its pin for the link.
+fn tls() -> Result<(tokio_rustls::TlsAcceptor, String)> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    let made = rcgen::generate_simple_self_signed(vec!["sppy".to_owned()])?;
+    let (cert, key) = (made.cert.der().to_vec(), made.signing_key.serialize_der());
+    let pin = sppy_common::link::cert_pin(&cert);
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(cert)],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+        )?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok((tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config)), pin))
+}
+
+async fn treat(
+    tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    peer: SocketAddr,
+) -> Result<()> {
+    let mut ws = tokio_tungstenite::accept_async(tls).await?;
     let hello = ws.next().await;
     println!("[{peer}] the app says: {:?}", hello.map(|m| m.map(|m| m.to_string())).transpose()?);
     let welcome = Welcome {

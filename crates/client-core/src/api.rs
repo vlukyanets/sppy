@@ -15,7 +15,7 @@ use crate::config::{ClientConfig, DeliveryMode};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
-    /// Join with an invite link (`sppy://host:port/<token>`).
+    /// Join with an invite link (`sppys://host:port/<token>#<pin>`).
     Connect {
         address: String,
         nickname: String,
@@ -27,7 +27,8 @@ pub enum UiCommand {
         listen: std::net::SocketAddr,
         host_token: String,
         nickname: String,
-        pin: Option<String>,
+        /// The server's certificate: the app reaches its own server over TLS too.
+        pin: String,
     },
     Disconnect,
     Play,

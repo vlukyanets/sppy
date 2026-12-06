@@ -79,6 +79,8 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
 #[derive(Clone)]
 pub struct Target {
     pub addr: ServerAddress,
+    /// Over TLS, as every link is; off only for [`Target::plain`].
+    pub secure: bool,
     /// The token in the link given with `--link`.
     pub token: String,
 }
@@ -87,17 +89,18 @@ impl Target {
     pub fn parse(link: &str) -> Result<Target> {
         let addr = sppy_common::link::parse_address(link).map_err(|e| anyhow!("{link}: {e}"))?;
         let token = addr.token.clone().ok_or_else(|| anyhow!("the link has no token"))?;
-        Ok(Target { addr, token })
+        Ok(Target { addr, secure: true, token })
     }
 
     pub fn host_port(&self) -> String {
         format!("{}:{}", self.addr.host, self.addr.port)
     }
 
-    /// The same server, as a plain (`sppy://`) link.
+    /// The same server without TLS, as a proxy in front of it, or an app before 0.6.2
+    /// with an `sppy://` link, connects.
     pub fn plain(&self) -> Target {
         let mut t = self.clone();
-        t.addr.secure = false;
+        t.secure = false;
         t.addr.pin = None;
         t
     }
@@ -109,7 +112,7 @@ impl Target {
     /// TCP, with TLS on top when the link is encrypted.
     pub async fn stream(&self) -> Result<Box<dyn Stream>> {
         let tcp = self.tcp().await?;
-        if !self.addr.secure {
+        if !self.secure {
             return Ok(Box::new(tcp));
         }
         let name = ServerName::try_from(self.addr.host.clone())
@@ -120,9 +123,11 @@ impl Target {
 
     /// The WebSocket handshake only.
     pub async fn ws(&self) -> Result<Ws, tokio_tungstenite::tungstenite::Error> {
-        let connector =
-            self.addr.secure.then(|| tokio_tungstenite::Connector::Rustls(tls_config()));
-        let url = self.addr.ws_url();
+        let connector = self.secure.then(|| tokio_tungstenite::Connector::Rustls(tls_config()));
+        let url = match self.secure {
+            true => self.addr.ws_url(),
+            false => format!("ws://{}/ws", self.host_port()),
+        };
         let (ws, _) =
             tokio_tungstenite::connect_async_tls_with_config(url, None, false, connector).await?;
         Ok(ws)
