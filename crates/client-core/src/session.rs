@@ -130,6 +130,8 @@ pub(crate) struct Session<L: PlayerLauncher> {
     allowed_links: std::collections::HashSet<ItemId>,
     /// The user closed the player: do not reopen it on reconnect.
     player_closed_by_user: bool,
+    /// The item the room was last told I have no player for (see [`Session::tell_no_player`]).
+    no_player_told: Option<ItemId>,
     /// When the jump in [`Snapshot::undo_seek`] happened (local time).
     undo_since: u64,
     /// I took a jump back to this position: its own notice offers no undo.
@@ -206,6 +208,7 @@ impl<L: PlayerLauncher> Session<L> {
             overrides: Default::default(),
             allowed_links: Default::default(),
             player_closed_by_user: false,
+            no_player_told: None,
             undo_since: 0,
             undoing: None,
         }
@@ -489,10 +492,14 @@ impl<L: PlayerLauncher> Session<L> {
                 }
                 self.session_token = Some(welcome.session_token);
                 self.awaiting = None;
+                // A new participant on the server knows nothing of my player yet, and a word
+                // sent while the connection was down may be lost: tell it again.
+                self.no_player_told = None;
                 if self.player.is_none() {
                     if !self.player_closed_by_user {
                         self.ensure_player().await;
                     }
+                    self.tell_no_player();
                 } else {
                     // Media URLs carry the session token: a new session invalidates them.
                     if token_changed && (self.media.token.is_some() || self.media.downloading) {
@@ -659,8 +666,12 @@ impl<L: PlayerLauncher> Session<L> {
 
     /// Load the room's current item if the player has something else.
     async fn apply_playback(&mut self) {
+        if self.player.is_none() {
+            self.tell_no_player();
+            return;
+        }
         let wanted = self.current_item_id();
-        if wanted == self.media.item || self.player.is_none() {
+        if wanted == self.media.item {
             return;
         }
         self.cancel_stale_download(wanted);
@@ -1176,6 +1187,7 @@ impl<L: PlayerLauncher> Session<L> {
         match self.launcher.launch().await {
             Ok(p) => {
                 self.player = Some(p);
+                self.no_player_told = None;
                 self.snap.player_open = true;
                 self.last_exit_code = None;
                 self.media = MediaState::default();
@@ -1188,11 +1200,26 @@ impl<L: PlayerLauncher> Session<L> {
                 self.emit(UiEvent::PlayerUnavailable(format!(
                     "{player} not found ({path}): install {player} or set its path in Settings"
                 )));
+                self.tell_no_player();
             }
             Err(e) => {
                 self.snap.player_open = false;
                 self.emit(UiEvent::PlayerUnavailable(format!("Cannot start the player: {e}")));
+                self.tell_no_player();
             }
+        }
+    }
+
+    /// Without a player, tell the room so for the current item, once: otherwise the
+    /// server counts me as loading it, and every start waits for me.
+    fn tell_no_player(&mut self) {
+        if self.player.is_some() || self.conn.is_none() {
+            return;
+        }
+        let Some(item_id) = self.current_item_id() else { return };
+        if self.no_player_told != Some(item_id) {
+            self.no_player_told = Some(item_id);
+            self.send(ClientMsg::SetStatus { item_id, status: MediaStatus::PlayerClosed });
         }
     }
 
@@ -1201,6 +1228,7 @@ impl<L: PlayerLauncher> Session<L> {
         self.snap.player_open = false;
         if let Some(item_id) = self.media.item {
             self.send(ClientMsg::SetStatus { item_id, status: MediaStatus::PlayerClosed });
+            self.no_player_told = Some(item_id);
         }
         self.media = MediaState::default();
     }

@@ -4,8 +4,8 @@ mod support;
 use std::time::Duration;
 
 use common::*;
-use sppy_client_core::api::{UiCommand, UiEvent};
-use sppy_player::fake::FakeConfig;
+use sppy_client_core::api::{ConnState, UiCommand, UiEvent, spawn_client};
+use sppy_player::fake::{FakeConfig, FakeLauncher};
 use support::*;
 
 fn slow() -> FakeConfig {
@@ -160,5 +160,33 @@ async fn with_the_ready_check_the_start_waits_for_everyone_to_press_ready() {
     assert!(!is_playing(&a), "b has not pressed Ready");
     b.send(UiCommand::SetReady(true));
     eventually("the room started", 5, || is_playing(&a) && is_playing(&b)).await;
+    server.shutdown().await;
+}
+
+/// Someone whose player cannot start (not installed) is not waited for at every start:
+/// the room learns there is no player, as when it was closed.
+#[tokio::test]
+async fn a_participant_without_a_player_does_not_hold_up_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let a = host(&server, FakeConfig::default()).await;
+    let launcher = FakeLauncher::new(FakeConfig::default());
+    launcher.set_not_installed(true);
+    let b = spawn_client(config("bob"), launcher);
+    let address =
+        format!("sppys://{}/{}#{}", server.local_addr, server.invite_token(), server.cert_pin);
+    b.commands.send(UiCommand::Connect { address, nickname: "bob".into() }).unwrap();
+    eventually("bob is in", 5, || snap(&b).connection == ConnState::Connected).await;
+    a.send(UiCommand::PlaylistAdd(vec![url("u1")]));
+    a.send(UiCommand::Play);
+    eventually("the room started without bob", 5, || is_playing(&a)).await;
+    eventually("everyone sees bob has no player", 5, || {
+        snap(&a.handle).room.is_some_and(|r| {
+            r.participants
+                .iter()
+                .any(|p| p.nickname == "bob" && p.status == sppy_proto::MediaStatus::PlayerClosed)
+        })
+    })
+    .await;
     server.shutdown().await;
 }
