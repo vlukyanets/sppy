@@ -5,8 +5,8 @@
 #   Windows  %APPDATA%\sppy\config\client.toml
 #   $SPPY_HOME/config/client.toml when SPPY_HOME is set
 #
-# Everything here can be changed in ⚙ Settings, which writes only what differs from the
-# defaults; you do not need this file. Settings the app does not know are ignored and
+# All but the sync thresholds under [advanced] can be changed in ⚙ Settings, which writes
+# only what differs from the defaults; you need this file only for those. Settings the app does not know are ignored and
 # named in its log; sync thresholds out of their limits fall back to the defaults.
 
 # How others see you in a room (1 to 32 characters).
@@ -80,7 +80,7 @@ path = ""
 # More yt-dlp options in their long form, e.g. ["--cookies-from-browser", "firefox"].
 options = []
 
-# Sync thresholds (⚙ Settings → Advanced sync settings). Times in milliseconds.
+# Sync thresholds; only the dead band is also in ⚙ Settings → Sync. Times in milliseconds.
 [advanced]
 # Drifts below this are left alone. Bluetooth headphones: 300-400 (see the README).
 dead_band_ms = 100

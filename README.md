@@ -382,12 +382,13 @@ pause was made on: a player more than 40 ms away jumps there once (*Pause band*)
 - **Speed up or slow down** (default) — a few percent faster or slower until it is back
   (the pitch stays); a jump only when it is more than 1.5 s off.
 - **Jump** — no change of tempo; the player jumps to the room once it is half a second off
-  (*Jump threshold* in the advanced sync settings). Players that cannot change speed
+  (`jump_threshold_ms` in `client.toml`). Players that cannot change speed
   always do this.
 - **Leave my player alone** — sppy opens the items but does not play, pause or move your
   player, and what you do in it does not reach the room.
 
-The thresholds are under *Advanced sync settings*. Values in `client.toml` that are out of
+Of the thresholds only *Dead band* is in ⚙ Settings → *Sync*; the others are set in
+`client.toml` (`[advanced]`). Values there that are out of
 their limits or contradict each other are set back to their defaults on start, and the app
 says which. Settings it does not know (a typo, a name from an older version) are ignored and
 named in the log: `unknown setting player.path ignored`. Every setting, with its default
@@ -409,10 +410,10 @@ ahead puts you level with the others.
 late, and the player holds the picture back by as much so that the two match. After every
 start and every jump your player is then about 250 ms behind the room, shows a drift of
 −250 ms or so next to your name and spends the next 10–15 seconds catching up. To let it
-be, raise *Dead band* in ⚙ Settings → *Advanced sync settings* to 300–400 ms: you stay
+be, raise *Dead band* in ⚙ Settings → *Sync* to 300–400 ms: you stay
 about a quarter of a second behind the others, which is hard to notice, and the player
-no longer changes speed at the start of each item. *Dead band* must stay below *Jump
-threshold* (500 ms) and *Seek threshold* (1500 ms). An offset does not help here: once the
+no longer changes speed at the start of each item. *Dead band* must stay below the jump
+threshold (500 ms) and the seek threshold (1500 ms); the field names the range. An offset does not help here: once the
 player has caught up, picture and sound are already level with the room.
 
 The host decides what the room does when someone's player falls behind while it plays

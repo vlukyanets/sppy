@@ -46,26 +46,6 @@ pub fn signed(text: &str, unit: &str, max: i64) -> Result<i64, String> {
     Ok(v)
 }
 
-/// Percent (a dot or a comma for fractions) as a fraction from `min` to `max`:
-/// `8` → 0.08.
-pub fn percent(text: &str, (min, max): (f64, f64)) -> Result<f64, String> {
-    let text = strip_unit(text, "%").replace(',', ".");
-    if text.is_empty() {
-        return Err("Enter a number".into());
-    }
-    let v: f64 = text.parse().map_err(|_| "Enter a number".to_owned())?;
-    let v = v / 100.0;
-    if !v.is_finite() || !(min..=max).contains(&v) {
-        return Err(format!("From {} to {}", percent_text(min), percent_text(max)));
-    }
-    Ok(v)
-}
-
-/// A fraction as the percent shown in a field: 0.08 → `8`, 0.025 → `2.5`.
-pub fn percent_text(fraction: f64) -> String {
-    format!("{}", (fraction * 1000.0).round() / 10.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,18 +75,5 @@ mod tests {
         assert_eq!(signed("1.5", "ms", 1000), Err("Enter a whole number".into()));
         assert_eq!(signed("-1001", "ms", 1000), Err("From -1000 to 1000".into()));
         assert_eq!(signed("99999999999999999999", "ms", 1000), Err("From -1000 to 1000".into()));
-    }
-
-    #[test]
-    fn percents_become_fractions() {
-        assert_eq!(percent("8", (0.01, 0.5)), Ok(0.08));
-        assert_eq!(percent("2,5 %", (0.0, 0.2)), Ok(0.025));
-        assert_eq!(percent("2.5%", (0.0, 0.2)), Ok(0.025));
-        assert_eq!(percent("0.08", (0.01, 0.5)), Err("From 1 to 50".into()));
-        assert_eq!(percent("NaN", (0.0, 0.2)), Err("From 0 to 20".into()));
-        assert_eq!(percent("fast", (0.0, 0.2)), Err("Enter a number".into()));
-        assert_eq!(percent_text(0.08), "8");
-        assert_eq!(percent_text(0.025), "2.5");
-        assert_eq!(percent_text(0.0), "0");
     }
 }

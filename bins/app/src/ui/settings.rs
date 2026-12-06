@@ -4,10 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use sppy_client_core::api::{ClientHandle, ServerFolders, Snapshot, UiCommand};
-use sppy_client_core::config::{
-    CatchUp, MAX_SPEED_CORRECTION_RANGE, MIN_SPEED_CORRECTION_RANGE, MsField, PlayerConfig,
-    SyncParams, YtDlpConfig,
-};
+use sppy_client_core::config::{CatchUp, MsField, PlayerConfig, SyncParams, YtDlpConfig};
 use sppy_client_core::netaddr;
 use sppy_common::folders;
 use sppy_player::any::PlayerKind;
@@ -99,24 +96,6 @@ fn ms_field(
     );
 }
 
-fn percent_field(
-    ui: &mut egui::Ui,
-    label: &'static str,
-    drafts: &mut HashMap<&'static str, Draft>,
-    value: &mut f64,
-    range: (f64, f64),
-) {
-    number_field(
-        ui,
-        label,
-        drafts,
-        value,
-        numbers::percent_text,
-        |t| numbers::percent(t, range),
-        "%",
-    );
-}
-
 /// My player's offset from the room, signed.
 fn offset_field(ui: &mut egui::Ui, drafts: &mut HashMap<&'static str, Draft>, value: &mut i64) {
     let max = sppy_client_core::config::MAX_OFFSET_MS;
@@ -144,24 +123,18 @@ fn unencrypted_links(ui: &mut egui::Ui, accept: &mut bool, copy: &mut bool) {
         );
 }
 
-/// One text field per sync threshold.
-fn advanced_sync(ui: &mut egui::Ui, drafts: &mut HashMap<&'static str, Draft>, a: &mut SyncParams) {
-    form(ui, "sync", |ui| {
-        for f in MsField::ALL {
-            ms_field(ui, f.label(), drafts, f.get_mut(a), f.limits());
-            ui.end_row();
-        }
-        let (min, max) = (MIN_SPEED_CORRECTION_RANGE, MAX_SPEED_CORRECTION_RANGE);
-        percent_field(ui, "Min speed correction", drafts, &mut a.min_speed_correction, min);
-        ui.end_row();
-        percent_field(ui, "Max speed correction", drafts, &mut a.max_speed_correction, max);
-        ui.end_row();
-    });
-    theme::muted(
-        ui,
-        "Jump threshold is used when catching up by jumps; the dead band and the speed \
-         settings when catching up by speed.",
-    );
+/// The one sync threshold in the window: the drift left alone (Bluetooth headphones want
+/// more, see the README). The others are only in client.toml; the range named here keeps
+/// the dead band between them.
+fn dead_band_field(
+    ui: &mut egui::Ui,
+    drafts: &mut HashMap<&'static str, Draft>,
+    p: &mut SyncParams,
+) {
+    let (lowest, _) = MsField::DeadBand.limits();
+    let min = lowest.max(p.speed_exit_ms + 1);
+    let max = p.seek_threshold_ms.min(p.jump_threshold_ms).saturating_sub(1);
+    ms_field(ui, MsField::DeadBand.label(), drafts, &mut p.dead_band_ms, (min, Some(max)));
 }
 
 /// Why Save is off: a field with text that is no valid value, or thresholds that break
@@ -175,7 +148,7 @@ fn save_blocker(
         return Some("Fix the values in red to save.".into());
     }
     let problem = advanced.problems().into_iter().next()?;
-    Some(format!("Advanced sync settings: {}", problem.message))
+    Some(format!("Sync settings: {}", problem.message))
 }
 
 /// "Reset to defaults", asked once more in place; whether the reset was confirmed.
@@ -657,9 +630,15 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                      screen that shows everything late. Nobody else is shifted.",
                 );
                 ui.add_space(4.0);
-                ui.collapsing("Advanced sync settings", |ui| {
-                    advanced_sync(ui, &mut app.ui.number_drafts, &mut c.advanced);
+                form(ui, "sync", |ui| {
+                    dead_band_field(ui, &mut app.ui.number_drafts, &mut c.advanced);
+                    ui.end_row();
                 });
+                theme::muted(
+                    ui,
+                    "Drifts below the dead band are left alone. With Bluetooth headphones \
+                     300-400 ms keeps the player from speeding up after every start.",
+                );
             });
 
             if app.updater.is_some() {
@@ -688,7 +667,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     theme::muted(
                         ui,
                         "Folders, languages, catching up and the offset apply on Save; \
-                         advanced sync and hosting on the next start.",
+                         the dead band and hosting on the next start.",
                     );
                 }
             });
@@ -836,12 +815,12 @@ mod tests {
         params: SyncParams,
     }
 
-    fn advanced() -> Harness<'static, Sync> {
+    fn sync() -> Harness<'static, Sync> {
         let state = Sync { drafts: HashMap::new(), params: SyncParams::default() };
         let mut h = Harness::builder().with_size([520.0, 480.0]).build_ui_state(
             |ui, s: &mut Sync| {
                 theme::apply(ui.ctx());
-                theme::card(ui, "Sync", None, |ui| advanced_sync(ui, &mut s.drafts, &mut s.params));
+                form(ui, "sync", |ui| dead_band_field(ui, &mut s.drafts, &mut s.params));
             },
             state,
         );
@@ -1003,20 +982,17 @@ mod tests {
     }
 
     #[test]
-    fn thresholds_are_text_fields_not_drag_values() {
-        let h = advanced();
+    fn only_the_dead_band_is_shown_as_a_text_field() {
+        let h = sync();
         assert_eq!(h.query_all_by_role(Role::SpinButton).count(), 0, "no drag values");
-        assert_eq!(h.query_all_by_role(Role::TextInput).count(), MsField::ALL.len() + 2);
-        for f in MsField::ALL {
-            let value = f.get(&SyncParams::default()).to_string();
-            assert_eq!(field(&h, f.label()).value().as_deref(), Some(value.as_str()));
-        }
-        assert_eq!(field(&h, "Max speed correction").value().as_deref(), Some("8"));
+        assert_eq!(h.query_all_by_role(Role::TextInput).count(), 1);
+        assert_eq!(field(&h, "Dead band").value().as_deref(), Some("100"));
+        assert!(h.query_by_label("Settle time").is_none(), "the rest only in client.toml");
     }
 
     #[test]
     fn a_typo_keeps_the_value_and_blocks_save() {
-        let mut h = advanced();
+        let mut h = sync();
         let dead_band = field(&h, "Dead band");
         dead_band.focus();
         dead_band.type_text("x");
@@ -1029,29 +1005,24 @@ mod tests {
         );
     }
 
+    /// The thresholds it must stay between are not shown, so the field names the range.
     #[test]
-    fn a_valid_value_is_taken_and_a_conflict_named() {
-        let mut h = advanced();
-        let exit = field(&h, "Speed correction exit");
-        exit.focus();
-        exit.type_text("0");
+    fn the_dead_band_stays_between_the_hidden_thresholds() {
+        let mut h = sync();
+        let dead_band = field(&h, "Dead band");
+        dead_band.focus();
+        dead_band.type_text("0");
         h.run();
-        assert_eq!(h.state().params.speed_exit_ms, 300);
-        assert_eq!(
-            save_blocker(&h.state().drafts, &h.state().params, "").as_deref(),
-            Some("Advanced sync settings: Speed correction exit must be below the dead band.")
-        );
-    }
-
-    #[test]
-    fn a_value_over_its_limit_names_the_limit() {
-        let mut h = advanced();
-        let settle = field(&h, "Settle time");
-        settle.focus();
-        settle.type_text("00");
+        h.get_by_label("From 31 to 499");
+        assert_eq!(h.state().params.dead_band_ms, 100);
+        assert!(save_blocker(&h.state().drafts, &h.state().params, "").is_some());
+        h.state_mut().drafts.get_mut("Dead band").expect("typed into").text.clear();
         h.run();
-        h.get_by_label("From 0 to 10000");
-        assert_eq!(h.state().params.settle_ms, 1000);
+        field(&h, "Dead band").type_text("400");
+        h.run();
+        assert_eq!(h.state().params.dead_band_ms, 400, "the Bluetooth value of the README");
+        assert!(h.query_by_label("From 31 to 499").is_none());
+        assert_eq!(save_blocker(&h.state().drafts, &h.state().params, ""), None);
     }
 
     fn offset() -> Harness<'static, (HashMap<&'static str, Draft>, i64)> {
