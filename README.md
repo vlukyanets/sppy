@@ -375,7 +375,9 @@ out: without one, sppy uses 8740.
 ## Keeping in sync
 
 The server keeps the room's position; each player follows it. Drifts under 100 ms are left
-alone. ⚙ Settings → *Catching up* picks how your player gets back when it drifts further:
+alone while the room plays. When it pauses, everyone's picture is brought to the frame the
+pause was made on: a player more than 40 ms away jumps there once (*Pause band*).
+⚙ Settings → *Catching up* picks how your player gets back when it drifts further:
 
 - **Speed up or slow down** (default) — a few percent faster or slower until it is back
   (the pitch stays); a jump only when it is more than 1.5 s off.

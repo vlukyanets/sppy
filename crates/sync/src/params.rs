@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 pub struct SyncParams {
     /// No correction below this drift.
     pub dead_band_ms: u64,
+    /// While paused, one seek closes a drift above this (frames apart show on a still
+    /// picture); more would chase the frame the player lands on. Above the dead band it
+    /// changes nothing: a drift that large is sought anyway.
+    pub pause_band_ms: u64,
     /// An active speed correction ends below this drift (hysteresis).
     pub speed_exit_ms: u64,
     /// Maximum relative speed change, e.g. 0.08 = ±8 %.
@@ -42,6 +46,7 @@ impl Default for SyncParams {
     fn default() -> Self {
         SyncParams {
             dead_band_ms: 100,
+            pause_band_ms: 40,
             speed_exit_ms: 30,
             max_speed_correction: 0.08,
             min_speed_correction: 0.02,
@@ -59,6 +64,7 @@ impl Default for SyncParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MsField {
     DeadBand,
+    PauseBand,
     SpeedExit,
     Horizon,
     SeekThreshold,
@@ -69,8 +75,9 @@ pub enum MsField {
 }
 
 impl MsField {
-    pub const ALL: [MsField; 8] = [
+    pub const ALL: [MsField; 9] = [
         MsField::DeadBand,
+        MsField::PauseBand,
         MsField::SpeedExit,
         MsField::Horizon,
         MsField::SeekThreshold,
@@ -84,6 +91,7 @@ impl MsField {
     pub fn key(self) -> &'static str {
         match self {
             MsField::DeadBand => "dead_band_ms",
+            MsField::PauseBand => "pause_band_ms",
             MsField::SpeedExit => "speed_exit_ms",
             MsField::Horizon => "horizon_ms",
             MsField::SeekThreshold => "seek_threshold_ms",
@@ -98,6 +106,7 @@ impl MsField {
     pub fn label(self) -> &'static str {
         match self {
             MsField::DeadBand => "Dead band",
+            MsField::PauseBand => "Pause band",
             MsField::SpeedExit => "Speed correction exit",
             MsField::Horizon => "Speed correction horizon",
             MsField::SeekThreshold => "Seek threshold",
@@ -115,6 +124,7 @@ impl MsField {
     pub fn limits(self) -> (u64, Option<u64>) {
         match self {
             MsField::DeadBand => (10, None),
+            MsField::PauseBand => (10, None),
             MsField::SpeedExit => (0, None),
             MsField::Horizon => (1_000, None),
             MsField::SeekThreshold => (100, Some(30_000)),
@@ -128,6 +138,7 @@ impl MsField {
     pub fn get(self, p: &SyncParams) -> u64 {
         match self {
             MsField::DeadBand => p.dead_band_ms,
+            MsField::PauseBand => p.pause_band_ms,
             MsField::SpeedExit => p.speed_exit_ms,
             MsField::Horizon => p.horizon_ms,
             MsField::SeekThreshold => p.seek_threshold_ms,
@@ -141,6 +152,7 @@ impl MsField {
     pub fn get_mut(self, p: &mut SyncParams) -> &mut u64 {
         match self {
             MsField::DeadBand => &mut p.dead_band_ms,
+            MsField::PauseBand => &mut p.pause_band_ms,
             MsField::SpeedExit => &mut p.speed_exit_ms,
             MsField::Horizon => &mut p.horizon_ms,
             MsField::SeekThreshold => &mut p.seek_threshold_ms,

@@ -49,6 +49,9 @@ pub struct DriftController {
     reseeks: u32,
     commanded_speed: Option<f64>,
     last_pause_cmd: Option<(bool, u64)>,
+    /// The paused room position the player was sought to within the pause band: it may
+    /// land a frame away, which is left as it is.
+    paused_aligned_to: Option<u64>,
 }
 
 impl DriftController {
@@ -66,6 +69,7 @@ impl DriftController {
             reseeks: 0,
             commanded_speed: None,
             last_pause_cmd: None,
+            paused_aligned_to: None,
         }
     }
 
@@ -146,12 +150,16 @@ impl DriftController {
             if (current_speed - target.room_speed).abs() > SPEED_EPS {
                 self.set_speed(target.room_speed, &mut out);
             }
-            if abs > self.p.dead_band_ms {
+            let fine =
+                abs > self.p.pause_band_ms && self.paused_aligned_to != Some(target.position_ms);
+            if abs > self.p.dead_band_ms || fine {
                 out.push(Correction::Seek { position_ms: target.position_ms });
                 self.settle_until = now_ms.saturating_add(self.p.settle_ms);
+                self.paused_aligned_to = Some(target.position_ms);
             }
             return out;
         }
+        self.paused_aligned_to = None;
 
         if let Some(after) = self.room_comes_back_ms
             && drift < -i64::try_from(after).unwrap_or(i64::MAX)

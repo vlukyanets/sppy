@@ -84,6 +84,9 @@ options = []
 [advanced]
 # Drifts below this are left alone. Bluetooth headphones: 300-400 (see the README).
 dead_band_ms = 100
+# While paused, a drift above this is closed by one seek (no more: a still picture
+# stands on whole frames).
+pause_band_ms = 40
 # A speed correction stops once the drift is below this.
 speed_exit_ms = 30
 # Largest and smallest speed change while correcting (0.08 = ±8 %).

@@ -126,7 +126,43 @@ fn paused_room_seeks_on_drift() {
         ctl().update(0, &t, &paused(10_200)),
         vec![Correction::Seek { position_ms: 10_000 }]
     );
-    assert!(ctl().update(0, &t, &paused(10_050)).is_empty());
+    assert!(ctl().update(0, &t, &paused(10_030)).is_empty());
+}
+
+/// Paused, a picture a few frames off the others shows: one seek brings it to the room's
+/// moment. Only one: a paused player stands on whole frames (42 ms at 24 fps) and may
+/// land a frame away, and seeking again would never end.
+#[test]
+fn paused_a_small_drift_is_closed_by_one_seek() {
+    let band = SyncParams::default().pause_band_ms;
+    assert_eq!(band, 40);
+    let t = Target { position_ms: 10_000, playing: false, room_speed: 1.0 };
+    let paused = |pos| Observed { position_ms: pos, paused: true, speed: 1.0 };
+    let mut k = ctl();
+    assert!(k.update(0, &t, &paused(10_000 + band)).is_empty());
+    assert_eq!(k.update(0, &t, &paused(10_070)), vec![Correction::Seek { position_ms: 10_000 }]);
+    // It landed a frame off: left there.
+    assert!(k.update(2_000, &t, &paused(10_042)).is_empty());
+    assert!(k.update(4_000, &t, &paused(9_958)).is_empty());
+    // Far off again (frames stepped in the player): beyond the dead band, sought as before.
+    assert_eq!(
+        k.update(6_000, &t, &paused(10_300)),
+        vec![Correction::Seek { position_ms: 10_000 }]
+    );
+    // A pause somewhere else gets its own seek, and so does the same moment paused again
+    // after playing.
+    let elsewhere = Target { position_ms: 20_000, ..t };
+    assert_eq!(
+        k.update(8_000, &elsewhere, &paused(20_060)),
+        vec![Correction::Seek { position_ms: 20_000 }]
+    );
+    let playing = Target { playing: true, ..elsewhere };
+    k.update(10_000, &playing, &Observed { position_ms: 20_000, paused: false, speed: 1.0 });
+    k.update(12_000, &elsewhere, &paused(20_000));
+    assert_eq!(
+        k.update(14_000, &elsewhere, &paused(20_060)),
+        vec![Correction::Seek { position_ms: 20_000 }]
+    );
 }
 
 #[test]
