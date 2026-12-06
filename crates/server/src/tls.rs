@@ -1,7 +1,7 @@
 //! The server's own TLS. A self-signed certificate, made on the first start and kept in
 //! the data directory, that invite links pin (`sppys://…/<token>#<pin>`): encrypted
-//! without a domain, a certificate authority or a proxy. Plain connections share the
-//! port (LAN links, a TLS proxy in front): the first byte tells them apart.
+//! without a domain, a certificate authority or a proxy. Every connection is encrypted:
+//! a TLS proxy in front connects with TLS as well.
 
 use std::collections::HashMap;
 use std::io;
@@ -16,13 +16,12 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio_rustls::server::TlsStream;
 
 use crate::ServerError;
 
 const CERT_FILE: &str = "tls-cert.der";
 const KEY_FILE: &str = "tls-key.der";
-/// A TLS record starts with this byte (handshake); HTTP starts with a letter.
-const TLS_HANDSHAKE: u8 = 0x16;
 /// A connection that sends nothing, or does not finish the handshake, is dropped.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Connections open at once, whoever they are from: the server keeps file handles for
@@ -81,10 +80,6 @@ fn server_tls(cert: Vec<u8>, key: Vec<u8>) -> Result<ServerTls, ServerError> {
     Ok(ServerTls { acceptor: tokio_rustls::TlsAcceptor::from(Arc::new(config)), pin })
 }
 
-/// A plain or a TLS connection, as the HTTP server sees it.
-pub trait Conn: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Conn for T {}
-
 /// How many connections are open, in all and per address; a connection counts until its
 /// socket closes (also after a WebSocket upgrade).
 struct Counts {
@@ -129,10 +124,8 @@ impl Drop for Place {
 
 /// A connection that holds its place while its socket is open.
 pub struct Counted {
-    io: Box<dyn Conn>,
+    io: TlsStream<TcpStream>,
     _place: Place,
-    /// It came with TLS (an `sppys://` link), not plain.
-    pub encrypted: bool,
 }
 
 impl AsyncRead for Counted {
@@ -175,8 +168,7 @@ impl AsyncWrite for Counted {
     }
 }
 
-/// Hands the HTTP server connections that are ready: TLS ones after their handshake,
-/// which runs in its own task so that a slow client holds up nobody. Beyond
+/// Hands the HTTP server connections once their TLS handshake is done, which runs in its own task so that a slow client holds up nobody. Beyond
 /// [`MAX_CONNECTIONS`], or `max_per_ip` from one address, new connections are closed
 /// at once.
 pub struct Listener {
@@ -218,8 +210,8 @@ impl Listener {
                 let (tx, acceptor) = (tx.clone(), acceptor.clone());
                 tokio::spawn(async move {
                     match tokio::time::timeout(HANDSHAKE_TIMEOUT, open(stream, acceptor)).await {
-                        Ok(Ok((io, encrypted))) => {
-                            let conn = Counted { io, _place: place, encrypted };
+                        Ok(Ok(io)) => {
+                            let conn = Counted { io, _place: place };
                             let _ = tx.send((conn, peer)).await;
                         }
                         Ok(Err(e)) => tracing::debug!("connection from {peer} dropped: {e}"),
@@ -232,24 +224,16 @@ impl Listener {
     }
 }
 
-/// The connection ready for HTTP, and whether it is encrypted.
+/// The connection ready for HTTP. Anything but a TLS handshake fails it.
 async fn open(
     stream: TcpStream,
     acceptor: tokio_rustls::TlsAcceptor,
-) -> io::Result<(Box<dyn Conn>, bool)> {
+) -> io::Result<TlsStream<TcpStream>> {
     // Small control messages must not wait for Nagle's algorithm.
     if let Err(e) = stream.set_nodelay(true) {
         tracing::debug!("cannot set TCP_NODELAY: {e}");
     }
-    let mut first = [0u8; 1];
-    if stream.peek(&mut first).await? == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    if first[0] == TLS_HANDSHAKE {
-        Ok((Box::new(acceptor.accept(stream).await?), true))
-    } else {
-        Ok((Box::new(stream), false))
-    }
+    acceptor.accept(stream).await
 }
 
 impl Listener {

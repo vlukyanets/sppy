@@ -540,20 +540,15 @@ pub async fn media(t: &Target) -> Result<Report> {
     Ok(r)
 }
 
-/// Whether the server takes unencrypted connections.
+/// Whether the server serves anything without TLS: it must not.
 pub async fn plain(t: &Target) -> Result<Report> {
-    let mut r = Report::new("plain", "an unencrypted connection (a TLS proxy, or an app before 0.6.2)");
-    let plain = t.plain();
-    match plain.ws().await {
-        Ok(_) => {
-            r.info("the server takes unencrypted connections (allow_unencrypted = true)");
+    let mut r = Report::new("plain", "a WebSocket without TLS");
+    match t.plain().ws().await {
+        Ok(_) => r.weak("the server takes unencrypted connections"),
+        Err(e) => {
+            r.line(format!("refused: {e}"));
+            r.ok("nothing without TLS");
         }
-        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
-            let says = resp.headers().contains_key(sppy_common::link::ENCRYPTION_REQUIRED_HEADER);
-            r.line(format!("answered {} (says encryption is required: {says})", resp.status()));
-            r.ok("unencrypted connections are refused");
-        }
-        Err(e) => r.info(format!("could not connect plainly: {e}")),
     }
     Ok(r)
 }

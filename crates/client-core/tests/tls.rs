@@ -80,36 +80,11 @@ async fn a_link_pinning_another_certificate_does_not_connect() {
     server.shutdown().await;
 }
 
-/// An unencrypted link of an app before 0.6.2 is refused before anything goes out, with
-/// what to do instead.
+/// The host gets into its own server over TLS, pinning its certificate.
 #[tokio::test]
-async fn a_plain_link_is_refused_with_a_reason() {
+async fn the_host_joins_its_own_server_over_tls() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
-    let h = spawn_client(config("guest"), FakeLauncher::new(FakeConfig::default()));
-    let mut events = h.subscribe_events();
-    let address = format!("sppy://{}/{}", server.local_addr, server.invite_token());
-    h.commands.send(UiCommand::Connect { address, nickname: "guest".into() }).unwrap();
-    let said = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if let Ok(UiEvent::Error(text)) = events.recv().await {
-                return text;
-            }
-        }
-    })
-    .await
-    .expect("the app says why");
-    assert!(said.contains("sppys://"), "{said}");
-    assert_eq!(snap(&h).connection, ConnState::Idle, "nothing was tried");
-    server.shutdown().await;
-}
-
-/// The app's own server takes only encrypted connections: the host gets in over TLS.
-#[tokio::test]
-async fn the_host_joins_an_encrypted_only_server_of_its_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let server =
-        start_server(dir.path(), ServerConfig { allow_unencrypted: false, ..test_config() }).await;
     let h = spawn_client(config("host"), FakeLauncher::new(FakeConfig::default()));
     h.commands
         .send(UiCommand::BecomeHostConnect {

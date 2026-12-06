@@ -21,8 +21,8 @@ pub enum UiCommand {
         nickname: String,
     },
     /// Join the embedded server (listening on `listen`) with the host token, as `nickname`
-    /// (the one in the form now, not the one the app started with); with `pin`, over TLS
-    /// pinning its certificate (when it takes no unencrypted connections).
+    /// (the one in the form now, not the one the app started with), over TLS pinning its
+    /// certificate (`pin`).
     BecomeHostConnect {
         listen: std::net::SocketAddr,
         host_token: String,

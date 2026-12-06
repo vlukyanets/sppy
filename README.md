@@ -323,15 +323,9 @@ If the server's key may have leaked (its data folder was copied, say), `sppy-ser
 rotate-cert` makes a new certificate and prints the new links; restart the server, then
 hand them out: links with the old pin no longer connect. The tokens stay the same.
 
-Links are always encrypted. The plain `sppy://` links of sppy before 0.6.2 are refused:
-the app says so and asks for a new `sppys://` link. A `public_address = "sppy://box:8740"`
-left in `server.toml` gives encrypted links to `box:8740` (the server notes it under the
-links; write the address without `sppy://`).
-
-`sppy-server` still takes unencrypted connections on the same port, for a TLS proxy in
-front of it (below), which connects to the server without encryption. Without a proxy,
-`allow_unencrypted = false` in `server.toml` refuses them. The app's own server
-(*Become host*) takes only encrypted ones.
+Every connection is encrypted: the servers take nothing else, and the app opens only
+`sppys://` links. The plain `sppy://` links of sppy before 0.7.0 no longer work: ask the
+host for a new link.
 
 ### Behind a TLS proxy
 
@@ -342,7 +336,11 @@ With [Caddy](https://caddyserver.com), which gets the certificate by itself:
 
 ```
 watch.example.org {
-    reverse_proxy 127.0.0.1:8740
+    reverse_proxy https://127.0.0.1:8740 {
+        transport http {
+            tls_insecure_skip_verify
+        }
+    }
 }
 ```
 
@@ -350,7 +348,7 @@ With nginx (WebSocket upgrade, and no buffering for video):
 
 ```nginx
 location / {
-    proxy_pass http://127.0.0.1:8740;
+    proxy_pass https://127.0.0.1:8740;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
@@ -359,7 +357,10 @@ location / {
 }
 ```
 
-In `server.toml` listen only locally, so that nobody bypasses the proxy, and put the
+The proxy reaches the server over TLS as well. It does not check the server's own
+certificate (`tls_insecure_skip_verify`; nginx does not check by default), which is safe
+while both are on the same machine. In `server.toml` listen only locally, so that nobody
+bypasses the proxy, and put the
 `sppys://` address into the invite links (with the scheme written out, they carry no pin):
 
 ```toml

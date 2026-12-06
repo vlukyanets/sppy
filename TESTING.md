@@ -102,10 +102,8 @@ Run each instance with its own home so they do not share config and cache:
     → the card says links open this app. Click an `sppys://` link in a browser: sppy starts
     with the link in the join form (not joined). Click another while sppy is open: no second
     window; the link replaces the one in the form, and while in a room a note says so.
-    An old `sppy://` link clicked opens sppy too, with a red note under the link that it is
-    unencrypted and to ask for a new one.
     **Unregister this app for sppys:// links** → clicking links no longer opens sppy.
-    (Linux: `xdg-mime query default x-scheme-handler/sppy` prints `sppy-link.desktop` while
+    (Linux: `xdg-mime query default x-scheme-handler/sppys` prints `sppy-link.desktop` while
     registered.)
 19. Look: rows light up under the pointer, the current item has an accent bar, row actions
     (My file…, ▲▼, ✕) appear on hover; transport buttons sit on one line; no squares
@@ -288,9 +286,8 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
 5. Set `motd = "Hello"` in `server.toml` and restart: everyone who joins sees *Hello* in
    the chat, also with *events* unticked; a dropped connection that comes back does not
    show it again.
-6. Type `sppy://example.org/x` into the invite link field → a red note under it says
-   such links are unencrypted and no longer taken; Connect says the same and tries
-   nothing. `sppys://…` shows no note.
+6. Connect with `sppy://example.org/x` (a plain link of sppy before 0.7.0) → the app
+   says the address is invalid and tries nothing.
 
 ## Manual: headless server as a systemd service
 
@@ -326,9 +323,10 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    With `sppy-server`: `sppy-server rotate-cert` prints links with a new pin; the server
    still answers the old ones until restarted, and after the restart only the new ones
    connect (the old ones say the certificate does not match).
-4. Settings → *Hosting* has no unencrypted options. `public_address = "sppy://<name>"` in
-   `server.toml` → `sppy-server` prints `sppys://<name>:8740/…#<pin>` links and a note to
-   write the address without `sppy://`.
+4. `curl -v http://<address>:8740/ws` and `curl -v http://<address>:8740/media/x` get the
+   connection closed with no answer: nothing is served without TLS.
+   `public_address = "sppy://<name>"` in `server.toml` → `sppy-server` prints links to
+   this machine's address and a note that public_address is not an address.
 
 ## Manual: several rooms
 
@@ -352,8 +350,7 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
 Run [tools/sppy-attack](tools/sppy-attack/README.md) (built by hand, not in CI):
 
 1. Against `sppy-server` with a shared folder holding a video:
-   `sppy-attack all <invite link> --host-link <host link>` → every line OK (plain is INFO
-   unless `allow_unencrypted = false`), exit code 0.
+   `sppy-attack all <invite link> --host-link <host link>` → every line OK, exit code 0.
 2. `sppy-attack fake-server`, and join it from the app → the app stays responsive, asks
    before opening each link, refuses `file:`, `javascript:` and the `\@` link, shows the
    chat line on one line; Disconnect works.

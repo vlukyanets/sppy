@@ -77,7 +77,7 @@ enum Attack {
     },
     /// The media files without a token, with made-up ids, odd ranges, many at once.
     Media { link: String },
-    /// Whether the server takes unencrypted connections.
+    /// Whether the server serves anything without TLS (it must not).
     Plain { link: String },
     /// A hostile server for the sppy app: connect the app to it and watch.
     FakeServer {

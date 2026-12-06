@@ -31,13 +31,6 @@ fn nickname_problem(nickname: &str) -> Option<String> {
         .then(|| "A nickname cannot have line breaks or invisible characters.".to_owned())
 }
 
-/// What is wrong with an old unencrypted (`sppy://`) link, said before Connect.
-fn old_link_problem(link: &str) -> Option<String> {
-    use sppy_common::link::{LinkError, parse_address};
-    matches!(parse_address(link), Err(LinkError::Unencrypted))
-        .then(|| LinkError::Unencrypted.to_string())
-}
-
 /// How library files reach me. Not shown while I host: my library is my own folders, so
 /// its files always play from my disk (and links always stream).
 fn mode_switch(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -233,9 +226,6 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let nick_ok = !app.ui.nickname.trim().is_empty() && problem.is_none();
     if let Some(problem) = problem {
         ui.colored_label(super::RED, problem);
-    }
-    if let Some(problem) = old_link_problem(&app.ui.address) {
-        ui.add(egui::Label::new(egui::RichText::new(problem).color(super::RED)).wrap());
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {

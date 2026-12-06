@@ -96,8 +96,7 @@ impl Target {
         format!("{}:{}", self.addr.host, self.addr.port)
     }
 
-    /// The same server without TLS, as a proxy in front of it, or an app before 0.6.2
-    /// with an `sppy://` link, connects.
+    /// The same server without TLS, which it must refuse.
     pub fn plain(&self) -> Target {
         let mut t = self.clone();
         t.secure = false;

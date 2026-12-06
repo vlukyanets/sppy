@@ -131,9 +131,9 @@ fn address_hint(config: &ServerConfig) -> Option<&'static str> {
             "If others reach this server by another name or address (e.g. a Tailscale\n\
              name), set public_address in the config to put it into the links.",
         ),
-        Some(p) if p.trim().starts_with("sppy://") => Some(
-            "public_address starts with sppy://, but links are always encrypted now\n\
-             (sppys://, as above): write the address without sppy:// in the config.",
+        Some(p) if !p.trim().is_empty() && link::parse_address(p).is_err() => Some(
+            "public_address in the config is not an address, so the links carry this\n\
+             machine's own: write host, host:port, or sppys://host:port for a TLS proxy.",
         ),
         Some(_) => None,
     }
@@ -286,13 +286,14 @@ mod tests {
         );
     }
 
-    /// A config of the time of `sppy://` links gets encrypted ones, and a word on it.
+    /// A public address that is not one is pointed out: the links fell back to this
+    /// machine's address.
     #[test]
-    fn an_old_plain_public_address_is_pointed_out() {
-        let old =
+    fn a_public_address_that_is_not_one_is_pointed_out() {
+        let bad =
             ServerConfig { public_address: Some("sppy://box:9000".into()), ..Default::default() };
-        assert_eq!(links(&old, &tokens(), None, "P").0, "sppys://box:9000/INV#P");
-        assert!(address_hint(&old).is_some_and(|h| h.contains("without sppy://")));
+        assert_eq!(links(&bad, &tokens(), None, "P").0, "sppys://127.0.0.1:8740/INV#P");
+        assert!(address_hint(&bad).is_some_and(|h| h.contains("not an address")));
         let named = ServerConfig { public_address: Some("box:9000".into()), ..Default::default() };
         assert_eq!(address_hint(&named), None);
         assert!(address_hint(&ServerConfig::default()).is_some_and(|h| h.contains("Tailscale")));

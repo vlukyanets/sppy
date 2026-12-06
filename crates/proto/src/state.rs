@@ -48,7 +48,7 @@ pub enum HoldReason {
     ItemStart,
     Stalled,
     /// Play was pressed while someone had taken their Ready back (room ready check on).
-    /// Only servers before 0.6.2 hold for it; kept so that their messages still read.
+    /// Only servers before 0.7.0 hold for it; kept so that their messages still read.
     Resume,
 }
 

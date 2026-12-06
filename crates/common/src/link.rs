@@ -1,17 +1,11 @@
 //! Server addresses and invite links (spec §7.3).
 //!
 //! `sppys://host[:port]/<token>[#<pin>]` → `wss://…/ws` + `https://…`; a bare
-//! `host[:port]` is the same without a token. Links are always encrypted: the old plain
-//! `sppy://` ones are refused with a word on what to do.
+//! `host[:port]` is the same without a token. Links are always encrypted.
 
 use std::net::{IpAddr, UdpSocket};
 
 use sppy_proto::DEFAULT_PORT;
-
-/// Header of the 403 answer to a plain connection when the server takes only encrypted
-/// ones: apps before 0.6.2, which still had `sppy://` links, then say so instead of
-/// retrying.
-pub const ENCRYPTION_REQUIRED_HEADER: &str = "sppy-encryption-required";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerAddress {
@@ -34,11 +28,6 @@ pub fn cert_pin(cert_der: &[u8]) -> String {
 pub enum LinkError {
     #[error("invalid server address: {0}")]
     Invalid(String),
-    #[error(
-        "sppy:// links are not encrypted, and sppy no longer takes them: ask for a new \
-         link (sppys://)"
-    )]
-    Unencrypted,
 }
 
 pub fn parse_address(s: &str) -> Result<ServerAddress, LinkError> {
@@ -49,8 +38,6 @@ pub fn parse_address(s: &str) -> Result<ServerAddress, LinkError> {
     }
     let rest = if let Some(r) = s.strip_prefix("sppys://") {
         r
-    } else if s.starts_with("sppy://") {
-        return Err(LinkError::Unencrypted);
     } else if s.contains("://") {
         return Err(err());
     } else {
@@ -115,8 +102,7 @@ impl ServerAddress {
 
 /// `sppys://<public address or fallback ip>:<port>/<token>#<pin>`, pinning this server's
 /// certificate. `public_address` may be `host`, `host:port` or `sppys://host[:port]`: the
-/// last is a TLS proxy with a real certificate, so the link goes without the pin. An old
-/// `sppy://host` is taken as the bare host: links are encrypted all the same.
+/// last is a TLS proxy with a real certificate, so the link goes without the pin.
 pub fn invite_link(
     public_address: Option<&str>,
     port: u16,
@@ -124,12 +110,7 @@ pub fn invite_link(
     fallback_ip: Option<IpAddr>,
     pin: &str,
 ) -> String {
-    let public = public_address
-        .map(|p| {
-            let p = p.trim();
-            p.strip_prefix("sppy://").unwrap_or(p)
-        })
-        .filter(|s| !s.is_empty());
+    let public = public_address.map(str::trim).filter(|s| !s.is_empty());
     let proxy = public.is_some_and(|p| p.starts_with("sppys://"));
     let mut addr = match public.and_then(|p| parse_address(p).ok()) {
         Some(mut a) => {
@@ -224,22 +205,13 @@ mod tests {
         assert_eq!(parse_address("sppys://h:1/").unwrap().token, None);
     }
 
-    /// Links of apps before 0.6.2 that carried the room unencrypted: refused, with what to
-    /// do instead of "invalid".
-    #[test]
-    fn unencrypted_links_are_refused_with_a_reason() {
-        for old in ["sppy://box.ts.net:8740/tok", "sppy://192.168.1.20/t", "sppy://h"] {
-            assert_eq!(parse_address(old), Err(LinkError::Unencrypted), "{old}");
-        }
-        assert!(LinkError::Unencrypted.to_string().contains("ask for a new link (sppys://)"));
-    }
-
     #[test]
     fn reject_garbage() {
         for bad in [
             "",
             "sppys://",
             "http://h/t",
+            "sppy://h/t",
             "sppys://h:notaport/t",
             "sppys://h:70000/t",
             "a b",
@@ -290,18 +262,6 @@ mod invite_tests {
         assert_eq!(
             invite_link(Some("sppys://proxy.example.org"), 8740, "t", None, "PIN"),
             "sppys://proxy.example.org:8740/t"
-        );
-    }
-
-    /// A public address of the time of `sppy://` links still names the host; the link is
-    /// encrypted all the same.
-    #[test]
-    fn an_old_plain_public_address_gives_an_encrypted_link() {
-        let ip = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
-        assert_eq!(invite_link(Some("sppy://box"), 8740, "t", ip, "PIN"), "sppys://box:8740/t#PIN");
-        assert_eq!(
-            invite_link(Some("sppy://box:9000"), 8740, "t", ip, "PIN"),
-            "sppys://box:9000/t#PIN"
         );
     }
 

@@ -156,12 +156,7 @@ pub fn parse_custom_host(input: &str) -> Result<String, &'static str> {
     if s.is_empty() {
         return Err("Enter a name or an IP address");
     }
-    let addr = parse_address(s).map_err(|e| match e {
-        crate::link::LinkError::Unencrypted => {
-            "Links are always encrypted now: enter only host or host:port"
-        }
-        crate::link::LinkError::Invalid(_) => "Not an address: use host or host:port",
-    })?;
+    let addr = parse_address(s).map_err(|_| "Not an address: use host or host:port")?;
     if addr.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified()) {
         return Err("Nobody can connect to this address: enter one others can reach");
     }
@@ -312,7 +307,7 @@ mod choice_tests {
         assert!(parse_custom_host("http://box").is_err());
         assert!(parse_custom_host("0.0.0.0").is_err());
         assert!(parse_custom_host("[::]:8740").is_err());
-        assert!(parse_custom_host("sppy://box:9000").unwrap_err().contains("always encrypted"));
+        assert!(parse_custom_host("sppy://box:9000").is_err());
         let proxy = InviteHost::Public(parse_custom_host("sppys://box:9000/old").unwrap());
         assert_eq!(proxy.link(8740, "new", "PIN"), "sppys://box:9000/new", "a proxy: no pin");
     }

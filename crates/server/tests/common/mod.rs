@@ -2,14 +2,19 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
 use sppy_proto::*;
 use sppy_server::{ServerConfig, ServerHandle};
 use tokio::net::TcpStream;
+use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -21,6 +26,96 @@ pub async fn start_server(dir: &Path, config: ServerConfig) -> ServerHandle {
     sppy_server::start(config, dir.to_path_buf()).await.expect("server starts")
 }
 
+/// Takes any certificate: the server only speaks TLS, and tests that care about which
+/// certificate compare its pin themselves.
+#[derive(Debug)]
+pub struct AnyCert;
+
+impl ServerCertVerifier for AnyCert {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        rustls::crypto::aws_lc_rs::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+pub fn tls_config() -> Arc<rustls::ClientConfig> {
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(AnyCert))
+    .with_no_client_auth();
+    Arc::new(config)
+}
+
+/// A TLS connection to the server over `tcp`.
+pub async fn tls(tcp: TcpStream) -> TlsStream<TcpStream> {
+    let name = ServerName::IpAddress(tcp.peer_addr().unwrap().ip().into());
+    tokio_rustls::TlsConnector::from(tls_config()).connect(name, tcp).await.unwrap()
+}
+
+/// A TCP connection to `addr` from `127.0.0.<n>`, as a second machine would make.
+pub async fn tcp_from(addr: SocketAddr, n: u8) -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(SocketAddr::from(([127, 0, 0, n], 0))).unwrap();
+    socket.connect(addr).await.unwrap()
+}
+
+/// An HTTPS client for the server's own certificate.
+pub fn https() -> reqwest::Client {
+    reqwest::Client::builder().tls_danger_accept_invalid_certs(true).build().unwrap()
+}
+
+/// A WebSocket handshake over `tcp`.
+pub async fn ws_over(
+    addr: SocketAddr,
+    tcp: TcpStream,
+) -> Result<
+    (
+        WebSocketStream<MaybeTlsStream<TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    let connector = Some(Connector::Rustls(tls_config()));
+    tokio_tungstenite::client_async_tls_with_config(
+        format!("wss://{addr}/ws"),
+        tcp,
+        None,
+        connector,
+    )
+    .await
+}
+
 pub struct TestClient {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_req: u32,
@@ -28,29 +123,20 @@ pub struct TestClient {
 
 impl TestClient {
     pub async fn connect_raw(addr: SocketAddr) -> TestClient {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+        let (ws, _) = ws_over(addr, TcpStream::connect(addr).await.unwrap()).await.unwrap();
         TestClient { ws, next_req: 1 }
     }
 
     /// [`Self::connect_raw`] from another local address (`127.0.0.<n>`), as a second
     /// machine would.
     pub async fn connect_raw_from(addr: SocketAddr, n: u8) -> TestClient {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind(SocketAddr::from(([127, 0, 0, n], 0))).unwrap();
-        let tcp = socket.connect(addr).await.unwrap();
-        let (ws, _) =
-            tokio_tungstenite::client_async(format!("ws://{addr}/ws"), MaybeTlsStream::Plain(tcp))
-                .await
-                .unwrap();
+        let (ws, _) = ws_over(addr, tcp_from(addr, n).await).await.unwrap();
         TestClient { ws, next_req: 1 }
     }
 
     /// A WebSocket handshake from `127.0.0.<n>`: the HTTP status the server answers with.
     pub async fn handshake_status_from(addr: SocketAddr, n: u8) -> u16 {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind(SocketAddr::from(([127, 0, 0, n], 0))).unwrap();
-        let tcp = socket.connect(addr).await.unwrap();
-        match tokio_tungstenite::client_async(format!("ws://{addr}/ws"), tcp).await {
+        match ws_over(addr, tcp_from(addr, n).await).await {
             Ok((_, response)) => response.status().as_u16(),
             Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
                 response.status().as_u16()

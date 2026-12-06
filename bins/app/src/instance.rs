@@ -133,7 +133,7 @@ mod tests {
     fn a_second_start_hands_its_link_to_the_running_app() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        assert!(!forward(dir.path(), "sppy://h/t"), "nobody is listening yet");
+        assert!(!forward(dir.path(), "sppys://h/t"), "nobody is listening yet");
 
         let (tx, rx) = std::sync::mpsc::channel();
         listen(&rt, dir.path(), move |l| tx.send(l).unwrap());
@@ -141,16 +141,16 @@ mod tests {
         let (tx2, rx2) = std::sync::mpsc::channel();
         listen(&rt, dir.path(), move |l| tx2.send(l).unwrap());
 
-        assert!(forward(dir.path(), "sppy://box:8740/abc"));
+        assert!(forward(dir.path(), "sppys://box:8740/abc"));
         let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert_eq!(got, "sppy://box:8740/abc");
+        assert_eq!(got, "sppys://box:8740/abc");
         assert!(rx2.try_recv().is_err());
 
         // Anything that is not an invite link is dropped.
         assert!(forward(dir.path(), "rm -rf /"));
-        assert!(forward(dir.path(), "sppy://box:8740/second"));
+        assert!(forward(dir.path(), "sppys://box:8740/second"));
         let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert_eq!(got, "sppy://box:8740/second");
+        assert_eq!(got, "sppys://box:8740/second");
         let _ = std::fs::remove_file(socket_path(dir.path()));
     }
 }

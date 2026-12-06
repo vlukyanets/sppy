@@ -26,11 +26,9 @@ async fn silent_connections_cannot_pile_up() {
     let invite = Auth::Invite { token: server.invite_token() };
     let mut joined = None;
     for _ in 0..50 {
-        if let Ok(Ok((ws, _))) = tokio::time::timeout(
-            TIMEOUT,
-            tokio_tungstenite::connect_async(format!("ws://{}/ws", server.local_addr)),
-        )
-        .await
+        let tcp = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
+        if let Ok(Ok((ws, _))) =
+            tokio::time::timeout(TIMEOUT, ws_over(server.local_addr, tcp)).await
         {
             joined = Some(ws);
             break;
@@ -182,7 +180,7 @@ async fn flipping_ready_does_not_flood_the_others() {
 }
 
 /// Whether the server closes `s` within `secs` (it reads nothing more from it).
-async fn closed_within(s: &mut tokio::net::TcpStream, secs: u64) -> bool {
+async fn closed_within(s: &mut (impl tokio::io::AsyncRead + Unpin), secs: u64) -> bool {
     use tokio::io::AsyncReadExt;
     let mut buf = [0u8; 256];
     loop {
@@ -202,7 +200,7 @@ async fn headers_that_never_end_are_cut_off() {
     let dir = tempfile::tempdir().unwrap();
     let config = sppy_server::ServerConfig { header_timeout_ms: 300, ..test_config() };
     let server = start_server(dir.path(), config).await;
-    let mut s = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
+    let mut s = tls(tokio::net::TcpStream::connect(server.local_addr).await.unwrap()).await;
     s.write_all(b"GET /ws HTTP/1.1\r\nHost: x\r\n").await.unwrap();
     assert!(closed_within(&mut s, 3).await, "still open");
     server.shutdown().await;
@@ -225,7 +223,19 @@ async fn one_address_cannot_take_every_connection() {
     // Once one is gone, a request gets through again.
     let mut s = None;
     for _ in 0..50 {
-        let mut c = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
+        let Ok(tcp) = tokio::net::TcpStream::connect(server.local_addr).await else { continue };
+        let Ok(Ok(mut c)) = tokio::time::timeout(
+            Duration::from_millis(500),
+            tokio_rustls::TlsConnector::from(tls_config()).connect(
+                rustls::pki_types::ServerName::IpAddress(server.local_addr.ip().into()),
+                tcp,
+            ),
+        )
+        .await
+        else {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            continue;
+        };
         c.write_all(b"GET /media/x HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
         let mut buf = [0u8; 12];
         use tokio::io::AsyncReadExt;

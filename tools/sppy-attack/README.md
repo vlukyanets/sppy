@@ -25,7 +25,7 @@ weakness. One at a time: `sppy-attack <attack> <link>`.
 
 | Attack | What it does | Expected |
 |---|---|---|
-| `plain` | an unencrypted connection | refused if `allow_unencrypted = false` |
+| `plain` | a WebSocket without TLS | refused |
 | `tokens` | guessed tokens, another protocol version | all refused |
 | `hello-fuzz` | huge, empty, invisible or multi-line nicknames; broken first messages | none get in |
 | `garbage` | a joined client sending unreadable messages again and again | its session is gone after 3 |

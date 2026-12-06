@@ -25,14 +25,11 @@ pub async fn serve(
     loop {
         tokio::select! {
             (io, peer) = listener.accept() => {
-                // Handlers may ask where a request comes from (`ConnectInfo`) and whether
-                // it is encrypted (`Encrypted`).
-                let encrypted = super::Encrypted(io.encrypted);
+                // Handlers may ask where a request comes from (`ConnectInfo`).
                 let service = TowerToHyperService::new(tower::ServiceExt::map_request(
                     app.clone(),
                     move |mut req: axum::http::Request<hyper::body::Incoming>| {
                         req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
-                        req.extensions_mut().insert(encrypted);
                         req
                     },
                 ));
