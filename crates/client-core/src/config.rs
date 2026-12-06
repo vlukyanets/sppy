@@ -378,7 +378,7 @@ pub fn client_paths() -> ClientPaths {
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = include_str!("../../../client.toml.example");
+    const EXAMPLE: &str = include_str!("../../../examples/client.toml.example");
 
     /// client.toml.example in the repository shows every setting at its default and
     /// nothing else, and its commented samples are valid too.

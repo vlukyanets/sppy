@@ -152,7 +152,7 @@ mod tests {
         );
     }
 
-    const EXAMPLE: &str = include_str!("../../../server.toml.example");
+    const EXAMPLE: &str = include_str!("../../../examples/server.toml.example");
 
     /// server.toml.example in the repository shows every setting at its default, and its
     /// commented samples are settings too.

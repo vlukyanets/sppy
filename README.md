@@ -197,7 +197,7 @@ path = "/srv/media/movies"
 ```
 
 The config is optional: without it the server listens on port 8740 with the defaults
-above. [server.toml.example](server.toml.example) lists every setting with its default and
+above. [server.toml.example](examples/server.toml.example) lists every setting with its default and
 what it does. The first start creates the tokens; every start prints the links to join.
 
 Invite link: `sppys://mybox.tailnet.ts.net:8740/<invite token>#<pin>`, encrypted with the
@@ -269,7 +269,7 @@ journalctl -u sppy-server -b       # the invite and host links
 
 The unit expects the server at `/usr/bin/sppy-server`; change `ExecStart` if it is
 elsewhere. The config is `/var/lib/sppy-server/server.toml` (start from
-[server.toml.example](server.toml.example), then `sudo systemctl restart sppy-server`). The
+[server.toml.example](examples/server.toml.example), then `sudo systemctl restart sppy-server`). The
 user `sppy` must be able to read the media folders: `/srv/media` with the usual
 permissions works, a home folder usually needs `setfacl -R -m u:sppy:rX <folder>`.
 Commands such as `room add` run as that user, with the same paths:
@@ -391,7 +391,7 @@ Of the thresholds only *Dead band* is in ⚙ Settings → *Sync*; the others are
 their limits or contradict each other are set back to their defaults on start, and the app
 says which. Settings it does not know (a typo, a name from an older version) are ignored and
 named in the log: `unknown setting player.path ignored`. Every setting, with its default
-and what it does, is in [client.toml.example](client.toml.example).
+and what it does, is in [client.toml.example](examples/client.toml.example).
 
 **Reset to defaults** at the bottom of ⚙ Settings puts the player, yt-dlp, sync, downloads
 and the hosting address back the way they were after installing, and saves. Your name, saved

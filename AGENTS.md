@@ -103,7 +103,8 @@ Ask before changing any of these, and before other choices that are hard to reve
 - Verify before claiming: run the checks, look at real output (logs, files on disk,
   CI annotations). Say plainly what was not verified (e.g. UI not looked at by eye).
 - When the user-visible behaviour changes, update README.md and TESTING.md. A new or
-  changed setting goes into `client.toml.example` (a test compares it with the defaults).
+  changed setting goes into `examples/client.toml.example` (a test compares it with the
+  defaults).
 
 ## Code style
 
