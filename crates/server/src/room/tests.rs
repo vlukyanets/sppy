@@ -1903,6 +1903,42 @@ mod ready_check {
         assert!(r.playback().is_playing(), "{:?}", r.playback());
     }
 
+    /// Whoever joins while an item waits to start is waited for like everyone, and the
+    /// others are told: otherwise the item starts before their player has it.
+    #[test]
+    fn a_newcomer_at_the_start_is_waited_for() {
+        let (mut r, h, g) = starting_room();
+        let early = join(&mut r, "early");
+        assert!(r.playback().hold.as_ref().unwrap().waiting_for.contains(&early));
+        for pid in [h, g] {
+            status(&mut r, 0, pid, 1, ready());
+            press_ready(&mut r, 0, pid, true);
+        }
+        assert!(r.playback().hold.is_some(), "the newcomer has not loaded it");
+        status(&mut r, 0, early, 1, ready());
+        assert!(r.playback().hold.is_some(), "nor pressed Ready");
+        press_ready(&mut r, 0, early, true);
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
+    /// Back within the grace period while an item waits to start: waited for as well.
+    #[test]
+    fn one_back_at_the_start_is_waited_for() {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        r.disconnected(0, g);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        assert_eq!(r.playback().hold.as_ref().unwrap().waiting_for, vec![h]);
+        let back = r.resume(1_000, "sess-guest").unwrap();
+        assert_eq!(last_playback(&back.effects).hold.unwrap().waiting_for, vec![h, g]);
+        status(&mut r, 1_000, h, 1, ready());
+        assert!(r.playback().hold.is_some(), "the guest has not loaded it");
+        status(&mut r, 1_000, g, 1, ready());
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
     #[test]
     fn pressing_ready_before_the_file_loaded_still_waits_for_the_file() {
         let (mut r, h, g) = starting_room();

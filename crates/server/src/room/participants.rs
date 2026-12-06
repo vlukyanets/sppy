@@ -65,7 +65,11 @@ impl Room {
             library_rate: TokenBucket::new(now_ms, LIBRARY_BURST, LIBRARY_REFILL_MS),
             protocol_errors: Vec::new(),
         });
+        let waited_for = self.join_item_start(pid);
         let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
+        if waited_for {
+            effects.push(self.broadcast_playback());
+        }
         effects.push(Self::notice(Some(pid), NoticeAction::Joined));
         Ok(Joined { participant_id: pid, effects })
     }
@@ -79,7 +83,11 @@ impl Room {
         m.info.connected = true;
         m.disconnected_at = None;
         let pid = m.info.id;
-        let effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
+        let waited_for = self.is_active(pid) && self.join_item_start(pid);
+        let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
+        if waited_for {
+            effects.push(self.broadcast_playback());
+        }
         Ok(Joined { participant_id: pid, effects })
     }
 

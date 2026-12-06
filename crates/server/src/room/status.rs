@@ -101,10 +101,10 @@ impl Room {
         effects
     }
 
-    /// A player that opens while the room waits for the start of an item is waited for as
-    /// well: without this an empty waiting list (nobody's player was open) would let the
-    /// item start before that player has loaded it. Whether `pid` was added.
-    fn join_item_start(&mut self, pid: ParticipantId) -> bool {
+    /// Whoever takes part while the room waits for the start of an item (their player
+    /// opened, they joined or came back) is waited for as well: otherwise the item would
+    /// start before their player has loaded it. Whether `pid` was added.
+    pub(super) fn join_item_start(&mut self, pid: ParticipantId) -> bool {
         match &mut self.playback.hold {
             Some(hold)
                 if hold.reason == HoldReason::ItemStart && !hold.waiting_for.contains(&pid) =>
