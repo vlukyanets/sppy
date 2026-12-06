@@ -57,7 +57,7 @@ fn ready_button(
     me: Option<sppy_proto::ParticipantId>,
 ) -> Option<bool> {
     let me = room.participants.iter().find(|p| Some(p.id) == me)?;
-    if !room.ready_needed() || !hold.reason.wants_ready() {
+    if !participants::waits_for_ready(room, Some(hold), me) {
         return None;
     }
     let mut ready = me.ready;
@@ -156,7 +156,7 @@ mod tests {
     /// The waiting line of a new item, as `me` (participant 1) sees it with someone else
     /// in the room.
     fn waiting(ready_check: bool, reason: HoldReason, ready: bool) -> Harness<'static, Vec<bool>> {
-        waiting_with(ready_check, reason, ready, true)
+        waiting_with(ready_check, reason, ready, true, true)
     }
 
     fn waiting_with(
@@ -164,6 +164,7 @@ mod tests {
         reason: HoldReason,
         ready: bool,
         other_connected: bool,
+        me_waited_for: bool,
     ) -> Harness<'static, Vec<bool>> {
         let me = Participant {
             id: ParticipantId(1),
@@ -190,7 +191,8 @@ mod tests {
             repeat: Repeat::Off,
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         };
-        let hold = Hold { reason, waiting_for: vec![ParticipantId(1)] };
+        let waited = if me_waited_for { ParticipantId(1) } else { ParticipantId(2) };
+        let hold = Hold { reason, waiting_for: vec![waited] };
         let mut h = Harness::builder().with_size([300.0, 60.0]).build_ui_state(
             move |ui, pressed: &mut Vec<bool>| {
                 super::theme::apply(ui.ctx());
@@ -228,7 +230,14 @@ mod tests {
     /// Alone in the room the item starts once loaded: nothing to tick.
     #[test]
     fn no_ready_tick_when_alone() {
-        let h = waiting_with(true, HoldReason::ItemStart, false, false);
+        let h = waiting_with(true, HoldReason::ItemStart, false, false, true);
+        assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0);
+    }
+
+    /// The start does not wait for me (my player is closed, say): nothing to tick.
+    #[test]
+    fn no_ready_tick_when_the_start_does_not_wait_for_me() {
+        let h = waiting_with(true, HoldReason::ItemStart, false, true, false);
         assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0);
     }
 

@@ -11,8 +11,8 @@ use std::collections::{HashMap, VecDeque};
 
 use sppy_proto::{
     ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Item, LagPolicy,
-    MediaStatus, NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry, Repeat,
-    ReqId, RoomId, RoomSettings, RoomState, ServerMsg, Welcome,
+    NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry, Repeat, ReqId, RoomId,
+    RoomSettings, RoomState, ServerMsg, Welcome,
 };
 
 pub use participants::{JoinRequest, JoinRole, Joined};
@@ -318,10 +318,7 @@ impl Room {
     }
 
     fn is_active(&self, pid: ParticipantId) -> bool {
-        self.member(pid).is_some_and(|m| {
-            m.info.connected
-                && !matches!(m.info.status, MediaStatus::PlayerClosed | MediaStatus::Failed { .. })
-        })
+        self.member(pid).is_some_and(|m| m.info.takes_part())
     }
 
     /// Every change of the playback state goes through here. Drift measured against the old
@@ -394,7 +391,7 @@ impl Room {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_set_status(&mut self, pid: ParticipantId, status: MediaStatus) {
+    pub(crate) fn test_set_status(&mut self, pid: ParticipantId, status: sppy_proto::MediaStatus) {
         self.member_mut(pid).unwrap().info.status = status;
     }
 

@@ -1,7 +1,7 @@
 //! Participants: colored status, delivery, sync indicator; host actions in a menu.
 
 use sppy_client_core::api::{Snapshot, UiCommand};
-use sppy_proto::{ControlMode, Delivery, MediaStatus};
+use sppy_proto::{ControlMode, Delivery, Hold, MediaStatus, Participant, RoomState};
 
 use super::{GREEN, RED, YELLOW, theme};
 use crate::app::SppyApp;
@@ -37,8 +37,15 @@ pub fn sync_text(drift_ms: i64, dead_band_ms: u64) -> (String, egui::Color32) {
     (text, color)
 }
 
-/// Whether someone is ready, shown only while it matters: the start of an item waits for
-/// it (the room's ready check is on and there is someone else to wait for).
+/// Whether the start of the item waits for `p` to press Ready: the room's ready check
+/// counts (it is on, and there is someone else to wait for), and the start waits for them.
+pub fn waits_for_ready(room: &RoomState, hold: Option<&Hold>, p: &Participant) -> bool {
+    room.ready_needed()
+        && hold.is_some_and(|h| h.reason.wants_ready() && h.waiting_for.contains(&p.id))
+        && p.takes_part()
+}
+
+/// Whether someone is ready, shown only while it matters ([`waits_for_ready`]).
 pub fn ready_pill(waits_for_ready: bool, ready: bool) -> Option<(&'static str, egui::Color32)> {
     match (waits_for_ready, ready) {
         (false, _) => None,
@@ -51,7 +58,6 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let Some(room) = &snap.room else { return };
     let playing = snap.playback.as_ref().is_some_and(|p| p.is_playing());
     let hold = snap.playback.as_ref().and_then(|p| p.hold.as_ref());
-    let waits_for_ready = room.ready_needed() && hold.is_some_and(|h| h.reason.wants_ready());
     for p in &room.participants {
         let id = ui.scope_id().with(("participant", p.id));
         theme::row(ui, id, false, |ui, _| {
@@ -103,7 +109,8 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     if let Some(details) = details {
                         pill.on_hover_text(details);
                     }
-                    if let Some((text, color)) = ready_pill(waits_for_ready, p.ready) {
+                    if let Some((text, color)) = ready_pill(waits_for_ready(room, hold, p), p.ready)
+                    {
                         theme::pill(ui, text, color);
                     }
                     let entry = snap.progress.get(&p.id);
@@ -224,7 +231,8 @@ mod tests {
     }
 
     /// Ready is about the start of an item: the pills show only while a start waits for
-    /// it, and nobody's row has a tick to take it back while watching.
+    /// it, and nobody's row has a tick to take it back while watching. Whose player is
+    /// closed is not waited for: no pill.
     #[test]
     fn ready_is_shown_only_while_a_start_waits() {
         use egui::accesskit::Role;
@@ -246,9 +254,11 @@ mod tests {
             ready: false,
             ..me.clone()
         };
+        let closed =
+            Participant { id: ParticipantId(3), status: MediaStatus::PlayerClosed, ..ann.clone() };
         let room = RoomState {
             room_id: RoomId::main(),
-            participants: vec![me, ann],
+            participants: vec![me, ann, closed],
             control_mode: ControlMode::Everyone,
             lag_policy: LagPolicy::default(),
             ready_check: true,
@@ -259,7 +269,10 @@ mod tests {
             (None, false),
             (Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![] }), false),
             (
-                Some(Hold { reason: HoldReason::ItemStart, waiting_for: vec![ParticipantId(2)] }),
+                Some(Hold {
+                    reason: HoldReason::ItemStart,
+                    waiting_for: vec![ParticipantId(1), ParticipantId(2), ParticipantId(3)],
+                }),
                 true,
             ),
         ] {
@@ -284,7 +297,8 @@ mod tests {
             app.ends.state.send(snap).unwrap();
             app.harness.run();
             let h = &app.harness;
-            assert_eq!(h.query_by_label("not ready").is_some(), shown, "ann, {hold:?}");
+            let not_ready = h.query_all_by_label("not ready").count();
+            assert_eq!(not_ready, usize::from(shown), "ann only, {hold:?}");
             assert_eq!(h.query_by_label("ready").is_some(), shown, "me, {hold:?}");
             assert!(h.query_by_role_and_label(Role::CheckBox, "ready").is_none(), "{hold:?}");
         }

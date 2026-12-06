@@ -100,6 +100,15 @@ pub struct Participant {
     pub ready: bool,
 }
 
+impl Participant {
+    /// Connected, with a player that has the item or is getting it: holds wait only for
+    /// such participants. One rule for the server and the app.
+    pub fn takes_part(&self) -> bool {
+        self.connected
+            && !matches!(self.status, MediaStatus::PlayerClosed | MediaStatus::Failed { .. })
+    }
+}
+
 /// Whether a new item waits for Ready: with the room's ready check on and someone else in
 /// the room to wait for (alone, loaded is enough). One rule for the server, the players'
 /// messages and the app.

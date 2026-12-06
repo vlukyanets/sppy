@@ -84,7 +84,13 @@ pub fn waiting_line(
         };
         (detail.is_empty(), if detail.is_empty() { name } else { format!("{name} ({detail})") })
     };
-    let all: Vec<(bool, String)> = hold.waiting_for.iter().map(line).collect();
+    // The server no longer waits for those who dropped out (see `takes_part`).
+    let all: Vec<(bool, String)> = hold
+        .waiting_for
+        .iter()
+        .filter(|pid| room.participants.iter().any(|p| p.id == **pid && p.takes_part()))
+        .map(line)
+        .collect();
     // Only those the room still waits for; everyone if that leaves nobody.
     let blocking: Vec<&str> =
         all.iter().filter(|(done, _)| !done).map(|(_, text)| text.as_str()).collect();
@@ -390,6 +396,26 @@ mod tests {
         };
         let line = waiting_line(&hold, &r, &Default::default(), Some(ParticipantId(2)));
         assert_eq!(line, "Waiting for: alice (not ready)");
+    }
+
+    /// Only those the server still waits for: not someone whose connection dropped, whose
+    /// player is closed or failed on the item.
+    #[test]
+    fn the_wait_leaves_out_who_is_not_waited_for() {
+        let mut r = room();
+        r.participants[1].connected = false;
+        let gone = Hold {
+            reason: HoldReason::ItemStart,
+            waiting_for: vec![ParticipantId(1), ParticipantId(2)],
+        };
+        let line = waiting_line(&gone, &r, &Default::default(), None);
+        assert_eq!(line, "Waiting for: alice (loading)");
+        r.participants[1].connected = true;
+        for status in [MediaStatus::PlayerClosed, MediaStatus::Failed { message: "x".into() }] {
+            r.participants[1].status = status;
+            let line = waiting_line(&gone, &r, &Default::default(), None);
+            assert_eq!(line, "Waiting for: alice (loading)");
+        }
     }
 
     /// Nobody's player was open when the item started: the room waits for the first one.

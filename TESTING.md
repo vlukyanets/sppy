@@ -147,6 +147,13 @@ Run each instance with its own home so they do not share config and cache:
 8. With **Start on Ready** on and an item playing, the participant list shows no
    "ready" or "not ready" next to anyone and has no *ready* tick. A pauses and resumes →
    it plays on at once.
+9. With **Start on Ready** on, A selects another item and does not tick **I'm ready**;
+   C joins meanwhile → the waiting line names C too, and the item starts only after C's
+   player has loaded it and C has ticked **I'm ready**.
+10. B sets the player path to a program that does not exist (Settings → *Player*), leaves
+    and joins again → B's row says "player closed"; A selects another item → it starts
+    once A's player has loaded it (A ticks **I'm ready** if the check is on), without
+    waiting for B.
 
 ## Manual: offset
 
