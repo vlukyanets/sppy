@@ -286,6 +286,15 @@ async fn pump(
             "property-change" => match (name.as_deref().unwrap_or(""), data.unwrap_or(Value::Null))
             {
                 ("time-pos", v) => secs_to_ms(&v).map(PlayerEvent::TimePos),
+                ("pause", Value::Bool(true)) => {
+                    // The frame it stopped on, which a report of the last frame shown may
+                    // not be: the position comes first (see `PlayerEvent::Pause`).
+                    let pos = ipc.command(vec![json!("get_property"), json!("time-pos")]).await;
+                    if let Some(ms) = pos.ok().and_then(|v| secs_to_ms(&v)) {
+                        let _ = tx.send(PlayerEvent::TimePos(ms));
+                    }
+                    Some(PlayerEvent::Pause(true))
+                }
                 ("pause", Value::Bool(b)) => Some(PlayerEvent::Pause(b)),
                 ("speed", v) => v.as_f64().map(PlayerEvent::Speed),
                 ("eof-reached", Value::Bool(true)) => Some(PlayerEvent::Eof),

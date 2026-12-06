@@ -83,8 +83,18 @@ async fn fake_user_pause_emits_event_without_command() {
     let (mut p, remote) = FakePlayer::new(FakeConfig::default());
     load(&mut p).await;
     p.play().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1234)).await;
     remote.user_pause(true);
-    wait_for(&mut p, |e| *e == PlayerEvent::Pause(true)).await;
+    let mut before = None;
+    loop {
+        let ev = p.next_event().await.expect("player alive");
+        if ev == PlayerEvent::Pause(true) {
+            break;
+        }
+        before = Some(ev);
+    }
+    // Right before the pause, the position it stopped at.
+    assert_eq!(before, Some(PlayerEvent::TimePos(remote.position_ms())));
     assert!(!remote.commands().contains(&FakeCmd::Pause));
 }
 

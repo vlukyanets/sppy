@@ -352,6 +352,10 @@ impl Tracker {
             let position = self.position_ms(now_ms);
             self.paused = paused;
             self.rebase(position, now_ms);
+            if paused {
+                self.last_reported = Some(position);
+                out.push(Action::Event(PlayerEvent::TimePos(position)));
+            }
             out.push(Action::Event(PlayerEvent::Pause(paused)));
         }
 
@@ -565,6 +569,8 @@ mod tests {
         );
     }
 
+    /// The position comes first: whoever gets the pause takes the position it stopped at,
+    /// not one carried on from an older report.
     #[test]
     fn a_pause_keeps_the_estimated_position_not_the_stale_step() {
         let mut t = open_and_play();
@@ -572,7 +578,7 @@ mod tests {
         // Paused at about 450 while VLC still says 250.
         assert_eq!(
             events(t.observe(2450, Some(&paused(250)))),
-            vec![PlayerEvent::Pause(true), PlayerEvent::TimePos(450)]
+            vec![PlayerEvent::TimePos(450), PlayerEvent::Pause(true)]
         );
         assert_eq!(events(t.observe(2600, Some(&paused(250)))), vec![]);
         assert_eq!(

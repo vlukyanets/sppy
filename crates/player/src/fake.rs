@@ -205,6 +205,10 @@ fn set_pause(state: &Shared, paused: bool) {
     if s.paused != paused {
         s.rebase();
         s.paused = paused;
+        if paused {
+            let stopped_at = s.position().round() as u64;
+            s.emit(PlayerEvent::TimePos(stopped_at));
+        }
         s.emit(PlayerEvent::Pause(paused));
     }
 }

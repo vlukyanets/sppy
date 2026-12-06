@@ -37,6 +37,9 @@ pub struct Capabilities {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
     TimePos(u64),
+    /// Paused (`true`) or playing. A pause comes right after a `TimePos` with the position
+    /// the player stopped at, as well as it knows it: the session takes that position to
+    /// the room, so it must not be carried on from an older report.
     Pause(bool),
     Seeked {
         position_ms: u64,

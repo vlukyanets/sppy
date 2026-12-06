@@ -90,8 +90,22 @@ async fn mpv_pause_event() {
     load(&mut p).await;
     p.play().await.unwrap();
     wait_for(&mut p, 5, |e| *e == PlayerEvent::Pause(false)).await;
+    wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms >= 300)).await;
     p.pause().await.unwrap();
-    wait_for(&mut p, 5, |e| *e == PlayerEvent::Pause(true)).await;
+    let mut before = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match p.next_event().await.expect("player alive") {
+                PlayerEvent::Pause(true) => return,
+                ev => before.push(ev),
+            }
+        }
+    })
+    .await
+    .expect("paused");
+    // Right before the pause, the position it stopped at: asked of mpv once paused, not
+    // the report of some frame before.
+    assert!(matches!(before.last(), Some(PlayerEvent::TimePos(_))), "{before:?}");
 }
 
 #[tokio::test]
