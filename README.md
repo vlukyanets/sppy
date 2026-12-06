@@ -418,9 +418,10 @@ start and every jump your player is then about 250 ms behind the room, shows a d
 −250 ms or so next to your name and spends the next 10–15 seconds catching up. To let it
 be, raise *Dead band* in ⚙ Settings → *Sync* to 300–400 ms: you stay
 about a quarter of a second behind the others, which is hard to notice, and the player
-no longer changes speed at the start of each item. *Dead band* must stay below the jump
-threshold (500 ms) and the seek threshold (1500 ms); the field names the range. An offset does not help here: once the
-player has caught up, picture and sound are already level with the room.
+no longer changes speed at the start of each item. *Dead band* goes up to 5000 ms; past
+the jump threshold (500 ms) or the seek threshold (1500 ms), the player jumps only once it
+is further off than the dead band. An offset does not help here: once the player has caught
+up, picture and sound are already level with the room.
 
 The host decides what the room does when someone's player falls behind while it plays
 (*Room* → *If someone lags*, under the participants). Joining late is not lagging: whoever

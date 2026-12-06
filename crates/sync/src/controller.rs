@@ -176,7 +176,7 @@ impl DriftController {
             self.waiting_since = None;
         }
 
-        if abs > self.p.seek_threshold_ms {
+        if abs > self.p.seek_threshold_ms.max(self.p.dead_band_ms) {
             out.push(Correction::Seek {
                 position_ms: target.position_ms.saturating_add(self.seek_lead_ms),
             });
@@ -228,7 +228,7 @@ impl DriftController {
             if (current_speed - target.room_speed).abs() > SPEED_EPS {
                 self.set_speed(target.room_speed, &mut out);
             }
-            if abs > self.p.jump_threshold_ms {
+            if abs > self.p.jump_threshold_ms.max(self.p.dead_band_ms) {
                 out.push(Correction::Seek {
                     position_ms: target.position_ms.saturating_add(self.seek_lead_ms),
                 });

@@ -114,8 +114,9 @@ Run each instance with its own home so they do not share config and cache:
    well, and `sppy-server.exe` shows the server's icon (a server rack with a play button).
 20. Settings: numbers (cache limit, port, dead band) are plain text fields; dragging
     over them changes nothing. `abc` or `5` in *Dead band* → red with the reason, Save is
-    off; `1000` → "From 31 to 499"; `400` is taken. Sync shows no other thresholds. Close
-    Settings and open again → the fields show the saved values.
+    off; `6000` → "From 31 to 5000"; `2000` is taken, and a player 1.8 s behind is then
+    left alone. Sync shows no other thresholds. Close Settings and open again → the fields
+    show the saved values.
 21. Quit, put `settle_ms = 600000` under `[advanced]` in client.toml, start again → the
     event log and Settings → Sync say the settle time was set back to the default. Save →
     the note is gone and the file no longer has it.

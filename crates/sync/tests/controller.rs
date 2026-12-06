@@ -422,3 +422,28 @@ fn a_landing_without_our_seek_teaches_nothing() {
     k.update(1000, &target(11_000), &obs(11_000, 1.0));
     assert_eq!(k.seek_lead_ms(), 0);
 }
+
+fn with_dead_band(ms: u64) -> DriftController {
+    DriftController::new(SyncParams { dead_band_ms: ms, ..SyncParams::default() })
+}
+
+#[test]
+fn a_dead_band_beyond_the_seek_threshold_still_leaves_what_is_inside_it_alone() {
+    // 1.8 s behind: past the seek threshold (1.5 s), inside the dead band.
+    assert!(with_dead_band(2000).update(0, &target(10_000), &obs(8_200, 1.0)).is_empty());
+    let c = with_dead_band(2000).update(0, &target(10_000), &obs(7_900, 1.0));
+    assert!(c.contains(&Correction::Seek { position_ms: 10_000 }), "{c:?}");
+}
+
+#[test]
+fn jumps_mode_leaves_what_is_inside_a_dead_band_beyond_the_jump_threshold_alone() {
+    let mut c = with_dead_band(2000);
+    c.set_catch_up(CatchUp::Jumps);
+    assert!(c.update(0, &target(10_000), &obs(9_000, 1.0)).is_empty());
+    let mut c = with_dead_band(2000);
+    c.set_catch_up(CatchUp::Jumps);
+    assert_eq!(
+        c.update(0, &target(10_000), &obs(7_900, 1.0)),
+        vec![Correction::Seek { position_ms: 10_000 }]
+    );
+}

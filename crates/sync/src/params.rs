@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyncParams {
-    /// No correction below this drift.
+    /// No correction below this drift, also when it is above the seek or jump threshold:
+    /// those then start at the dead band (Bluetooth headphones, a slow screen).
     pub dead_band_ms: u64,
     /// While paused, one seek closes a drift above this (frames apart show on a still
     /// picture); more would chase the frame the player lands on. Above the dead band it
@@ -123,7 +124,8 @@ impl MsField {
     /// overshooting.
     pub fn limits(self) -> (u64, Option<u64>) {
         match self {
-            MsField::DeadBand => (10, None),
+            // Beyond seconds the player is no longer kept with the room at all.
+            MsField::DeadBand => (10, Some(5_000)),
             MsField::PauseBand => (10, None),
             MsField::SpeedExit => (0, None),
             MsField::Horizon => (1_000, None),
@@ -228,19 +230,6 @@ impl SyncParams {
                 "Speed correction exit must be below the dead band.".into(),
             ));
         }
-        if self.seek_threshold_ms <= self.dead_band_ms {
-            out.push(problem(
-                &["seek_threshold_ms", "dead_band_ms"],
-                "Seek threshold must be above the dead band.".into(),
-            ));
-        }
-        // The jumps mode looks at no dead band: a lower threshold would jump all the time.
-        if self.jump_threshold_ms <= self.dead_band_ms {
-            out.push(problem(
-                &["jump_threshold_ms", "dead_band_ms"],
-                "Jump threshold must be above the dead band.".into(),
-            ));
-        }
         if self.min_speed_correction > self.max_speed_correction {
             out.push(problem(
                 &["min_speed_correction", "max_speed_correction"],
@@ -313,13 +302,13 @@ mod tests {
                 "Speed correction exit must be below the dead band.",
             ]
         );
-        let p = SyncParams { dead_band_ms: 600, ..SyncParams::default() };
+        // Past the thresholds, the dead band only moves them up (see the controller).
+        let p = SyncParams { dead_band_ms: 2000, ..SyncParams::default() };
+        assert_eq!(p.problems(), []);
+        let p = SyncParams { dead_band_ms: 6000, ..SyncParams::default() };
         assert_eq!(
             p.problems(),
-            [problem(
-                &["jump_threshold_ms", "dead_band_ms"],
-                "Jump threshold must be above the dead band.".into()
-            )]
+            [problem(&["dead_band_ms"], "Dead band must be at most 5000 ms.".into())]
         );
     }
 
@@ -333,8 +322,8 @@ mod tests {
 
     #[test]
     fn sanitizing_follows_a_clash_with_a_value_set_back() {
-        // The dead band is wrong; back at 100 it clashes with the seek threshold of 100.
-        let p = SyncParams { dead_band_ms: 5, seek_threshold_ms: 100, ..SyncParams::default() };
+        // The dead band is wrong; back at 100 it clashes with the speed correction exit.
+        let p = SyncParams { dead_band_ms: 6000, speed_exit_ms: 200, ..SyncParams::default() };
         let (clean, _) = p.sanitized();
         assert_eq!(clean.problems(), []);
         assert_eq!(clean, SyncParams::default());

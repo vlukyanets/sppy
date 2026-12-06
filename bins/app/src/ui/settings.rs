@@ -112,16 +112,15 @@ fn offset_field(ui: &mut egui::Ui, drafts: &mut HashMap<&'static str, Draft>, va
 
 /// The one sync threshold in the window: the drift left alone (Bluetooth headphones want
 /// more, see the README). The others are only in client.toml; the range named here keeps
-/// the dead band between them.
+/// the dead band above the speed correction exit.
 fn dead_band_field(
     ui: &mut egui::Ui,
     drafts: &mut HashMap<&'static str, Draft>,
     p: &mut SyncParams,
 ) {
-    let (lowest, _) = MsField::DeadBand.limits();
+    let (lowest, highest) = MsField::DeadBand.limits();
     let min = lowest.max(p.speed_exit_ms + 1);
-    let max = p.seek_threshold_ms.min(p.jump_threshold_ms).saturating_sub(1);
-    ms_field(ui, MsField::DeadBand.label(), drafts, &mut p.dead_band_ms, (min, Some(max)));
+    ms_field(ui, MsField::DeadBand.label(), drafts, &mut p.dead_band_ms, (min, highest));
 }
 
 /// Why Save is off: a field with text that is no valid value, or thresholds that break
@@ -989,23 +988,23 @@ mod tests {
         );
     }
 
-    /// The thresholds it must stay between are not shown, so the field names the range.
+    /// The threshold it must stay above is not shown, so the field names the range.
     #[test]
-    fn the_dead_band_stays_between_the_hidden_thresholds() {
+    fn the_dead_band_stays_in_its_range() {
         let mut h = sync();
         let dead_band = field(&h, "Dead band");
         dead_band.focus();
-        dead_band.type_text("0");
+        dead_band.type_text("00");
         h.run();
-        h.get_by_label("From 31 to 499");
+        h.get_by_label("From 31 to 5000");
         assert_eq!(h.state().params.dead_band_ms, 100);
         assert!(save_blocker(&h.state().drafts, &h.state().params, "").is_some());
         h.state_mut().drafts.get_mut("Dead band").expect("typed into").text.clear();
         h.run();
-        field(&h, "Dead band").type_text("400");
+        field(&h, "Dead band").type_text("2000");
         h.run();
-        assert_eq!(h.state().params.dead_band_ms, 400, "the Bluetooth value of the README");
-        assert!(h.query_by_label("From 31 to 499").is_none());
+        assert_eq!(h.state().params.dead_band_ms, 2000, "past the seek and jump thresholds");
+        assert!(h.query_by_label("From 31 to 5000").is_none());
         assert_eq!(save_blocker(&h.state().drafts, &h.state().params, ""), None);
     }
 

@@ -78,6 +78,7 @@ options = []
 # Sync thresholds; only the dead band is also in ⚙ Settings → Sync. Times in milliseconds.
 [advanced]
 # Drifts below this are left alone. Bluetooth headphones: 300-400 (see the README).
+# Up to 5000; above seek_threshold_ms or jump_threshold_ms, those start at the dead band.
 dead_band_ms = 100
 # While paused, a drift above this is closed by one seek (no more: a still picture
 # stands on whole frames).
