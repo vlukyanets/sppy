@@ -123,8 +123,14 @@ over a local connection only. Compared with mpv:
 
 ### Build from source
 
-`cargo build --profile dist -p sppy-app -p sppy-server-cli` builds both programs into
-`target/dist` (`--release` builds faster but bigger).
+```sh
+cargo fetch --locked
+cargo build --profile dist -p sppy-app -p sppy-server-cli
+```
+
+builds both programs into `target/dist` (`--release` builds faster but bigger). The
+fetch comes first: the build collects the license texts of every library offline, from
+packages already downloaded.
 
 ## Quick start: host from the app
 

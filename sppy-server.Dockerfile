@@ -17,7 +17,8 @@ COPY . .
 RUN rm rust-toolchain.toml
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --profile dist -p sppy-server-cli \
+    cargo fetch --locked \
+    && cargo build --locked --profile dist -p sppy-server-cli \
     && cp target/dist/sppy-server /usr/local/bin/ \
     && mkdir -p /sppy/data
 

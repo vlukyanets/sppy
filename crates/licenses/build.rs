@@ -2,8 +2,9 @@
 //! target being built, and packs them into the crate (see `src/lib.rs`).
 //!
 //! The libraries are what `cargo tree` says goes into each program; their folders and
-//! `license` fields come from `cargo metadata`. Both run offline: the build has already
-//! downloaded every package they look at.
+//! `license` fields come from `cargo metadata`. Both run offline, and `cargo metadata`
+//! looks at every package of the workspace, also those this build does not compile: they
+//! must have been downloaded first (`cargo fetch --locked`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -74,7 +75,11 @@ fn cargo(root: &Path, args: &[&str]) -> String {
         .output()
         .expect("run cargo");
     if !output.status.success() {
-        panic!("cargo {args:?} failed:\n{}", String::from_utf8_lossy(&output.stderr));
+        panic!(
+            "cargo {args:?} failed:\n{}\nRun `cargo fetch --locked` before building: this \
+             build looks at every package offline.",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
     String::from_utf8(output.stdout).expect("cargo prints UTF-8")
 }

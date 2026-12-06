@@ -42,6 +42,10 @@ jobs:
           # The cache key ignores the image version; C objects built on a newer
           # glibc must not reach an older image.
           key: ${{ matrix.os }}
+      # The licenses' build script asks cargo about every package, offline: they must
+      # all be downloaded, not only those the build needs.
+      - name: Fetch
+        run: cargo fetch --locked
       - name: Build
         run: cargo build --profile dist --locked -p sppy-app -p sppy-server-cli
       # The app and the headless server are separate downloads: most people want only
