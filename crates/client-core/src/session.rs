@@ -1320,6 +1320,8 @@ impl<L: PlayerLauncher> Session<L> {
                 }
             }
             PlayerEvent::LoadFailed { message } => {
+                // The URL in it carries the session token; the room sees the message too.
+                let message = crate::media::redact_tokens(&message);
                 self.emit(UiEvent::Error(format!(
                     "The player could not open the media: {message}"
                 )));

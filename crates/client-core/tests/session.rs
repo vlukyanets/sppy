@@ -238,6 +238,38 @@ async fn load_failure_reported_room_continues() {
     server.shutdown().await;
 }
 
+/// The URL in the player's error carries this participant's session token: neither the
+/// window nor the room may see it.
+#[tokio::test]
+async fn a_load_failure_keeps_the_session_token_out_of_sight() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let a = host(&server, FakeConfig::default()).await;
+    let b = guest(&server, "bob", FakeConfig::default()).await;
+    let mut events = b.handle.subscribe_events();
+    add_and_play(&a, &["u1"]).await;
+    b.remote().fail_load("yt-dlp: [generic] 0123456789abcdef?t=SECRET-TOKEN: HTTP Error 404");
+    let failed = |p: &Peer| {
+        let s = snap(&p.handle);
+        s.room?.participants.into_iter().find_map(|x| match x.status {
+            MediaStatus::Failed { message } if x.nickname == "bob" => Some(message),
+            _ => None,
+        })
+    };
+    eventually("the room sees bob failed", 3, || failed(&a).is_some()).await;
+    let seen = failed(&a).unwrap();
+    assert!(!seen.contains("SECRET-TOKEN") && seen.contains("?t=…"), "{seen}");
+    let mut shown = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        if let sppy_client_core::api::UiEvent::Error(t) = ev {
+            shown.push(t);
+        }
+    }
+    assert!(shown.iter().any(|t| t.contains("could not open")), "{shown:?}");
+    assert!(shown.iter().all(|t| !t.contains("SECRET-TOKEN")), "{shown:?}");
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn load_failure_everywhere_skips_item() {
     let dir = tempfile::tempdir().unwrap();
