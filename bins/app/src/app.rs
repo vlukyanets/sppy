@@ -84,7 +84,7 @@ pub struct UiState {
     /// "Install" was clicked while in a room: asked once more, as it closes the app.
     pub confirm_install: bool,
     /// The window with the licenses of the libraries inside sppy, while open.
-    pub licenses: Option<ui::about::LicensesView>,
+    pub licenses: Option<ui::about::LicensesWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

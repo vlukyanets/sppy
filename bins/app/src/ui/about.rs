@@ -1,6 +1,9 @@
 //! What sppy is and what it is made of: its version and license, and the licenses of the
 //! libraries built into it, which every copy has to carry (they are inside the program).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
 use sppy_client_core::update::CURRENT;
 use sppy_licenses::{APP, Library};
 
@@ -16,15 +19,24 @@ pub struct LicensesView {
     selected: usize,
 }
 
+/// The open licenses window. It draws itself on its own (a deferred viewport), so what it
+/// shows is shared with it; drawn together with the main window, it repainted at every
+/// change of the room and made the main window repaint at every move of the mouse.
+#[derive(Default)]
+pub struct LicensesWindow {
+    view: Arc<Mutex<LicensesView>>,
+    closed: Arc<AtomicBool>,
+}
+
 /// The About card of Settings; its button opens the licenses window.
-pub fn card(ui: &mut egui::Ui, licenses: &mut Option<LicensesView>) {
+pub fn card(ui: &mut egui::Ui, licenses: &mut Option<LicensesWindow>) {
     theme::card(ui, "About", None, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("sppy {CURRENT}, free software under the MIT or Apache 2.0 license."));
             ui.hyperlink_to("Source code", REPOSITORY);
         });
         if ui.button("Third-party licenses").clicked() && licenses.is_none() {
-            *licenses = Some(LicensesView::default());
+            *licenses = Some(LicensesWindow::default());
         }
     });
 }
@@ -32,21 +44,27 @@ pub fn card(ui: &mut egui::Ui, licenses: &mut Option<LicensesView>) {
 /// A window of its own (an ordinary egui window where there are no native ones, as in
 /// tests): the libraries on the left, the license files of the chosen one on the right.
 pub fn licenses_window(app: &mut crate::app::SppyApp, ctx: &egui::Context) {
-    let Some(view) = &mut app.ui.licenses else { return };
+    let Some(window) = &app.ui.licenses else { return };
+    if window.closed.load(Ordering::Relaxed) {
+        app.ui.licenses = None;
+        return;
+    }
+    let (view, closed) = (window.view.clone(), window.closed.clone());
     let builder = egui::ViewportBuilder::default()
         .with_title("sppy: third-party licenses")
         .with_inner_size([860.0, 600.0])
         .with_min_inner_size([520.0, 320.0]);
     let id = egui::ViewportId::from_hash_of("third-party licenses");
-    let close = ctx.show_viewport_immediate(id, builder, |ui, class| {
+    ctx.show_viewport_deferred(id, builder, move |ui, class| {
         let embedded = class == egui::ViewportClass::EmbeddedWindow;
         let close = embedded && ui.button("Close").clicked();
-        contents(ui, view);
-        close || ui.input(|i| i.viewport().close_requested())
+        contents(ui, &mut view.lock().expect("licenses view"));
+        if close || ui.input(|i| i.viewport().close_requested()) {
+            closed.store(true, Ordering::Relaxed);
+            // The main window stops showing it.
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
     });
-    if close {
-        app.ui.licenses = None;
-    }
 }
 
 fn contents(ui: &mut egui::Ui, view: &mut LicensesView) {

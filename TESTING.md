@@ -200,7 +200,9 @@ The release workflow installs, upgrades and removes both MSIs itself; what it ca
 1. ⚙ Settings → *About* → **Third-party licenses** → a window of its own: the libraries on
    the left (scrolling smoothly through some 450, the filter narrows them), the license
    files of the chosen one on the right. Closing it leaves Settings open; the button
-   brings it back.
+   brings it back. While a video plays in the room, the window still scrolls and follows
+   the mouse without lag (`crossbeam-channel`, the longest text), and the main window
+   does not slow down while the mouse moves over it.
 2. `sppy show-licenses` and `sppy-server show-licenses` in a terminal → `less` (or
    `$PAGER`), `q` returns to the shell; `| head` prints without a pager. The server's
    works with a broken `server.toml` too. On Windows `sppy show-licenses` prints into the
