@@ -242,3 +242,18 @@ async fn a_seek_cut_short_by_a_load_is_no_seek_in_the_new_file() {
     .await;
     assert!(after.is_err(), "reported a seek to {:?} ms in the new file", after.ok());
 }
+
+/// The server's own files open without yt-dlp: one the server cannot give fails in mpv's
+/// words, not behind an error of yt-dlp's generic extractor.
+#[tokio::test]
+async fn mpv_opens_a_server_url_without_ytdlp() {
+    let Some(mut p) = launch().await else { return };
+    // Nothing listens on the discard port: the open fails at once.
+    let url = "http://127.0.0.1:9/media/0123456789abcdef?t=x";
+    p.load(MediaSource::Url(url.into()), vec![]).await.unwrap();
+    let ev = wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
+    assert!(
+        matches!(&ev, PlayerEvent::LoadFailed { message } if message == "mpv could not open the media"),
+        "{ev:?}"
+    );
+}

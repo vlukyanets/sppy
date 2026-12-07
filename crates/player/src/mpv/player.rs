@@ -111,6 +111,8 @@ pub struct MpvPlayer {
     /// Temporary UTF-8 symlinks for non-UTF-8 paths of the current item.
     links: Vec<PathBuf>,
     ipc_path: IpcPath,
+    /// mpv before 0.38 takes a file's options right after the flags, without an index.
+    old_loadfile: bool,
 }
 
 /// mpv's JSON IPC only carries UTF-8. A path that is not valid UTF-8 is opened through a
@@ -222,6 +224,7 @@ impl MpvPlayer {
             kill: Some(kill_tx),
             links: Vec::new(),
             ipc_path: path_for_player,
+            old_loadfile: false,
         })
     }
 
@@ -259,6 +262,9 @@ impl Drop for MpvPlayer {
         }
     }
 }
+
+/// The per-file option that keeps mpv's ytdl_hook off a URL.
+const NO_YTDL: &str = "ytdl=no";
 
 /// How long a failed load waits for the reason mpv's ytdl_hook logs.
 const LOG_GRACE: Duration = Duration::from_millis(500);
@@ -418,7 +424,23 @@ impl Player for MpvPlayer {
         let src = source_arg(&media, &mut links)?;
         self.links = links;
         *self.pending_subs.lock().expect("subs") = subs;
-        self.cmd(vec![json!("loadfile"), json!(src), json!("replace")]).await
+        // mpv runs yt-dlp on every http URL; the server's own files need none, and a
+        // file the server cannot give would fail behind yt-dlp's message.
+        if matches!(media, MediaSource::Link(_)) {
+            return self.cmd(vec![json!("loadfile"), json!(src), json!("replace")]).await;
+        }
+        if !self.old_loadfile {
+            let new =
+                vec![json!("loadfile"), json!(src), json!("replace"), json!(-1), json!(NO_YTDL)];
+            match self.cmd(new).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    tracing::debug!("loadfile with an index refused ({e}): mpv before 0.38");
+                    self.old_loadfile = true;
+                }
+            }
+        }
+        self.cmd(vec![json!("loadfile"), json!(src), json!("replace"), json!(NO_YTDL)]).await
     }
 
     async fn set_track_languages(&mut self, languages: &crate::TrackLanguages) -> PlayerResult {
