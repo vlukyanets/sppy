@@ -1,5 +1,6 @@
 //! `Player` implementation for mpv (spec §8.2).
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -259,6 +260,34 @@ impl Drop for MpvPlayer {
     }
 }
 
+/// How long a failed load waits for the reason mpv's ytdl_hook logs.
+const LOG_GRACE: Duration = Duration::from_millis(500);
+
+/// Why the file failed to load. mpv hands out the events it has queued before the log lines
+/// it holds, so under load the end of the file comes before the ytdl_hook's verdict: wait a
+/// little for it. Other messages that come meanwhile go to `deferred`, in order.
+async fn failure_reason(
+    raw: &mut mpsc::UnboundedReceiver<MpvIncoming>,
+    deferred: &mut VecDeque<MpvIncoming>,
+    ytdl_log: &mut String,
+) -> String {
+    let deadline = tokio::time::Instant::now() + LOG_GRACE;
+    loop {
+        if let Some(reason) = crate::ytdl::mpv_failure(ytdl_log) {
+            return reason;
+        }
+        match tokio::time::timeout_at(deadline, raw.recv()).await {
+            Ok(Some(MpvIncoming::Log { prefix, text })) => {
+                if prefix == "ytdl_hook" {
+                    ytdl_log.push_str(&text);
+                }
+            }
+            Ok(Some(other)) => deferred.push_back(other),
+            Ok(None) | Err(_) => return "mpv could not open the media".into(),
+        }
+    }
+}
+
 /// Translate raw mpv events into `PlayerEvent`s.
 async fn pump(
     ipc: Arc<MpvIpc>,
@@ -271,7 +300,16 @@ async fn pump(
     let mut cache_eof = false;
     // What ytdl_hook logged since the current file started loading.
     let mut ytdl_log = String::new();
-    while let Some(msg) = raw.recv().await {
+    // Messages that came while a failed load waited for its reason.
+    let mut deferred = VecDeque::new();
+    loop {
+        let msg = match deferred.pop_front() {
+            Some(msg) => msg,
+            None => match raw.recv().await {
+                Some(msg) => msg,
+                None => return,
+            },
+        };
         let (event, name, data, reason) = match msg {
             MpvIncoming::Event { event, name, data, reason } => (event, name, data, reason),
             MpvIncoming::Log { prefix, text } => {
@@ -352,8 +390,7 @@ async fn pump(
                 None
             }
             "end-file" if reason.as_deref() == Some("error") => {
-                let message = crate::ytdl::mpv_failure(&ytdl_log)
-                    .unwrap_or_else(|| "mpv could not open the media".into());
+                let message = failure_reason(&mut raw, &mut deferred, &mut ytdl_log).await;
                 Some(PlayerEvent::LoadFailed { message })
             }
             _ => None,
@@ -453,5 +490,54 @@ mod tests {
         assert!(arg.ends_with(".mkv"));
         remove_links(&mut links);
         assert!(!link.exists());
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    fn event(name: &str) -> MpvIncoming {
+        MpvIncoming::Event { event: name.into(), name: None, data: None, reason: None }
+    }
+
+    fn ytdl(text: &str) -> MpvIncoming {
+        MpvIncoming::Log { prefix: "ytdl_hook".into(), text: text.into() }
+    }
+
+    /// mpv hands out a queued event before the log lines it holds: the end of the file
+    /// can come before the ytdl_hook's verdict.
+    #[tokio::test(start_paused = true)]
+    async fn the_reason_logged_after_the_end_of_the_file_is_waited_for() {
+        let (tx, mut raw) = mpsc::unbounded_channel();
+        tx.send(event("idle")).unwrap();
+        tx.send(ytdl("youtube-dl failed: not found or not enough permissions\n")).unwrap();
+        let (mut deferred, mut log) = (VecDeque::new(), String::new());
+        let message = failure_reason(&mut raw, &mut deferred, &mut log).await;
+        assert!(message.contains("yt-dlp is not installed"), "{message}");
+        assert_eq!(deferred, [event("idle")], "the other event is kept for later");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_reason_the_failure_comes_after_a_short_wait() {
+        let (_tx, mut raw) = mpsc::unbounded_channel();
+        let (mut deferred, mut log) = (VecDeque::new(), String::new());
+        let started = tokio::time::Instant::now();
+        let message = failure_reason(&mut raw, &mut deferred, &mut log).await;
+        assert_eq!(message, "mpv could not open the media");
+        assert_eq!(started.elapsed(), LOG_GRACE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reason_logged_before_needs_no_wait() {
+        let (_tx, mut raw) = mpsc::unbounded_channel();
+        let (mut deferred, mut log) = (VecDeque::new(), String::new());
+        log.push_str("ERROR: [youtube] x: Video unavailable\n");
+        let started = tokio::time::Instant::now();
+        let message = failure_reason(&mut raw, &mut deferred, &mut log).await;
+        assert_eq!(message, "yt-dlp: [youtube] x: Video unavailable");
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 }
