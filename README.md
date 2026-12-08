@@ -252,6 +252,9 @@ Built-in limits keep one participant from spoiling the room for the others:
 - chat allows a burst of 10 messages, then one a second;
 - playlist changes and Ready allow a burst of 20, then about three a second ("Too many
   changes at once");
+- play, pause, seek and speed changes allow a burst of 10, then five a second, since each
+  one moves every player in the room (a seek key held down in the player sends the room
+  its latest position four times a second);
 - texts players report (a failure, a link's title) are cut to 200 characters;
 - a nickname or a chat message is one line without invisible characters, so that nobody
   can pass for someone else;

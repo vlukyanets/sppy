@@ -4,7 +4,7 @@ use sppy_proto::{ErrorCode, HoldReason, MediaStatus, NoticeAction, Participant, 
 
 use super::{
     CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, LIBRARY_BURST,
-    LIBRARY_REFILL_MS, Member, Room,
+    LIBRARY_REFILL_MS, Member, PLAYBACK_BURST, PLAYBACK_REFILL_MS, Room,
 };
 use crate::rate::TokenBucket;
 
@@ -62,6 +62,7 @@ impl Room {
             disconnected_at: None,
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
+            playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
             library_rate: TokenBucket::new(now_ms, LIBRARY_BURST, LIBRARY_REFILL_MS),
             protocol_errors: Vec::new(),
             lengthened: None,

@@ -37,6 +37,10 @@ const CHAT_REFILL_MS: u64 = 1000;
 /// [`CHANGE_REFILL_MS`]. Each goes to everyone, so they are kept far below the message rate.
 pub(crate) const CHANGE_BURST: u32 = 20;
 const CHANGE_REFILL_MS: u64 = 300;
+/// Playback commands (play, pause, seek, speed) a participant may give at once; after that
+/// one per [`PLAYBACK_REFILL_MS`]. Each moves every player in the room.
+pub(crate) const PLAYBACK_BURST: u32 = 10;
+pub(crate) const PLAYBACK_REFILL_MS: u64 = 200;
 /// Library trees a participant may ask for at once; after that one a second.
 pub(crate) const LIBRARY_BURST: u32 = 3;
 const LIBRARY_REFILL_MS: u64 = 1000;
@@ -78,6 +82,7 @@ struct Member {
     disconnected_at: Option<u64>,
     chat_rate: TokenBucket,
     change_rate: TokenBucket,
+    playback_rate: TokenBucket,
     library_rate: TokenBucket,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
@@ -249,6 +254,14 @@ impl Room {
                 // Ready flipped too often: the app shows the room's own value anyway.
                 None => Vec::new(),
             };
+        }
+        if let Play { req_id, .. }
+        | Pause { req_id, .. }
+        | Seek { req_id, .. }
+        | SetSpeed { req_id, .. } = msg
+            && !self.member_mut(pid).is_some_and(|m| m.playback_rate.try_take(now_ms))
+        {
+            return self.denied(pid, req_id, ErrorCode::TooManyRequests);
         }
         match msg {
             ClientMsg::Play { req_id, position_ms } => {

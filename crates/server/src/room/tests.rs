@@ -2456,6 +2456,36 @@ mod amplification {
         assert_eq!(refused, 6);
     }
 
+    /// Each one moves every player in the room.
+    #[test]
+    fn playback_commands_too_fast_are_refused() {
+        let (mut r, h, g) = with_item();
+        let moved = |effects: &[Effect]| {
+            effects.iter().any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playback(_) }))
+        };
+        let (mut taken, mut refused) = (0, 0);
+        for i in 0..(PLAYBACK_BURST + 5) {
+            let msg = match i % 4 {
+                0 => ClientMsg::Seek { req_id: i, position_ms: u64::from(i) * 1_000 },
+                1 => ClientMsg::Pause { req_id: i, position_ms: None },
+                2 => ClientMsg::Play { req_id: i, position_ms: None },
+                _ => ClientMsg::SetSpeed { req_id: i, speed: 1.5 },
+            };
+            let effects = r.command(0, h, msg);
+            if moved(&effects) {
+                taken += 1;
+            }
+            if denied_code(&effects) == Some(ErrorCode::TooManyRequests) {
+                refused += 1;
+            }
+        }
+        assert_eq!((taken, refused), (PLAYBACK_BURST, 5));
+        let seek = |req_id| ClientMsg::Seek { req_id, position_ms: 9_000 };
+        assert!(moved(&r.command(0, g, seek(100))), "everyone has their own");
+        assert!(moved(&r.command(PLAYBACK_REFILL_MS, h, seek(101))), "a few a second go through");
+        assert!(!moved(&r.command(PLAYBACK_REFILL_MS, h, seek(102))));
+    }
+
     #[test]
     fn the_library_is_sent_at_most_once_a_second() {
         let (mut r, _, g) = with_item();
