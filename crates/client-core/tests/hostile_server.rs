@@ -58,6 +58,11 @@ async fn session(mut ws: WebSocket, fake: Fake) {
 /// Serves `/ws` with the script, and the same bytes for every other path (a download of
 /// `/media/../../escaped` lands here).
 async fn start_fake(welcome: ServerMsg, script: Vec<Message>) -> (String, Fake) {
+    start_fake_with(welcome, script, false).await
+}
+
+/// ...or, with `stall`, answers every other path with headers and then nothing, forever.
+async fn start_fake_with(welcome: ServerMsg, script: Vec<Message>, stall: bool) -> (String, Fake) {
     let fake = Fake {
         script: Arc::new(script),
         welcome: Arc::new(welcome),
@@ -74,7 +79,15 @@ async fn start_fake(welcome: ServerMsg, script: Vec<Message>) -> (String, Fake) 
                 async move { up.on_upgrade(move |ws| session(ws, f)) }
             }),
         )
-        .fallback(|| async { "attacker-controlled bytes" });
+        .fallback(move || async move {
+            use axum::response::IntoResponse;
+            if stall {
+                let never = futures_util::stream::pending::<Result<Vec<u8>, std::io::Error>>();
+                axum::body::Body::from_stream(never).into_response()
+            } else {
+                "attacker-controlled bytes".into_response()
+            }
+        });
     let (addr, pin) = support::serve_tls(app).await;
     (format!("sppys://{addr}/invite#{pin}"), fake)
 }
@@ -333,6 +346,45 @@ async fn positions_and_times_past_any_film_do_not_break_the_client() {
         assert_eq!(snap(&handle).connection, ConnState::Connected);
         assert_eq!(fake.connections.load(Ordering::SeqCst), 1, "no reconnects");
     }
+}
+
+/// A server that sends the headers of a VobSub subtitle and then nothing (hung, or
+/// hostile) does not freeze the client while it waits.
+#[tokio::test]
+async fn a_subtitle_that_never_comes_does_not_freeze_the_client() {
+    let movie = Item {
+        fingerprint: None,
+        duration_ms: Some(60_000),
+        added_by: ParticipantId(1),
+        ..item(1, "0123456789abcdef", "idx")
+    };
+    let welcome = ServerMsg::Welcome(Welcome {
+        participant_id: ParticipantId(1),
+        session_token: "s".into(),
+        is_host: true,
+        server_time_ms: 1_000_000,
+        room: room(),
+        playlist: vec![movie],
+        playback: playback(Some(1), 0, 1_000_000, 1.0),
+        chat_history: vec![],
+        motd: None,
+    });
+    let (address, fake) = start_fake_with(welcome, vec![], true).await;
+    let cache = tempfile::tempdir().unwrap();
+    let config = ClientConfig {
+        nickname: "me".into(),
+        mode: DeliveryMode::Stream,
+        cache_dir: Some(cache.path().to_owned()),
+        ..Default::default()
+    };
+    let handle = spawn_client(config, FakeLauncher::new(FakeConfig::default()));
+    handle.commands.send(UiCommand::Connect { address, nickname: "me".into() }).unwrap();
+    eventually("connected", 5, || snap(&handle).connection == ConnState::Connected).await;
+    let pings = fake.pings.load(Ordering::SeqCst);
+    eventually("pinging", 10, || fake.pings.load(Ordering::SeqCst) > pings).await;
+    handle.commands.send(UiCommand::SetMode(DeliveryMode::Preload)).unwrap();
+    eventually("commands still work", 5, || snap(&handle).local.mode == DeliveryMode::Preload)
+        .await;
 }
 
 /// The server could not read something this app sent: the user is told what to check,

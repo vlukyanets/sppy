@@ -25,6 +25,8 @@ use crate::media::{Resolved, companion_url, file_url, is_vobsub, stream_source, 
 use crate::notice::{nickname, render_notice};
 
 const TICK: Duration = Duration::from_millis(250);
+/// The longest a download from the server may go without a byte.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const ECHO_TIMEOUT_MS: u64 = 1000;
 /// After a user action, leave the player alone until the server answers (or this long).
 const AWAIT_REPLY_MS: u64 = 2000;
@@ -126,6 +128,14 @@ pub(crate) struct Session<L: PlayerLauncher> {
     stream_fallback: std::collections::HashSet<ItemId>,
     cache: MediaCache,
     http: reqwest::Client,
+    /// VobSub subtitles are fetched before their item starts (a player takes them only as
+    /// files), off the session's loop: the item whose files are on their way...
+    vobsubs_fetching: Option<ItemId>,
+    /// ...the items whose fetch has ended, however it went...
+    vobsubs_tried: std::collections::HashSet<ItemId>,
+    /// ...and where a fetch tells that it ended.
+    vobsubs_tx: mpsc::UnboundedSender<ItemId>,
+    vobsubs_rx: mpsc::UnboundedReceiver<ItemId>,
     /// Local copies in my media folders and the host's library.
     index: IndexTask,
     /// Files chosen by hand per item.
@@ -173,8 +183,15 @@ impl<L: PlayerLauncher> Session<L> {
         );
         let index = IndexTask::new();
         index.scan(config.media_folders());
-        let client = reqwest::Client::new();
+        // A server that answers and then sends nothing would hold a download, or a subtitle
+        // the item waits for, for ever.
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(READ_TIMEOUT)
+            .build()
+            .unwrap_or_default();
         let http = client.clone();
+        let (vobsubs_tx, vobsubs_rx) = mpsc::unbounded_channel();
         let (downloader, dl_rx) = if config.download_backoff_ms.is_empty() {
             Downloader::spawn(client)
         } else {
@@ -210,6 +227,10 @@ impl<L: PlayerLauncher> Session<L> {
             stream_fallback: Default::default(),
             cache,
             http,
+            vobsubs_fetching: None,
+            vobsubs_tried: Default::default(),
+            vobsubs_tx,
+            vobsubs_rx,
             index,
             overrides: Default::default(),
             allowed_links: Default::default(),
@@ -232,6 +253,11 @@ impl<L: PlayerLauncher> Session<L> {
                 ev = next_conn_event(&mut self.conn) => self.on_conn_event(ev).await,
                 ev = next_player_event(&mut self.player) => self.on_player_event(ev).await,
                 ev = self.dl_rx.recv() => if let Some(ev) = ev { self.on_download_event(ev).await },
+                Some(id) = self.vobsubs_rx.recv() => {
+                    self.vobsubs_fetching = None;
+                    self.vobsubs_tried.insert(id);
+                    self.apply_playback().await;
+                }
                 Some(n) = self.index.rx.recv() => {
                     self.snap.local.indexed_files = Some(n);
                     self.recheck_local().await;
@@ -581,6 +607,7 @@ impl<L: PlayerLauncher> Session<L> {
                 let ids: std::collections::HashSet<ItemId> =
                     self.snap.playlist.iter().map(|i| i.item_id).collect();
                 self.overrides.retain(|id, _| ids.contains(id));
+                self.vobsubs_tried.retain(|id| ids.contains(id));
                 self.recheck_local().await;
                 // The current item may be known only now.
                 self.apply_playback().await;
@@ -706,14 +733,19 @@ impl<L: PlayerLauncher> Session<L> {
             return;
         };
         let Some(item) = self.item(id) else { return };
-        for (url, path) in self.missing_vobsubs(&item) {
-            let max = self.cache_limit_bytes();
-            if let Err(e) =
-                crate::download::fetch_to_file(&self.http.clone(), &url, &path, max).await
-            {
-                tracing::warn!("cannot fetch VobSub subtitle: {e}");
+        if !self.vobsubs_tried.contains(&id) {
+            let missing = self.missing_vobsubs(&item);
+            if !missing.is_empty() {
+                // The item starts when they are here (or could not be fetched).
+                if self.vobsubs_fetching != Some(id) {
+                    self.vobsubs_fetching = Some(id);
+                    self.fetch_vobsubs(id, missing);
+                }
+                return;
             }
         }
+        // Chosen again later, it fetches them again if they are gone by then.
+        self.vobsubs_tried.remove(&id);
         let Some(resolved) = self.resolve(&item) else { return };
         self.start_item(id, resolved).await;
     }
@@ -994,6 +1026,19 @@ impl<L: PlayerLauncher> Session<L> {
 
     /// VobSub `.idx` + `.sub` pairs of a library item still missing from the cache, as
     /// `(url, path)` downloads that put both files side by side.
+    fn fetch_vobsubs(&self, id: ItemId, files: Vec<(String, std::path::PathBuf)>) {
+        let (http, max, done) =
+            (self.http.clone(), self.cache_limit_bytes(), self.vobsubs_tx.clone());
+        tokio::spawn(async move {
+            for (url, path) in files {
+                if let Err(e) = crate::download::fetch_to_file(&http, &url, &path, max).await {
+                    tracing::warn!("cannot fetch VobSub subtitle: {e}");
+                }
+            }
+            let _ = done.send(id);
+        });
+    }
+
     fn missing_vobsubs(&self, item: &Item) -> Vec<(String, std::path::PathBuf)> {
         let (Source::File { file_id }, Some(base), Some(_joined)) =
             (&item.source, self.http_base.as_ref(), self.session_token.as_ref())
