@@ -18,7 +18,7 @@ pub const MAX_MEMBERS: usize = 512;
 pub const MAX_NEWCOMERS: usize = 128;
 /// ...from one address (see [`crate::tls::address_group`]), unless the server allows any
 /// number from one address (behind a proxy).
-pub const MAX_NEWCOMERS_PER_ADDRESS: usize = 8;
+pub const MAX_NEWCOMERS_PER_ADDRESS: usize = 32;
 
 #[derive(Debug)]
 pub struct Places {

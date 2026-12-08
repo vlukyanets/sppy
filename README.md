@@ -259,9 +259,10 @@ Built-in limits keep one participant from spoiling the room for the others:
 - a client that sends what the server cannot read is disconnected (and logged), and after
   three times in a minute loses its place in the room;
 - connections that have not shown a token yet (a TLS handshake, a WebSocket before it
-  joins, a request for media without a valid token) may be 128 at once, 8 from one
-  address (any number with `max_connections_per_ip = 0`); when there are 128, the oldest of them is closed to let a new one in, so
-  strangers from many addresses cannot keep out someone with a link;
+  joins, a request for media without a valid token) may be 128 at once, 32 from one
+  address (any number with `max_connections_per_ip = 0`); when there are 128, the
+  oldest of them is closed to let a new one in, so strangers from many addresses cannot
+  keep out someone with a link;
 - once a connection has shown a token it is counted apart: one address may have 64 such
   connections (`max_connections_per_ip`), the server 512 in all; a request's headers must
   arrive within 10 seconds;

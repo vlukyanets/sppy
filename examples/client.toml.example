@@ -115,7 +115,7 @@ resume_grace_secs = 60
 stall_hold_secs = 10
 # How much video a player must have ahead before it counts as ready, in seconds.
 resume_buffer_secs = 10
-# Connections with a token one address may have open at once (8 more may still be on
+# Connections with a token one address may have open at once (32 more may still be on
 # their way in); 0 = no limit.
 max_connections_per_ip = 64
 # Shown in the chat of everyone who joins.

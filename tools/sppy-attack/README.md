@@ -35,9 +35,9 @@ weakness. One at a time: `sppy-attack <attack> <link>`.
 | `spoof` | chat with a line break and a direction override | arrives as one plain line |
 | `lag` | claims of being an hour, then 30 s behind (`--host-link` turns *Room waits* on) | an hour ignored, 30 s by at most 5 s every 5 s |
 | `media` | `/media` without or with a wrong token, made-up ids, a range past the end, 50 downloads | nothing without a token |
-| `pending` | WebSockets that never say Hello | 8 per address, closed after 5 s (or sooner, to make way for newer ones) |
+| `pending` | WebSockets that never say Hello | 32 per address, closed after 5 s (or sooner, to make way for newer ones) |
 | `slowloris` | requests whose headers never end | closed after 10 s |
-| `conn-flood` | 300 idle TCP connections | 8 per address (64 once they show a token) |
+| `conn-flood` | 300 idle TCP connections | 32 per address (64 once they show a token) |
 | `resume` | a used session token again, two comebacks with one token at once, media with a used token, the invite token as a session token | each works once, for one connection |
 | `privilege` | a guest sending each of the host's commands (kick, new invite, control, folders…) | all refused, the invite link still works |
 | `values` | positions, speeds, ids and lengths at the ends of their types | refused or bounded; everyone stays, newcomers get in |

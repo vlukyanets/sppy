@@ -322,3 +322,52 @@ async fn a_media_connection_with_a_token_is_not_pushed_out() {
     assert_eq!(status(&mut media).await, "HTTP/1.1 404 Not Found");
     server.shutdown().await;
 }
+
+/// Players and downloads open several connections at once, and people behind one router
+/// share an address: a burst of them, each showing a token at once, all get answers.
+#[tokio::test]
+async fn a_burst_of_downloads_from_one_address_is_answered() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let (_member, welcome) = TestClient::join(
+        server.local_addr,
+        Auth::Invite { token: server.invite_token() },
+        "member",
+    )
+    .await;
+    let request = format!(
+        "GET /media/nothing HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
+        welcome.session_token
+    );
+    let tcp: Vec<_> =
+        futures_util::future::join_all((0..24).map(|_| tcp_from(server.local_addr, 30))).await;
+    let answers = futures_util::future::join_all(tcp.into_iter().map(|tcp| {
+        let request = request.clone();
+        async move {
+            let Ok(Ok(mut s)) = tokio::time::timeout(TIMEOUT, async {
+                tokio_rustls::TlsConnector::from(tls_config())
+                    .connect(
+                        rustls::pki_types::ServerName::IpAddress(
+                            std::net::IpAddr::from([127, 0, 0, 1]).into(),
+                        ),
+                        tcp,
+                    )
+                    .await
+            })
+            .await
+            else {
+                return false;
+            };
+            if s.write_all(request.as_bytes()).await.is_err() {
+                return false;
+            }
+            let mut buf = [0u8; 64];
+            matches!(tokio::time::timeout(TIMEOUT, s.read(&mut buf)).await, Ok(Ok(n)) if n > 0)
+        }
+    }))
+    .await;
+    let answered = answers.iter().filter(|a| **a).count();
+    assert_eq!(answered, 24, "only {answered} of 24 were answered");
+    server.shutdown().await;
+}
