@@ -113,6 +113,11 @@ impl Room {
                 watched: false,
             });
         }
+        let bytes: usize = self.playlist.iter().chain(&new_items).map(super::item_bytes).sum();
+        if bytes > super::MAX_PLAYLIST_BYTES {
+            let max_bytes = u32::try_from(super::MAX_PLAYLIST_BYTES).unwrap_or(u32::MAX);
+            return self.denied(pid, req_id, ErrorCode::PlaylistTooBig { max_bytes });
+        }
         // Without a place, at the end: the client may not know the items it added a moment
         // ago yet, so naming the last one would put a quick second add in the wrong place.
         let index = match after {

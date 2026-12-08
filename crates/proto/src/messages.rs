@@ -214,6 +214,11 @@ pub enum ErrorCode {
     PlaylistFull {
         max_items: u32,
     },
+    /// Adding these items would make the playlist's text (links and titles) larger than
+    /// the server allows: everyone gets the whole playlist with each change.
+    PlaylistTooBig {
+        max_bytes: u32,
+    },
     /// Too many changes in a short time: try again in a moment.
     TooManyRequests,
     /// A media folder change was refused.

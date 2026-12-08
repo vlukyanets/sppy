@@ -277,6 +277,13 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
             "DeniedPlaylistFull",
             ServerMsg::Denied { req_id: 16, code: ErrorCode::PlaylistFull { max_items: 1000 } },
         ),
+        (
+            "DeniedPlaylistTooBig",
+            ServerMsg::Denied {
+                req_id: 17,
+                code: ErrorCode::PlaylistTooBig { max_bytes: 1 << 20 },
+            },
+        ),
         ("Closing", ServerMsg::Closing { reason: CloseReason::Kicked }),
     ]
 }

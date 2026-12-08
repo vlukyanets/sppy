@@ -109,25 +109,39 @@ async fn a_client_that_stops_reading_is_disconnected() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     });
-    // Every change sends the whole playlist to everyone: megabytes the stuck one never
-    // reads. Few changes, each with many long links, stay within the change limit.
+    // Every change sends the whole playlist to everyone. A playlist near its size limit
+    // (1 MiB), then moves of one item: a megabyte each that the stuck one never reads.
     let long = |i: u32, j: u32| format!("https://example.org/{i}/{j}/{}", "a".repeat(4000));
     let gone = |m: &ServerMsg| matches!(m, ServerMsg::Room(r) if r.participants.iter().any(|p| p.nickname == "s" && !p.connected));
     let mut disconnected = false;
-    for req in 1..=15 {
+    for req in 1..=2 {
         host.send(ClientMsg::PlaylistAdd {
             req_id: req,
             sources: (0..60).map(|j| Source::Url { url: long(req, j) }).collect(),
             after: None,
         });
-        let room = host
+        host.recv_until(
+            |m| matches!(m, ServerMsg::Playlist { items } if items.len() == 60 * req as usize),
+        )
+        .await;
+    }
+    let first = ItemId(1);
+    for req in 3..200 {
+        host.send(ClientMsg::PlaylistMove { req_id: req, item_id: first, after: None });
+        let answer = host
             .recv_until(|m| {
-                gone(m) || matches!(m, ServerMsg::Playlist { items } if items.len() == 60 * req as usize)
+                gone(m)
+                    || matches!(m, ServerMsg::Playlist { .. })
+                    || matches!(m, ServerMsg::Denied { req_id, .. } if *req_id == req)
             })
             .await;
-        if gone(&room) {
+        if gone(&answer) {
             disconnected = true;
             break;
+        }
+        if matches!(answer, ServerMsg::Denied { .. }) {
+            // Too many changes at once: the limit lets one more through in a moment.
+            tokio::time::sleep(Duration::from_millis(350)).await;
         }
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

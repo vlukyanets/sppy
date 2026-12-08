@@ -245,7 +245,10 @@ shows the room's name at the top. *Become host* in the app always has one room.
 
 Built-in limits keep one participant from spoiling the room for the others:
 
-- the playlist holds up to 1000 items;
+- the playlist holds up to 1000 items, and up to 1 MiB of links and titles (a thousand
+  ordinary links fit; a thousand of the longest allowed do not);
+- a participant's player can lengthen an item once (the room takes the longest length
+  reported);
 - chat allows a burst of 10 messages, then one a second;
 - playlist changes and Ready allow a burst of 20, then about three a second ("Too many
   changes at once");

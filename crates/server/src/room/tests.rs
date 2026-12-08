@@ -1630,6 +1630,32 @@ mod limits {
         assert_eq!(r.playlist().len(), MAX_PLAYLIST_ITEMS);
     }
 
+    /// A thousand links of the longest allowed kind would make a playlist of megabytes,
+    /// which everyone gets with each change: the text of the playlist is limited too.
+    #[test]
+    fn playlist_stops_growing_at_its_size_limit() {
+        let mut r = room();
+        let h = host(&mut r);
+        let long = |i: usize| Source::Url {
+            url: format!("https://example.org/{i:04}/{}", "a".repeat(MAX_URL_CHARS - 40)),
+        };
+        let mut added = 0;
+        let too_big = loop {
+            let batch: Vec<_> = (added..added + 10).map(long).collect();
+            match denied_code(&add(&mut r, 0, h, batch, None)) {
+                None => added += 10,
+                Some(code) => break code,
+            }
+            assert!(added < MAX_PLAYLIST_ITEMS, "never refused");
+        };
+        assert_eq!(too_big, ErrorCode::PlaylistTooBig { max_bytes: MAX_PLAYLIST_BYTES as u32 });
+        assert_eq!(r.playlist().len(), added, "all or nothing");
+        let bytes: usize = r.playlist().iter().map(item_bytes).sum();
+        assert!(bytes <= MAX_PLAYLIST_BYTES, "{bytes}");
+        let short = vec![Source::Url { url: "https://example.org/x".into() }];
+        assert_eq!(denied_code(&add(&mut r, 0, h, short, None)), None, "short ones still fit");
+    }
+
     #[test]
     fn overlong_url_is_refused() {
         let mut r = room();

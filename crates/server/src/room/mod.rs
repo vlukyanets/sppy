@@ -24,6 +24,10 @@ use crate::rate::TokenBucket;
 
 /// The playlist is saved and sent to everyone on every change of it, so it has a size limit.
 const MAX_PLAYLIST_ITEMS: usize = 1000;
+/// Bytes of text (links and titles, [`item_bytes`]) in the playlist, which everyone gets
+/// whole with each change: room for a thousand ordinary links, not for a thousand of the
+/// longest allowed.
+const MAX_PLAYLIST_BYTES: usize = 1 << 20;
 #[cfg(test)]
 const MAX_URL_CHARS: usize = sppy_common::weblink::MAX_LINK_CHARS;
 /// Chat messages a participant may send at once; after that one per [`CHAT_REFILL_MS`].
@@ -405,3 +409,12 @@ impl Room {
 
 #[cfg(test)]
 mod tests;
+
+/// What an item adds to the size of the playlist message: its link and its title.
+fn item_bytes(item: &Item) -> usize {
+    let link = match &item.source {
+        sppy_proto::Source::Url { url } => url.len(),
+        sppy_proto::Source::File { file_id } => file_id.0.len(),
+    };
+    link + item.title.len()
+}

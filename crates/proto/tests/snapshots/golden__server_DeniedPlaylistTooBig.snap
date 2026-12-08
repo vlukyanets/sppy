@@ -1,0 +1,12 @@
+---
+source: crates/proto/tests/golden.rs
+expression: msg
+---
+{
+  "type": "Denied",
+  "req_id": 17,
+  "code": {
+    "kind": "PlaylistTooBig",
+    "max_bytes": 1048576
+  }
+}
