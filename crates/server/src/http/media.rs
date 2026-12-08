@@ -8,6 +8,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::AppState;
+use crate::places::Place;
 
 /// The session token of `Authorization: Bearer <token>`. Never taken from the URL: URLs
 /// end up in players' titles and histories and in proxies' logs.
@@ -26,6 +27,9 @@ async fn serve(
 ) -> Response {
     if !bearer(req.headers()).is_some_and(|t| state.media.session_valid(t)) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Some(place) = req.extensions().get::<Place>() {
+        place.promote();
     }
     let Some(path) = state.media.resolve(file_id, sub, companion) else {
         return StatusCode::NOT_FOUND.into_response();

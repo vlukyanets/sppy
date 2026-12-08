@@ -6,58 +6,50 @@ use std::time::Duration;
 
 use common::*;
 use sppy_proto::*;
-use sppy_server::{MAX_MESSAGE_BURST, MAX_PENDING_CONNECTIONS, MAX_PENDING_PER_IP};
+use sppy_server::{MAX_MESSAGE_BURST, MAX_NEWCOMERS, MAX_NEWCOMERS_PER_ADDRESS};
 
-/// Connections that never say Hello hold a slot for a while; there are only so many slots.
+/// Connections that show no token may be only so many; once they are, the oldest makes
+/// way for the next, which gets in.
 #[tokio::test]
-async fn silent_connections_cannot_pile_up() {
+async fn the_oldest_silent_connection_makes_way() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     // From several addresses, as no one address may take them all.
     let mut silent = Vec::new();
-    for i in 0..MAX_PENDING_CONNECTIONS {
-        let from = 2 + (i / MAX_PENDING_PER_IP) as u8;
+    for i in 0..MAX_NEWCOMERS {
+        let from = 2 + (i / MAX_NEWCOMERS_PER_ADDRESS) as u8;
         silent.push(TestClient::connect_raw_from(server.local_addr, from).await);
     }
-    assert_eq!(TestClient::handshake_status_from(server.local_addr, 100).await, 503);
-
-    // A closed one frees its slot.
-    drop(silent.pop());
-    let invite = Auth::Invite { token: server.invite_token() };
-    let mut joined = None;
-    for _ in 0..50 {
-        let tcp = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
-        if let Ok(Ok((ws, _))) =
-            tokio::time::timeout(TIMEOUT, ws_over(server.local_addr, tcp)).await
-        {
-            joined = Some(ws);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(joined.is_some(), "the slot was not freed");
-    drop(joined);
-
-    // Joined participants do not take pending slots.
-    drop(silent);
-    let mut members = Vec::new();
-    for i in 0..3 {
-        let (c, _) = TestClient::join(server.local_addr, invite.clone(), &format!("p{i}")).await;
-        members.push(c);
-    }
+    let mut newest = TestClient::connect_raw_from(server.local_addr, 100).await;
+    // Closed without a word, unlike one that said nothing for too long (that one hears
+    // why).
+    let said = tokio::time::timeout(TIMEOUT, silent[0].recv_until_closed()).await;
+    assert_eq!(said.expect("still open"), vec![]);
+    // The newest still joins.
+    newest
+        .send(ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            room: RoomId::main(),
+            auth: Auth::Invite { token: server.invite_token() },
+            nickname: "late".into(),
+            client: "test/0".into(),
+        })
+        .await;
+    assert!(matches!(newest.recv().await, ServerMsg::Welcome(_)));
     server.shutdown().await;
 }
 
-/// One address cannot hold the slots of those waiting to join: others still get in.
+/// One address cannot hold the places of those who have not shown a token yet: one more
+/// from it is closed, while others still get in.
 #[tokio::test]
 async fn one_address_cannot_keep_everyone_from_joining() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     let mut silent = Vec::new();
-    for _ in 0..MAX_PENDING_PER_IP {
+    for _ in 0..MAX_NEWCOMERS_PER_ADDRESS {
         silent.push(TestClient::connect_raw_from(server.local_addr, 7).await);
     }
-    assert_eq!(TestClient::handshake_status_from(server.local_addr, 7).await, 503);
+    assert!(ws_over(server.local_addr, tcp_from(server.local_addr, 7).await).await.is_err());
     assert_eq!(TestClient::handshake_status_from(server.local_addr, 8).await, 101);
     server.shutdown().await;
 }
@@ -262,5 +254,71 @@ async fn one_address_cannot_take_every_connection() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(s.as_deref(), Some("HTTP/1.1 401"));
+    server.shutdown().await;
+}
+
+/// Strangers from many addresses, each holding as many connections as it may, that never
+/// finish the TLS handshake: those who have a link still get in. Connections that have
+/// not shown a token have places of their own, and the oldest of them makes way.
+#[tokio::test]
+async fn strangers_from_many_addresses_cannot_keep_members_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let mut strangers = Vec::new();
+    for n in 2..18u8 {
+        for _ in 0..64 {
+            strangers.push(tcp_from(server.local_addr, n).await);
+        }
+    }
+    let invite = Auth::Invite { token: server.invite_token() };
+    let joined = tokio::time::timeout(
+        Duration::from_secs(5),
+        TestClient::join(server.local_addr, invite.clone(), "member"),
+    )
+    .await;
+    assert!(joined.is_ok(), "the member did not get in");
+    let (mut member, _) = joined.unwrap();
+    // More strangers do not push out who is in.
+    for _ in 0..200 {
+        strangers.push(tcp_from(server.local_addr, 20).await);
+    }
+    member.send(ClientMsg::Ping { client_time_ms: 5 }).await;
+    member.recv_until(|m| matches!(m, ServerMsg::Pong { client_time_ms: 5, .. })).await;
+    server.shutdown().await;
+}
+
+/// A connection that fetched media with a valid token holds a member's place: strangers
+/// do not push it out, and its next request goes through.
+#[tokio::test]
+async fn a_media_connection_with_a_token_is_not_pushed_out() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let (_member, welcome) = TestClient::join(
+        server.local_addr,
+        Auth::Invite { token: server.invite_token() },
+        "member",
+    )
+    .await;
+    let request = format!(
+        "GET /media/nothing HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
+        welcome.session_token
+    );
+    let mut media = tls(tcp_from(server.local_addr, 50).await).await;
+    let status = async |s: &mut tokio_rustls::client::TlsStream<tokio::net::TcpStream>| {
+        s.write_all(request.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 512];
+        let n = tokio::time::timeout(TIMEOUT, s.read(&mut buf)).await.unwrap().unwrap();
+        String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned()
+    };
+    // No such file, but the token was good.
+    assert_eq!(status(&mut media).await, "HTTP/1.1 404 Not Found");
+    let mut strangers = Vec::new();
+    for n in 2..2 + (2 * MAX_NEWCOMERS / MAX_NEWCOMERS_PER_ADDRESS) as u8 {
+        for _ in 0..MAX_NEWCOMERS_PER_ADDRESS {
+            strangers.push(tcp_from(server.local_addr, n).await);
+        }
+    }
+    assert_eq!(status(&mut media).await, "HTTP/1.1 404 Not Found");
     server.shutdown().await;
 }

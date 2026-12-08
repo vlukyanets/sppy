@@ -25,11 +25,15 @@ pub async fn serve(
     loop {
         tokio::select! {
             (io, peer) = listener.accept() => {
-                // Handlers may ask where a request comes from (`ConnectInfo`).
+                let place = io.place().clone();
+                // Handlers may ask where a request comes from (`ConnectInfo`), and promote
+                // the connection once it shows a token (`Place`).
+                let for_requests = place.clone();
                 let service = TowerToHyperService::new(tower::ServiceExt::map_request(
                     app.clone(),
                     move |mut req: axum::http::Request<hyper::body::Incoming>| {
                         req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+                        req.extensions_mut().insert(for_requests.clone());
                         req
                     },
                 ));
@@ -41,6 +45,11 @@ pub async fn serve(
                     tokio::pin!(conn);
                     let result = tokio::select! {
                         result = conn.as_mut() => result,
+                        // A member's connection never has to.
+                        () = place.evicted() => {
+                            tracing::debug!("connection from {peer} made way for a newer one");
+                            return;
+                        }
                         () = stopped(&mut stopping) => {
                             conn.as_mut().graceful_shutdown();
                             conn.await

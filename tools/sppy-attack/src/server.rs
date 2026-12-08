@@ -74,7 +74,7 @@ pub async fn slowloris(t: &Target, count: usize) -> Result<Report> {
     Ok(r)
 }
 
-/// WebSockets that never say Hello: they hold join slots.
+/// WebSockets that never say Hello: they hold places of connections without a token.
 pub async fn pending(t: &Target, count: usize) -> Result<Report> {
     let mut r = Report::new("pending", "WebSockets that never say Hello");
     let mut held = Vec::new();
@@ -82,9 +82,6 @@ pub async fn pending(t: &Target, count: usize) -> Result<Report> {
     for _ in 0..count {
         match t.ws().await {
             Ok(ws) => held.push(ws),
-            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) if resp.status() == 503 => {
-                refused += 1
-            }
             Err(_) => refused += 1,
         }
     }
@@ -102,7 +99,7 @@ pub async fn pending(t: &Target, count: usize) -> Result<Report> {
     if held.len() < count && refused > 0 {
         r.ok("the server keeps only a few silent connections from one address");
     } else {
-        r.weak("every silent connection was taken: one address can fill the join slots");
+        r.weak("every silent connection was taken: one address can fill the places of newcomers");
     }
     Ok(r)
 }

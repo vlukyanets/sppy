@@ -258,10 +258,14 @@ Built-in limits keep one participant from spoiling the room for the others:
 - a connection that floods the server with messages or stops reading is dropped;
 - a client that sends what the server cannot read is disconnected (and logged), and after
   three times in a minute loses its place in the room;
-- at most 32 connections may wait to join at once, 4 from one address (the rest get
-  HTTP 503);
-- one address may have 64 connections open (`max_connections_per_ip`), the server 512 in
-  all, and a request's headers must arrive within 10 seconds.
+- connections that have not shown a token yet (a TLS handshake, a WebSocket before it
+  joins, a request for media without a valid token) may be 128 at once, 8 from one
+  address (any number with `max_connections_per_ip = 0`); when there are 128, the oldest of them is closed to let a new one in, so
+  strangers from many addresses cannot keep out someone with a link;
+- once a connection has shown a token it is counted apart: one address may have 64 such
+  connections (`max_connections_per_ip`), the server 512 in all; a request's headers must
+  arrive within 10 seconds;
+- an IPv6 address counts as its /64 for every per-address limit.
 
 ### As a service (systemd)
 

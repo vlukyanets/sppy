@@ -372,6 +372,9 @@ Run [tools/sppy-attack](tools/sppy-attack/README.md) (built by hand, not in CI):
 2. `sppy-attack fake-server`, and join it from the app → the app stays responsive, asks
    before opening each link, refuses `file:`, `javascript:` and the `\@` link, shows the
    chat line on one line; Disconnect works.
+3. B in the room plays a shared file; from another machine `sppy-attack pending <invite
+   link>` several times at once → B's playback and chat go on, and C still joins with the
+   link while it runs.
 
 ## Manual: behind a TLS proxy
 

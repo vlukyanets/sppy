@@ -35,9 +35,9 @@ weakness. One at a time: `sppy-attack <attack> <link>`.
 | `spoof` | chat with a line break and a direction override | arrives as one plain line |
 | `lag` | claims of being an hour, then 30 s behind (`--host-link` turns *Room waits* on) | an hour ignored, 30 s by at most 5 s every 5 s |
 | `media` | `/media` without or with a wrong token, made-up ids, a range past the end, 50 downloads | nothing without a token |
-| `pending` | WebSockets that never say Hello | 4 per address, closed after 5 s |
+| `pending` | WebSockets that never say Hello | 8 per address, closed after 5 s (or sooner, to make way for newer ones) |
 | `slowloris` | requests whose headers never end | closed after 10 s |
-| `conn-flood` | 300 idle TCP connections | 64 per address |
+| `conn-flood` | 300 idle TCP connections | 8 per address (64 once they show a token) |
 
 `lag` and `media` add a file of the server's library to the playlist (they need one shared
 folder with a video), and `lag` presses Play.

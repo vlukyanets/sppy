@@ -3,30 +3,27 @@
 //! without a domain, a certificate authority or a proxy. Every connection is encrypted:
 //! a TLS proxy in front connects with TLS as well.
 
-use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::mpsc;
 use tokio_rustls::server::TlsStream;
 
 use crate::ServerError;
+use crate::places::{Place, Places};
 
 const CERT_FILE: &str = "tls-cert.der";
 const KEY_FILE: &str = "tls-key.der";
 /// A connection that sends nothing, or does not finish the handshake, is dropped.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Connections open at once, whoever they are from: the server keeps file handles for
-/// its own work, and an operating system gives a process only so many.
-pub const MAX_CONNECTIONS: usize = 512;
 
 pub struct ServerTls {
     pub acceptor: tokio_rustls::TlsAcceptor,
@@ -80,53 +77,17 @@ fn server_tls(cert: Vec<u8>, key: Vec<u8>) -> Result<ServerTls, ServerError> {
     Ok(ServerTls { acceptor: tokio_rustls::TlsAcceptor::from(Arc::new(config)), pin })
 }
 
-/// How many connections are open, in all and per address; a connection counts until its
-/// socket closes (also after a WebSocket upgrade).
-struct Counts {
-    total: Arc<Semaphore>,
-    per_ip: Mutex<HashMap<IpAddr, usize>>,
-    /// 0 = no limit per address.
-    max_per_ip: usize,
-}
-
-impl Counts {
-    /// A place for one more connection from `ip`, if there is one.
-    fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Place> {
-        let permit = self.total.clone().try_acquire_owned().ok()?;
-        let ip = address_group(ip);
-        let mut per_ip = self.per_ip.lock().expect("connection counts");
-        let n = per_ip.entry(ip).or_default();
-        if self.max_per_ip > 0 && *n >= self.max_per_ip {
-            return None;
-        }
-        *n += 1;
-        Some(Place { counts: self.clone(), ip, _permit: permit })
-    }
-}
-
-/// One connection's place in [`Counts`], given back when it is dropped.
-struct Place {
-    counts: Arc<Counts>,
-    ip: IpAddr,
-    _permit: OwnedSemaphorePermit,
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let mut per_ip = self.counts.per_ip.lock().expect("connection counts");
-        if let Some(n) = per_ip.get_mut(&self.ip) {
-            *n -= 1;
-            if *n == 0 {
-                per_ip.remove(&self.ip);
-            }
-        }
-    }
-}
-
 /// A connection that holds its place while its socket is open.
 pub struct Counted {
     io: TlsStream<TcpStream>,
-    _place: Place,
+    place: Place,
+}
+
+impl Counted {
+    /// Its place, which its requests carry: a valid token there makes it a member's.
+    pub fn place(&self) -> &Place {
+        &self.place
+    }
 }
 
 impl AsyncRead for Counted {
@@ -169,9 +130,10 @@ impl AsyncWrite for Counted {
     }
 }
 
-/// Hands the HTTP server connections once their TLS handshake is done, which runs in its own task so that a slow client holds up nobody. Beyond
-/// [`MAX_CONNECTIONS`], or `max_per_ip` from one address, new connections are closed
-/// at once.
+/// Hands the HTTP server connections once their TLS handshake is done, which runs in its
+/// own task so that a slow client holds up nobody. Each connection takes a newcomer's
+/// place ([`Places`]): one from an address that has all it may is closed at once, and
+/// a handshake that has to make way for a newer connection ends.
 pub struct Listener {
     ready: mpsc::Receiver<(Counted, SocketAddr)>,
     local_addr: SocketAddr,
@@ -184,11 +146,7 @@ impl Listener {
         max_per_ip: usize,
     ) -> io::Result<Listener> {
         let local_addr = tcp.local_addr()?;
-        let counts = Arc::new(Counts {
-            total: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
-            per_ip: Mutex::default(),
-            max_per_ip,
-        });
+        let places = Places::new(max_per_ip);
         let (tx, ready) = mpsc::channel(64);
         tokio::spawn(async move {
             loop {
@@ -204,15 +162,23 @@ impl Listener {
                     // The HTTP server is gone: stop listening.
                     _ = tx.closed() => return,
                 };
-                let Some(place) = counts.admit(peer.ip()) else {
+                let Some(place) = places.admit(peer.ip()) else {
                     tracing::debug!("too many connections (from {}); closing one", peer.ip());
                     continue;
                 };
                 let (tx, acceptor) = (tx.clone(), acceptor.clone());
                 tokio::spawn(async move {
-                    match tokio::time::timeout(HANDSHAKE_TIMEOUT, open(stream, acceptor)).await {
+                    let handshake = tokio::time::timeout(HANDSHAKE_TIMEOUT, open(stream, acceptor));
+                    let opened = tokio::select! {
+                        opened = handshake => opened,
+                        () = place.evicted() => {
+                            tracing::debug!("connection from {peer} made way for a newer one");
+                            return;
+                        }
+                    };
+                    match opened {
                         Ok(Ok(io)) => {
-                            let conn = Counted { io, _place: place };
+                            let conn = Counted { io, place };
                             let _ = tx.send((conn, peer)).await;
                         }
                         Ok(Err(e)) => tracing::debug!("connection from {peer} dropped: {e}"),
@@ -280,22 +246,5 @@ mod address_tests {
         assert_eq!(group("::ffff:203.0.113.5"), group("203.0.113.5"));
         assert_ne!(group("203.0.113.5"), group("203.0.113.6"));
         assert_eq!(group("::1"), group("::2"), "loopback is one /64 too");
-    }
-
-    /// Changing the address within a /64 gets no more connections than staying on one.
-    #[test]
-    fn the_per_address_limit_holds_across_a_slash_64() {
-        let counts = Arc::new(Counts {
-            total: Arc::new(Semaphore::new(100)),
-            per_ip: Mutex::default(),
-            max_per_ip: 4,
-        });
-        let places: Vec<_> = (1..=4)
-            .map(|i| counts.admit(format!("2001:db8::{i}").parse().unwrap()).expect("room"))
-            .collect();
-        assert!(counts.admit("2001:db8::99".parse().unwrap()).is_none());
-        assert!(counts.admit("2001:db8:0:1::1".parse().unwrap()).is_some(), "another /64");
-        drop(places);
-        assert!(counts.per_ip.lock().unwrap().len() <= 1, "counts are given back");
     }
 }
