@@ -83,8 +83,8 @@ pub struct Target {
     pub secure: bool,
     /// The token in the link given with `--link`.
     pub token: String,
-    /// The sessions of everyone [`Target::join`] let in: an attack's connections that the
-    /// server cut keep their places a while, which [`Target::free_places`] gives back.
+    /// The session tokens every Welcome gave: an attack's connections that the server cut
+    /// keep their places a while, which [`Target::free_places`] gives back.
     joined: Arc<Mutex<Vec<String>>>,
 }
 
@@ -137,6 +137,15 @@ impl Target {
 
     /// Hello with `auth`, and the first answer.
     pub async fn hello(&self, auth: Auth, nickname: &str) -> Result<(Ws, ServerMsg)> {
+        let answer = self.hello_unrecorded(auth, nickname).await?;
+        // A comeback gets a new token: the place is freed with that one.
+        if let (_, ServerMsg::Welcome(w)) = &answer {
+            self.joined.lock().expect("joined").push(w.session_token.clone());
+        }
+        Ok(answer)
+    }
+
+    async fn hello_unrecorded(&self, auth: Auth, nickname: &str) -> Result<(Ws, ServerMsg)> {
         let mut ws = self.ws().await?;
         send(&mut ws, &hello(auth, nickname)).await?;
         let first = recv(&mut ws).await?.ok_or_else(|| anyhow!("closed without an answer"))?;
@@ -147,22 +156,19 @@ impl Target {
     pub async fn join(&self, nickname: &str) -> Result<(Ws, Welcome)> {
         let auth = Auth::Invite { token: self.token.clone() };
         match self.hello(auth, nickname).await? {
-            (ws, ServerMsg::Welcome(w)) => {
-                self.joined.lock().expect("joined").push(w.session_token.clone());
-                Ok((ws, w))
-            }
+            (ws, ServerMsg::Welcome(w)) => Ok((ws, w)),
             (_, other) => bail!("not let in: {other:?}"),
         }
     }
 
-    /// Come back with each session [`Target::join`] gave and leave for good, so that the next
-    /// attack finds the room as empty as the last one did. A session that has left already
-    /// is refused, which is fine.
+    /// Come back with each session token a Welcome gave and leave for good, so that the next
+    /// attack finds the room as empty as the last one did. A session that has left already,
+    /// or a token used since, is refused, which is fine.
     pub async fn free_places(&self) {
         let sessions = std::mem::take(&mut *self.joined.lock().expect("joined"));
         for session_token in sessions {
             if let Ok((ws, ServerMsg::Welcome(_))) =
-                self.hello(Auth::Resume { session_token }, "x").await
+                self.hello_unrecorded(Auth::Resume { session_token }, "x").await
             {
                 leave(ws).await;
             }
