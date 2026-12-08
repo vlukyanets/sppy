@@ -93,6 +93,7 @@ impl Counts {
     /// A place for one more connection from `ip`, if there is one.
     fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Place> {
         let permit = self.total.clone().try_acquire_owned().ok()?;
+        let ip = address_group(ip);
         let mut per_ip = self.per_ip.lock().expect("connection counts");
         let n = per_ip.entry(ip).or_default();
         if self.max_per_ip > 0 && *n >= self.max_per_ip {
@@ -248,5 +249,53 @@ impl Listener {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+}
+
+/// The address that per-address limits count `ip` under. One IPv6 host usually holds a
+/// whole /64 and can take any address in it, so an IPv6 address counts as its /64; an
+/// IPv4 address written as IPv6 (`::ffff:a.b.c.d`) counts as that IPv4 address.
+pub(crate) fn address_group(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(std::net::Ipv6Addr::from(v6.to_bits() & !u128::from(u64::MAX))),
+        },
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    fn group(s: &str) -> IpAddr {
+        address_group(s.parse().unwrap())
+    }
+
+    #[test]
+    fn an_ipv6_host_counts_as_its_slash_64() {
+        assert_eq!(group("2001:db8:1:2::1"), group("2001:db8:1:2:ffff:ffff:ffff:ffff"));
+        assert_ne!(group("2001:db8:1:2::1"), group("2001:db8:1:3::1"));
+        assert_eq!(group("::ffff:203.0.113.5"), group("203.0.113.5"));
+        assert_ne!(group("203.0.113.5"), group("203.0.113.6"));
+        assert_eq!(group("::1"), group("::2"), "loopback is one /64 too");
+    }
+
+    /// Changing the address within a /64 gets no more connections than staying on one.
+    #[test]
+    fn the_per_address_limit_holds_across_a_slash_64() {
+        let counts = Arc::new(Counts {
+            total: Arc::new(Semaphore::new(100)),
+            per_ip: Mutex::default(),
+            max_per_ip: 4,
+        });
+        let places: Vec<_> = (1..=4)
+            .map(|i| counts.admit(format!("2001:db8::{i}").parse().unwrap()).expect("room"))
+            .collect();
+        assert!(counts.admit("2001:db8::99".parse().unwrap()).is_none());
+        assert!(counts.admit("2001:db8:0:1::1".parse().unwrap()).is_some(), "another /64");
+        drop(places);
+        assert!(counts.per_ip.lock().unwrap().len() <= 1, "counts are given back");
     }
 }

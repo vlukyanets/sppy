@@ -35,6 +35,7 @@ pub struct PendingFrom {
 
 impl PendingFrom {
     fn admit(state: &AppState, ip: std::net::IpAddr) -> Option<PendingFrom> {
+        let ip = crate::tls::address_group(ip);
         let mut counts = state.pending_per_ip.lock().expect("pending counts");
         let n = counts.entry(ip).or_default();
         if *n >= MAX_PENDING_PER_IP {
