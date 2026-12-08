@@ -58,6 +58,11 @@ pub enum HubInput {
     Disconnected {
         seat: Seat,
     },
+    /// The client spoke on this connection after its Welcome, so it has the session token
+    /// that came with it.
+    Spoke {
+        seat: Seat,
+    },
     /// The connection sent something the server could not read and was closed.
     ProtocolError {
         seat: Seat,
@@ -475,6 +480,12 @@ impl Hub {
                     slot.conns.remove(&seat.pid);
                 }
                 slot.apply(effects);
+            }
+            HubInput::Spoke { seat } => {
+                let Some(slot) = self.slots.get_mut(seat.room) else { return };
+                if slot.holds(seat) {
+                    slot.room.confirm_session(seat.pid);
+                }
             }
             HubInput::Disconnected { seat } => {
                 let Some(slot) = self.slots.get_mut(seat.room) else { return };

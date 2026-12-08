@@ -113,6 +113,7 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
     let started = Instant::now();
     let mut rate = TokenBucket::new(0, MAX_MESSAGE_BURST, MESSAGE_REFILL_MS);
     let mut said_bye = false;
+    let mut spoke = false;
     loop {
         tokio::select! {
             out = out_rx.recv() => match out {
@@ -136,6 +137,10 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
                     tracing::warn!(room = seat.room, participant = seat.pid.0, "too many messages; disconnecting");
                     close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ProtocolError }).await;
                     break;
+                }
+                if !spoke && matches!(frame, Some(Ok(Message::Text(_)))) {
+                    spoke = true;
+                    let _ = state.hub.send(HubInput::Spoke { seat });
                 }
                 match frame {
                 Some(Ok(Message::Text(t))) => match decode_client(t.as_str()) {

@@ -229,9 +229,30 @@ mod participants {
         assert_eq!(w.session_token, "sess-bob-2");
         assert_eq!(joined.participant_id, b);
         assert!(r.session_valid("sess-bob-2"));
+        // Once the client shows it has the new one, by speaking on the new connection.
+        r.confirm_session(b);
         assert!(!r.session_valid("sess-bob"), "the old one opens no media");
         let again = r.resume(3000, "sess-bob", "sess-bob-3".into());
         assert_eq!(again.unwrap_err(), ErrorCode::SessionExpired);
+    }
+
+    /// The Welcome with the new token may be lost with the connection: until the client
+    /// shows it has the new token, the old one still brings it back to its seat, and opens
+    /// media meanwhile (a request made just before the client took up the new one).
+    #[test]
+    fn a_lost_welcome_does_not_cost_the_seat() {
+        let mut r = room();
+        let b = join(&mut r, "bob");
+        r.resume(2000, "sess-bob", "sess-bob-2".into()).unwrap();
+        assert!(r.session_valid("sess-bob"), "a media request on its way");
+        let back = r.resume(3000, "sess-bob", "sess-bob-3".into()).expect("the old one again");
+        assert_eq!(back.participant_id, b);
+        assert!(!r.session_valid("sess-bob-2"), "never shown: replaced");
+        r.confirm_session(b);
+        assert!(r.session_valid("sess-bob-3"));
+        assert!(!r.session_valid("sess-bob"));
+        let late = r.resume(4000, "sess-bob", "sess-bob-4".into());
+        assert_eq!(late.unwrap_err(), ErrorCode::SessionExpired);
     }
 
     #[test]

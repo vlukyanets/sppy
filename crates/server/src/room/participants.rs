@@ -59,6 +59,7 @@ impl Room {
                 ready,
             },
             session_token: req.session_token,
+            previous_token: None,
             disconnected_at: None,
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
@@ -78,6 +79,8 @@ impl Room {
 
     /// Back with `session_token`, which is replaced by `new_token`: a token works for one
     /// resume, so one seen by someone else (a log, a screen) is not a lasting key to the seat.
+    /// Until the client shows it has the new token, the one it came with still works, in
+    /// case the Welcome was lost with the connection.
     pub fn resume(
         &mut self,
         now_ms: u64,
@@ -87,8 +90,14 @@ impl Room {
         let m = self
             .members
             .iter_mut()
-            .find(|m| crate::tokens::token_eq(&m.session_token, session_token))
+            .find(|m| {
+                crate::tokens::token_eq(&m.session_token, session_token)
+                    || m.previous_token
+                        .as_deref()
+                        .is_some_and(|p| crate::tokens::token_eq(p, session_token))
+            })
             .ok_or(ErrorCode::SessionExpired)?;
+        m.previous_token = Some(session_token.to_owned());
         m.session_token = new_token;
         m.info.connected = true;
         m.disconnected_at = None;
@@ -99,6 +108,14 @@ impl Room {
             effects.push(self.broadcast_playback());
         }
         Ok(Joined { participant_id: pid, effects })
+    }
+
+    /// `pid`'s client spoke on the connection its Welcome went to, so it has its new token:
+    /// the one it came back with no longer works.
+    pub fn confirm_session(&mut self, pid: ParticipantId) {
+        if let Some(m) = self.member_mut(pid) {
+            m.previous_token = None;
+        }
     }
 
     /// The socket dropped; keep the participant for the resume grace period.

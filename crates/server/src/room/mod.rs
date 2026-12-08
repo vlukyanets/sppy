@@ -79,6 +79,9 @@ pub enum Effect {
 struct Member {
     info: Participant,
     session_token: String,
+    /// The token it last came back with, still good until its client shows it got the new
+    /// one ([`Room::confirm_session`]): the Welcome that carries it may be lost.
+    previous_token: Option<String>,
     disconnected_at: Option<u64>,
     chat_rate: TokenBucket,
     change_rate: TokenBucket,
@@ -186,12 +189,15 @@ impl Room {
 
     /// Session tokens of all current (possibly disconnected) participants.
     pub fn session_tokens(&self) -> impl Iterator<Item = &str> {
-        self.members.iter().map(|m| m.session_token.as_str())
+        self.members
+            .iter()
+            .flat_map(|m| std::iter::once(&m.session_token).chain(&m.previous_token))
+            .map(String::as_str)
     }
 
     /// Whether a session token belongs to a current (possibly disconnected) participant.
     pub fn session_valid(&self, session_token: &str) -> bool {
-        self.members.iter().any(|m| m.session_token == session_token)
+        self.session_tokens().any(|t| t == session_token)
     }
 
     /// Periodic housekeeping (every 250 ms from the I/O layer).

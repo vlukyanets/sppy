@@ -168,6 +168,32 @@ async fn resume_after_drop() {
     server.shutdown().await;
 }
 
+/// A token works for one resume, counted from when the client shows it got the new one:
+/// a Welcome lost with its connection does not cost the seat.
+#[tokio::test]
+async fn the_old_token_works_until_the_client_speaks_with_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let addr = server.local_addr;
+    let (c, w) = TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "g").await;
+    drop(c);
+    let old = Auth::Resume { session_token: w.session_token.clone() };
+    // Back, but gone again before saying anything: its Welcome may never have arrived.
+    let (lost, _) = TestClient::join(addr, old.clone(), "g").await;
+    drop(lost);
+    let (mut back, again) = TestClient::join(addr, old.clone(), "g").await;
+    assert_eq!(again.participant_id, w.participant_id);
+    back.send(ClientMsg::Ping { client_time_ms: 1 }).await;
+    back.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await;
+    drop(back);
+    let (_c, first) = TestClient::hello(addr, old, "g").await;
+    assert!(
+        matches!(first, ServerMsg::Reject { code: ErrorCode::SessionExpired, .. }),
+        "{first:?}"
+    );
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn garbage_frame_closes() {
     let dir = tempfile::tempdir().unwrap();
