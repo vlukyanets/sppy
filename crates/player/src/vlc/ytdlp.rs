@@ -59,6 +59,12 @@ pub fn parse(json: &str) -> Result<Resolved, String> {
         }
     };
     let media = text(media_format, "url").ok_or("no media URL in yt-dlp's answer")?;
+    // What a site says goes to VLC: only web addresses, as mpv's ytdl_hook allows.
+    for url in std::iter::once(&media).chain(&audio) {
+        if !is_web_address(url) {
+            return Err(format!("not a web address, not opening it: {url}"));
+        }
+    }
     let headers = media_format.get("http_headers").or_else(|| v.get("http_headers"));
     let header = |name: &str| headers.and_then(|h| text(h, name));
     Ok(Resolved {
@@ -68,6 +74,11 @@ pub fn parse(json: &str) -> Result<Resolved, String> {
         user_agent: header("User-Agent"),
         referer: header("Referer"),
     })
+}
+
+fn is_web_address(url: &str) -> bool {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 pub use crate::ytdl::error_message;
@@ -157,6 +168,21 @@ mod tests {
     fn an_answer_without_a_url_is_an_error() {
         assert!(parse(r#"{"title": "x"}"#).is_err());
         assert!(parse("not json").is_err());
+    }
+
+    /// yt-dlp reads what a site (or a page anyone can write) says: VLC opens only web
+    /// addresses from it, as mpv's ytdl_hook does, never a file, share or device.
+    #[test]
+    fn only_web_addresses_from_yt_dlp_are_opened() {
+        for media in ["file:///etc/passwd", "smb://host/share/x.mkv", "screen://", "/tmp/x.mkv"] {
+            let json = format!(r#"{{"url": "{media}"}}"#);
+            assert!(parse(&json).is_err(), "{media}");
+        }
+        let audio = r#"{"requested_formats": [
+            {"url": "https://cdn/v.mp4", "vcodec": "avc1", "acodec": "none"},
+            {"url": "file:///etc/passwd", "vcodec": "none", "acodec": "mp4a"}]}"#;
+        assert!(parse(audio).is_err());
+        assert!(parse(r#"{"url": "HTTPS://cdn/v.mp4"}"#).is_ok());
     }
 
     #[test]
