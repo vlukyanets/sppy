@@ -76,6 +76,8 @@ struct Member {
     library_rate: TokenBucket,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
+    /// The item whose length this participant's player raised (once per item).
+    lengthened: Option<sppy_proto::ItemId>,
 }
 
 /// The whole pure state of the single room.

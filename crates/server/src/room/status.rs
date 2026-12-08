@@ -77,14 +77,23 @@ impl Room {
             matches!(&i.source, Source::File { file_id }
                 if self.catalog.get(file_id).is_some_and(|f| f.duration_ms.is_some()))
         });
+        // Each change goes to everyone with the whole playlist: a participant lengthens an
+        // item once, however often (or however craftily) its player reports.
+        let lengthened_already = self.member(pid).is_some_and(|m| m.lengthened == Some(item_id));
+        let mut lengthened = false;
         if let MediaStatus::Ready { duration_ms, title } = &status
             && let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id)
         {
             // Players' reports only when the server could not read the file; the largest
             // one, so that one participant cannot shorten the item for everyone.
-            if !server_knows && duration_ms.is_some() && *duration_ms > item.duration_ms {
+            if !server_knows
+                && !lengthened_already
+                && duration_ms.is_some()
+                && *duration_ms > item.duration_ms
+            {
                 item.duration_ms = *duration_ms;
                 self.playlist_dirty = true;
+                lengthened = true;
             }
             if let (Source::Url { url }, Some(title)) = (&item.source, title)
                 && item.title == *url
@@ -92,6 +101,9 @@ impl Room {
                 item.title = title.clone();
                 self.playlist_dirty = true;
             }
+        }
+        if lengthened && let Some(m) = self.member_mut(pid) {
+            m.lengthened = Some(item_id);
         }
         if matches!(status, MediaStatus::Failed { .. }) && self.all_failed_on_url() {
             let next = self.item_after(item_id);

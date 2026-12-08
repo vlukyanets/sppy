@@ -975,6 +975,27 @@ mod status {
         assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "a smaller one changes nothing");
     }
 
+    /// Each raise of an item's length goes to everyone with the whole playlist: one
+    /// participant raises it at most once per item, however often its player reports.
+    #[test]
+    fn a_participant_lengthens_an_item_once() {
+        let (mut r, h, g) = playing_room();
+        let mut broadcasts = 0;
+        for n in 0..50u64 {
+            let report = MediaStatus::Ready { duration_ms: Some(60_000 + n), title: None };
+            status(&mut r, 0, g, 1, report);
+            let effects = r.tick(250 * n);
+            broadcasts += effects
+                .iter()
+                .filter(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { .. } }))
+                .count();
+        }
+        assert_eq!(r.playlist()[0].duration_ms, Some(60_000), "the first report counts");
+        assert_eq!(broadcasts, 1);
+        status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(61_000), title: None });
+        assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "someone else's still does");
+    }
+
     /// A player names a library file after its URL, which carries the session token;
     /// everyone sees a participant's status, so only a link's title is kept.
     #[test]

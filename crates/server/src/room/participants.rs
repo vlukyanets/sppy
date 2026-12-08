@@ -64,6 +64,7 @@ impl Room {
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
             library_rate: TokenBucket::new(now_ms, LIBRARY_BURST, LIBRARY_REFILL_MS),
             protocol_errors: Vec::new(),
+            lengthened: None,
         });
         let waited_for = self.join_item_start(pid);
         let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
