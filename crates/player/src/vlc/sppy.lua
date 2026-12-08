@@ -31,19 +31,27 @@ local function fields(line)
   end
 end
 
--- What was loaded last: { path, follow, depth, refused }.
+-- What was loaded last: { node, follow, depth, refused }. `node` is the playlist id of
+-- what is being played: the item loaded, or what it led to.
 local loaded = nil
 
--- The playlist's entries, nested ones included.
-local function entries()
+-- What `node` lists, nested lists included: the entries VLC found in it.
+local function listed(node)
   local out = {}
-  local function walk(node)
-    for _, child in ipairs(node.children or {}) do
+  local function walk(n)
+    for _, child in ipairs(n.children or {}) do
       if child.children then walk(child) else table.insert(out, child) end
     end
   end
-  walk(vlc.playlist.get("normal", false) or {})
+  walk(node)
   return out
+end
+
+-- The id of the item just added to the cleared playlist.
+local function added_id()
+  local root = vlc.playlist.get("normal", false)
+  local first = root and root.children and root.children[1]
+  return first and first.id
 end
 
 -- VLC runs with --no-playlist-autostart: when the item turns out to be a playlist (a
@@ -51,17 +59,21 @@ end
 -- itself. A link's entries are played if they are web addresses; nothing else is opened,
 -- since the server or a site would decide what VLC opens: files on this computer,
 -- network shares, capture devices. Returns true when the item was refused.
+--
+-- An item is one video: of what it lists, the first entry is played and the others are
+-- taken out, or VLC would go on to them after it. VLC puts what an item lists in its
+-- place, so the item is gone then, and the playlist holds its entries.
 local function follow_entries()
-  if not loaded or loaded.refused then return false end
-  local next_entry = nil
-  for _, e in ipairs(entries()) do
-    if e.path ~= loaded.path then next_entry = e break end
-  end
+  if not loaded or loaded.refused or not loaded.node then return false end
+  local node = vlc.playlist.get(loaded.node, false)
+  local entries = listed(node or vlc.playlist.get("normal", false) or {})
+  local next_entry = entries[1]
   if not next_entry then return false end
+  for i = 2, #entries do vlc.playlist.delete(entries[i].id) end
   local web = string.match(string.lower(next_entry.path or ""), "^https?://") ~= nil
   if loaded.follow and web and loaded.depth < 3 then
     loaded.depth = loaded.depth + 1
-    loaded.path = next_entry.path
+    loaded.node = next_entry.id
     vlc.playlist.gotoitem(next_entry.id)
     return false
   end
@@ -106,9 +118,10 @@ local function run(f)
     for i = 7, #f do table.insert(options, f[i]) end
     local item = { path = f[2], options = options }
     if f[5] and f[5] ~= "" then item.name = f[5] end
-    loaded = { path = f[2], follow = f[6] == "1", depth = 0, refused = false }
+    loaded = { follow = f[6] == "1", depth = 0, refused = false }
     vlc.playlist.clear()
     vlc.playlist.add({ item })
+    loaded.node = added_id()
   elseif cmd == "sub" then
     if not input then return "error\tnothing is open" end
     vlc.input.add_subtitle_mrl(f[2])

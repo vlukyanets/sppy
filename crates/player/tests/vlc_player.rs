@@ -379,3 +379,29 @@ async fn a_link_to_a_playlist_plays_only_web_addresses() {
     .await;
     assert!(matches!(ev, PlayerEvent::LoadFailed { .. }), "{ev:?}");
 }
+
+/// A link whose page lists several videos plays the first and ends with it, as one item
+/// of the playlist: neither the next listed video nor the first one again, nor a failure.
+#[tokio::test]
+async fn a_link_to_a_list_plays_its_first_entry_and_ends() {
+    let Some(mut v) = launch_with(PathBuf::from("/nonexistent/yt-dlp")).await else { return };
+    let Some(a) = make_clip(v.dir.path(), "a.mkv", 2) else { return };
+    let Some(b) = make_clip(v.dir.path(), "b.mkv", 2) else { return };
+    let (a, b) = (serve_file(a).await, serve_file(b).await);
+    let url = serve_playlist(&[a, b]).await;
+    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    wait_for(&mut v.player, 15, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
+    v.player.play().await.unwrap();
+    wait_for(&mut v.player, 15, |e| *e == PlayerEvent::Eof).await;
+    // Longer than the two clips take: whatever comes after the end shows here.
+    let mut after = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(6), async {
+        while let Some(ev) = v.player.next_event().await {
+            if matches!(ev, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. }) {
+                after.push(ev);
+            }
+        }
+    })
+    .await;
+    assert!(after.is_empty(), "after the end: {after:?}");
+}
