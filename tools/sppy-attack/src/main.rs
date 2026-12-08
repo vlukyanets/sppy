@@ -4,7 +4,9 @@
 mod client;
 mod net;
 mod report;
+mod room;
 mod server;
+mod transport;
 
 use std::net::SocketAddr;
 
@@ -79,6 +81,34 @@ enum Attack {
     Media { link: String },
     /// Whether the server serves anything without TLS (it must not).
     Plain { link: String },
+    /// Session tokens used twice, raced, or for media after they were used.
+    Resume { link: String },
+    /// A guest sending the host's commands.
+    Privilege { link: String },
+    /// Positions, speeds, ids and sizes at the ends of their types.
+    Values { link: String },
+    /// Titles and lengths a player reports: long, hidden characters, again and again.
+    Titles { link: String },
+    /// A playlist at its size limit moved again and again, with one participant not reading.
+    BigPlaylist { link: String },
+    /// A guest seeking, pausing and playing as fast as it can.
+    SeekStorm { link: String },
+    /// WebSocket frames written by hand: huge, fragmented, unmasked, reserved.
+    Frames { link: String },
+    /// Idle connections from many addresses (127.0.0.x: only on the server's machine).
+    Crowd {
+        link: String,
+        #[arg(long, default_value_t = 30)]
+        addresses: u8,
+        #[arg(long, default_value_t = 20)]
+        each: usize,
+    },
+    /// Wrong tokens as fast as they go, while a member's chat is timed.
+    HubStall {
+        link: String,
+        #[arg(long, default_value_t = 8)]
+        seconds: u64,
+    },
     /// A hostile server for the sppy app: connect the app to it and watch.
     FakeServer {
         #[arg(long, default_value = "127.0.0.1:18799")]
@@ -115,9 +145,18 @@ async fn main() -> Result<()> {
             all.extend(one(server::spoof(&t).await));
             all.extend(one(server::lag(&t, host.as_ref()).await));
             all.extend(one(server::media(&t).await));
+            all.extend(one(room::resume(&t).await));
+            all.extend(one(room::privilege(&t).await));
+            all.extend(one(room::values(&t).await));
+            all.extend(one(room::titles(&t).await));
+            all.extend(one(room::seek_storm(&t).await));
+            all.extend(one(room::big_playlist(&t).await));
+            all.extend(one(transport::frames(&t).await));
+            all.extend(one(transport::hub_stall(&t, 8).await));
             all.extend(one(server::pending(&t, 40).await));
             all.extend(one(server::slowloris(&t, 100).await));
             all.extend(one(server::conn_flood(&t, 300).await));
+            all.extend(one(transport::crowd(&t, 30, 20).await));
             all
         }
         Attack::ConnFlood { link, count } => one(server::conn_flood(&target(&link)?, count).await),
@@ -136,6 +175,19 @@ async fn main() -> Result<()> {
         }
         Attack::Media { link } => one(server::media(&target(&link)?).await),
         Attack::Plain { link } => one(server::plain(&target(&link)?).await),
+        Attack::Resume { link } => one(room::resume(&target(&link)?).await),
+        Attack::Privilege { link } => one(room::privilege(&target(&link)?).await),
+        Attack::Values { link } => one(room::values(&target(&link)?).await),
+        Attack::Titles { link } => one(room::titles(&target(&link)?).await),
+        Attack::BigPlaylist { link } => one(room::big_playlist(&target(&link)?).await),
+        Attack::SeekStorm { link } => one(room::seek_storm(&target(&link)?).await),
+        Attack::Frames { link } => one(transport::frames(&target(&link)?).await),
+        Attack::Crowd { link, addresses, each } => {
+            one(transport::crowd(&target(&link)?, addresses, each).await)
+        }
+        Attack::HubStall { link, seconds } => {
+            one(transport::hub_stall(&target(&link)?, seconds).await)
+        }
     };
     println!("\n== summary");
     for r in &reports {
@@ -144,7 +196,7 @@ async fn main() -> Result<()> {
             Verdict::Weak => "WEAK",
             Verdict::Info => "INFO",
         };
-        println!("   [{tag}] {:<11} {}", r.name, r.summary);
+        println!("   [{tag}] {:<12} {}", r.name, r.summary);
     }
     let weak = reports.iter().filter(|r| r.verdict == Verdict::Weak).count();
     if weak > 0 {

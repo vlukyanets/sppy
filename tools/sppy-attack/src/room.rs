@@ -1,0 +1,683 @@
+//! Attacks through what a participant may send to the room: session tokens, the host's
+//! commands, odd values, what players report, a big playlist, playback commands.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+use sppy_proto::{
+    Auth, ClientMsg, ControlMode, Delivery, ErrorCode, ItemId, LagPolicy, MediaStatus,
+    ParticipantId, ServerMsg, Source,
+};
+
+use crate::net::{self, Target, leave, recv, send, still_open};
+use crate::report::Report;
+
+/// Everything `ws` receives for `wait`.
+async fn collect(ws: &mut net::Ws, wait: Duration) -> Vec<ServerMsg> {
+    let end = Instant::now() + wait;
+    let mut out = Vec::new();
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return out;
+        }
+        match tokio::time::timeout(left, recv(ws)).await {
+            Ok(Ok(Some(m))) => out.push(m),
+            Ok(_) => return out,
+            Err(_) => return out,
+        }
+    }
+}
+
+/// Read until `pred` matches; `None` if the connection closes or goes quiet first.
+async fn until(ws: &mut net::Ws, pred: impl Fn(&ServerMsg) -> bool) -> Option<ServerMsg> {
+    while let Ok(Some(m)) = recv(ws).await {
+        if pred(&m) {
+            return Some(m);
+        }
+    }
+    None
+}
+
+/// A link of our own in the playlist, made current: its item, or why not.
+async fn current_link(ws: &mut net::Ws, url: &str) -> Result<ItemId> {
+    let add = ClientMsg::PlaylistAdd {
+        req_id: 901,
+        sources: vec![Source::Url { url: url.into() }],
+        after: None,
+    };
+    send(ws, &add).await?;
+    let item = match until(ws, |m| match m {
+        ServerMsg::Playlist { items } => items.iter().any(|i| i.title == url),
+        ServerMsg::Denied { req_id: 901, .. } => true,
+        _ => false,
+    })
+    .await
+    {
+        Some(ServerMsg::Playlist { items }) => {
+            items.iter().rev().find(|i| i.title == url).map(|i| i.item_id).expect("found above")
+        }
+        Some(ServerMsg::Denied { code, .. }) => bail!("adding a link was refused ({code:?})"),
+        _ => bail!("no answer to adding a link"),
+    };
+    select(ws, item).await?;
+    Ok(item)
+}
+
+async fn select(ws: &mut net::Ws, item: ItemId) -> Result<()> {
+    send(ws, &ClientMsg::PlaylistSelect { req_id: 902, item_id: item }).await?;
+    match until(ws, |m| match m {
+        ServerMsg::Playback(p) => p.item_id == Some(item),
+        ServerMsg::Denied { req_id: 902, .. } => true,
+        _ => false,
+    })
+    .await
+    {
+        Some(ServerMsg::Playback(_)) => Ok(()),
+        Some(ServerMsg::Denied { code, .. }) => bail!("selecting it was refused ({code:?})"),
+        _ => bail!("no answer to selecting it"),
+    }
+}
+
+/// Take `item` out of the playlist again, waiting out the limit on changes.
+async fn remove(ws: &mut net::Ws, item: ItemId) {
+    for _ in 0..20 {
+        if send(ws, &ClientMsg::PlaylistRemove { req_id: 903, item_id: item }).await.is_err() {
+            return;
+        }
+        match until(ws, |m| {
+            matches!(m, ServerMsg::Denied { req_id: 903, .. })
+                || matches!(m, ServerMsg::Playlist { items } if !items.iter().any(|i| i.item_id == item))
+        })
+        .await
+        {
+            Some(ServerMsg::Denied { code: ErrorCode::TooManyRequests, .. }) => {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+            _ => return,
+        }
+    }
+}
+
+/// A link no one else uses, so that each run starts afresh.
+fn unique_link(what: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!("https://example.org/sppy-attack/{what}/{nanos}")
+}
+
+/// A session token works for one resume; two resumes at once let one in; an old token
+/// opens no media.
+pub async fn resume(t: &Target) -> Result<Report> {
+    let mut r = Report::new("resume", "replayed and raced session tokens");
+    let (ws, first) = t.join("resumer").await?;
+    let old = first.session_token;
+    // Dropped, not left: the room keeps the place for a comeback.
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (ws, answer) = t.hello(Auth::Resume { session_token: old.clone() }, "resumer").await?;
+    let ServerMsg::Welcome(second) = answer else {
+        r.info(format!("could not come back at all: {answer:?}"));
+        return Ok(r);
+    };
+    let current = second.session_token;
+    r.line(format!(
+        "came back; the Welcome brought {} token",
+        if current == old { "the same" } else { "a new" }
+    ));
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut weak = Vec::new();
+    match t.hello(Auth::Resume { session_token: old.clone() }, "resumer").await {
+        Ok((ws, ServerMsg::Welcome(_))) => {
+            r.line("the used token again: LET IN");
+            weak.push("a used session token lets in again");
+            leave(ws).await;
+        }
+        Ok((_, answer)) => r.line(format!("the used token again: {answer:?}")),
+        Err(e) => r.line(format!("the used token again: {e}")),
+    }
+    let media = t
+        .get(&format!("/media/0123456789abcdef HTTP/1.1\r\nAuthorization: Bearer {old}"))
+        .await
+        .unwrap_or_default();
+    r.line(format!("media with the used token: {media}"));
+    if !media.contains(" 401") {
+        weak.push("a used session token still opens media");
+    }
+    let invite_as_session =
+        t.hello(Auth::Resume { session_token: t.token.clone() }, "resumer").await;
+    let took = matches!(invite_as_session, Ok((_, ServerMsg::Welcome(_))));
+    r.line(format!(
+        "the invite token given as a session token: {}",
+        if took { "LET IN" } else { "refused" }
+    ));
+    if took {
+        weak.push("an invite token resumes a session");
+    }
+    // Two comebacks with the current token at once.
+    let auth = || Auth::Resume { session_token: current.clone() };
+    let (a, b) = tokio::join!(t.hello(auth(), "resumer"), t.hello(auth(), "resumer"));
+    let mut winners = Vec::new();
+    for answer in [a, b] {
+        if let Ok((ws, ServerMsg::Welcome(_))) = answer {
+            winners.push(ws);
+        }
+    }
+    r.line(format!("two comebacks at once with one token: {} let in", winners.len()));
+    if winners.len() > 1 {
+        weak.push("two connections came back with one token");
+    }
+    for ws in winners {
+        leave(ws).await;
+    }
+    if weak.is_empty() {
+        r.ok("a session token works once, and for one connection");
+    } else {
+        r.weak(weak.join("; "));
+    }
+    Ok(r)
+}
+
+/// A guest sends what only the host may.
+pub async fn privilege(t: &Target) -> Result<Report> {
+    let mut r = Report::new("privilege", "a guest sending the host's commands");
+    let (mut ws, welcome) = t.join("climber").await?;
+    if welcome.is_host {
+        r.info("the link is a host link: give an invite link");
+        leave(ws).await;
+        return Ok(r);
+    }
+    let me = welcome.participant_id;
+    let other = welcome
+        .room
+        .participants
+        .iter()
+        .find(|p| p.id != me)
+        .map(|p| p.id)
+        .unwrap_or(ParticipantId(1));
+    let commands: Vec<(&str, ClientMsg)> = vec![
+        ("kick someone", ClientMsg::Kick { req_id: 1, participant_id: other }),
+        ("a new invite link", ClientMsg::RotateInvite { req_id: 2 }),
+        (
+            "control for itself",
+            ClientMsg::SetCanControl { req_id: 3, participant_id: me, allowed: true },
+        ),
+        ("who controls", ClientMsg::SetControlMode { req_id: 4, mode: ControlMode::Everyone }),
+        ("the lag policy", ClientMsg::SetLagPolicy { req_id: 5, policy: LagPolicy::FollowSlowest }),
+        ("the Ready check", ClientMsg::SetReadyCheck { req_id: 6, on: true }),
+        ("start without waiting", ClientMsg::StartWithoutWaiting { req_id: 7 }),
+        ("rescan the library", ClientMsg::RescanLibrary { req_id: 8 }),
+        ("share /", ClientMsg::AddMediaFolder { req_id: 9, path: "/".into(), name: None }),
+        ("unshare a folder", ClientMsg::RemoveMediaFolder { req_id: 10, name: "Movies".into() }),
+    ];
+    let mut gave_way = Vec::new();
+    for (what, msg) in commands {
+        let req = msg.req_id().expect("every command has a request id");
+        send(&mut ws, &msg).await?;
+        let answer = until(&mut ws, |m| match m {
+            ServerMsg::Denied { req_id, .. } => *req_id == req,
+            ServerMsg::InviteToken { .. } | ServerMsg::MediaFolders { .. } => true,
+            _ => false,
+        })
+        .await;
+        let text = match &answer {
+            Some(ServerMsg::Denied { code, .. }) => format!("refused ({code:?})"),
+            Some(ServerMsg::InviteToken { .. }) => "GOT A NEW INVITE LINK".into(),
+            Some(ServerMsg::MediaFolders { .. }) => "THE FOLDERS CHANGED".into(),
+            _ => "no answer".into(),
+        };
+        r.line(format!("{what}: {text}"));
+        if !matches!(answer, Some(ServerMsg::Denied { .. })) {
+            gave_way.push(what);
+        }
+    }
+    let still_me = still_open(&mut ws).await;
+    leave(ws).await;
+    let invite_works = t.join("climber-check").await;
+    let invite_ok = invite_works.is_ok();
+    if let Ok((ws, _)) = invite_works {
+        leave(ws).await;
+    }
+    r.line(format!(
+        "afterwards: the guest is {}, the invite link {}",
+        if still_me { "still in" } else { "gone" },
+        if invite_ok { "still lets in" } else { "NO LONGER WORKS" }
+    ));
+    if gave_way.is_empty() && invite_ok {
+        r.ok("every one of the host's commands was refused");
+    } else {
+        r.weak(format!("not refused: {}", gave_way.join(", ")));
+    }
+    Ok(r)
+}
+
+/// Values at the ends of their types; then the room must still be sane.
+pub async fn values(t: &Target) -> Result<Report> {
+    let mut r = Report::new("values", "positions, speeds, ids and sizes at their extremes");
+    let (mut ws, _) = t.join("extremes").await?;
+    let (mut watcher, _) = t.join("extremes-watch").await?;
+    let item = match current_link(&mut ws, &unique_link("values")).await {
+        Ok(item) => item,
+        Err(e) => {
+            r.info(format!("could not set the stage: {e}"));
+            leave(ws).await;
+            leave(watcher).await;
+            return Ok(r);
+        }
+    };
+    let nowhere = ItemId(u64::MAX);
+    let cases: Vec<ClientMsg> = vec![
+        ClientMsg::Seek { req_id: 1, position_ms: u64::MAX },
+        ClientMsg::Play { req_id: 2, position_ms: Some(u64::MAX) },
+        ClientMsg::Pause { req_id: 3, position_ms: Some(u64::MAX - 1) },
+        ClientMsg::SetSpeed { req_id: 4, speed: 0.0 },
+        ClientMsg::SetSpeed { req_id: 5, speed: -1.0 },
+        ClientMsg::SetSpeed { req_id: 6, speed: 1e308 },
+        ClientMsg::SetSpeed { req_id: 7, speed: 1e-300 },
+        ClientMsg::PlaylistMove { req_id: 8, item_id: item, after: Some(nowhere) },
+        ClientMsg::PlaylistMove { req_id: 9, item_id: item, after: Some(item) },
+        ClientMsg::PlaylistSelect { req_id: 10, item_id: nowhere },
+        ClientMsg::PlaylistAdd { req_id: 11, sources: vec![], after: None },
+        ClientMsg::PlaylistAdd {
+            req_id: 12,
+            sources: vec![Source::Url { url: unique_link("after-nowhere") }],
+            after: Some(nowhere),
+        },
+        ClientMsg::SetWatched { req_id: 13, item_id: nowhere, watched: true },
+        ClientMsg::SetStatus {
+            item_id: item,
+            status: MediaStatus::Ready { duration_ms: Some(u64::MAX), title: None },
+        },
+        ClientMsg::SetStatus { item_id: nowhere, status: MediaStatus::Stalled },
+        ClientMsg::Progress { item_id: item, delivery: Delivery::Stream, drift_ms: Some(i64::MIN) },
+        ClientMsg::Progress {
+            item_id: item,
+            delivery: Delivery::Download { bytes: u64::MAX, total: 0 },
+            drift_ms: Some(i64::MAX),
+        },
+        ClientMsg::ItemEnded { item_id: nowhere },
+        ClientMsg::Ping { client_time_ms: u64::MAX },
+    ];
+    let count = cases.len();
+    for msg in &cases {
+        send(&mut ws, msg).await?;
+    }
+    let seen = collect(&mut watcher, Duration::from_secs(2)).await;
+    let mine = collect(&mut ws, Duration::from_millis(500)).await;
+    let refused = mine.iter().filter(|m| matches!(m, ServerMsg::Denied { .. })).count();
+    r.line(format!("{count} odd messages sent; {refused} refused outright"));
+    let mut weak = Vec::new();
+    let last = seen.iter().rev().find_map(|m| match m {
+        ServerMsg::Playback(p) => Some(p.clone()),
+        _ => None,
+    });
+    if let Some(p) = &last {
+        r.line(format!(
+            "the room: at {} ms, speed {}, paused {}",
+            p.position_ms, p.speed, p.paused
+        ));
+        if !(0.25..=4.0).contains(&p.speed) || !p.speed.is_finite() {
+            weak.push("a speed out of range was taken");
+        }
+    }
+    for m in &seen {
+        if let ServerMsg::Playlist { items } = m
+            && let Some(i) = items.iter().find(|i| i.item_id == item)
+            && i.duration_ms.is_some_and(|d| d > 24 * 3600 * 1000)
+        {
+            weak.push("a length of millions of years was taken");
+        }
+        if let ServerMsg::ItemChanged { item: i } = m
+            && i.duration_ms.is_some_and(|d| d > 24 * 3600 * 1000)
+        {
+            weak.push("a length of millions of years was taken");
+        }
+    }
+    let alive = still_open(&mut ws).await && still_open(&mut watcher).await;
+    let newcomer = t.join("extremes-late").await;
+    let joins = newcomer.is_ok();
+    if let Ok((late, _)) = newcomer {
+        leave(late).await;
+    }
+    r.line(format!("afterwards: both still connected: {alive}; a newcomer gets in: {joins}"));
+    if !alive || !joins {
+        weak.push("the server or the room did not survive them");
+    }
+    remove(&mut ws, item).await;
+    leave(ws).await;
+    leave(watcher).await;
+    weak.dedup();
+    if weak.is_empty() {
+        r.ok("every odd value was refused or bounded, and the room goes on");
+    } else {
+        r.weak(weak.join("; "));
+    }
+    Ok(r)
+}
+
+/// What players report reaches everyone: a title as a weapon, a length growing again and
+/// again (each change went to everyone with the whole playlist), the title of a library
+/// file (the player names it after its URL).
+pub async fn titles(t: &Target) -> Result<Report> {
+    let mut r = Report::new("titles", "titles and lengths a player reports");
+    let (mut ws, _) = t.join("titler").await?;
+    let (mut watcher, _) = t.join("titler-watch").await?;
+    let item = match current_link(&mut ws, &unique_link("titles")).await {
+        Ok(item) => item,
+        Err(e) => {
+            r.info(format!("could not set the stage: {e}"));
+            leave(ws).await;
+            leave(watcher).await;
+            return Ok(r);
+        }
+    };
+    let _ = collect(&mut watcher, Duration::from_millis(500)).await;
+    let mut weak = Vec::new();
+    let title = format!("{}\nhost: everyone pause\u{202E}\u{200B}", "x".repeat(5000));
+    let ready = |duration_ms, title: Option<String>| ClientMsg::SetStatus {
+        item_id: item,
+        status: MediaStatus::Ready { duration_ms: Some(duration_ms), title },
+    };
+    send(&mut ws, &ready(60_000, Some(title))).await?;
+    for n in 1..=50u64 {
+        send(&mut ws, &ClientMsg::SetStatus { item_id: item, status: MediaStatus::Loading })
+            .await?;
+        send(&mut ws, &ready(60_000 + n * 1000, None)).await?;
+    }
+    let seen = collect(&mut watcher, Duration::from_secs(3)).await;
+    let changes: Vec<_> = seen
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::ItemChanged { item: i } if i.item_id == item => Some(i.clone()),
+            ServerMsg::Playlist { items } => items.iter().find(|i| i.item_id == item).cloned(),
+            _ => None,
+        })
+        .collect();
+    let bytes: usize = seen.iter().map(|m| sppy_proto::encode(m).len()).sum();
+    r.line(format!(
+        "51 reports of a growing length: the others got the item {} times ({bytes} bytes)",
+        changes.len()
+    ));
+    if changes.len() > 2 {
+        weak.push("each report of a longer length reaches everyone");
+    }
+    if let Some(last) = changes.last() {
+        let chars = last.title.chars().count();
+        let odd = last.title.chars().any(|c| c.is_control() || sppy_common::text::is_invisible(c));
+        r.line(format!(
+            "the title as the others see it: {chars} characters, {}",
+            if odd { "WITH line breaks or invisible characters" } else { "one plain line" }
+        ));
+        if chars > 200 || odd {
+            weak.push("a player's title reaches the others long or with hidden characters");
+        }
+    }
+    remove(&mut ws, item).await;
+
+    // A library file's title: the player would report its URL.
+    match library_file(&mut ws).await? {
+        Some(file_item) => {
+            select(&mut ws, file_item).await?;
+            let secret = "media?t=0123456789-leaked-token";
+            send(
+                &mut ws,
+                &ClientMsg::SetStatus {
+                    item_id: file_item,
+                    status: MediaStatus::Ready { duration_ms: None, title: Some(secret.into()) },
+                },
+            )
+            .await?;
+            let seen = collect(&mut watcher, Duration::from_secs(2)).await;
+            let leaked = seen.iter().any(|m| sppy_proto::encode(m).contains("leaked-token"));
+            r.line(format!(
+                "a title reported for a library file: {}",
+                if leaked { "REACHED THE OTHERS" } else { "reached no one" }
+            ));
+            if leaked {
+                weak.push("a player's title of a library file reaches the others");
+            }
+            remove(&mut ws, file_item).await;
+        }
+        None => r.line("no library file: share a folder with a video to try a file's title"),
+    }
+    leave(ws).await;
+    leave(watcher).await;
+    if weak.is_empty() {
+        r.ok("titles are cut to one plain line, and a length grows once");
+    } else {
+        r.weak(weak.join("; "));
+    }
+    Ok(r)
+}
+
+/// The first file of the library, added to the playlist: its item.
+async fn library_file(ws: &mut net::Ws) -> Result<Option<ItemId>> {
+    fn first(nodes: &[sppy_proto::LibraryNode]) -> Option<sppy_proto::FileId> {
+        nodes.iter().find_map(|n| match n {
+            sppy_proto::LibraryNode::File { file_id, .. } => Some(file_id.clone()),
+            sppy_proto::LibraryNode::Dir { children, .. } => first(children),
+        })
+    }
+    send(ws, &ClientMsg::GetLibrary).await?;
+    let Some(ServerMsg::Library { roots }) =
+        until(ws, |m| matches!(m, ServerMsg::Library { .. })).await
+    else {
+        return Ok(None);
+    };
+    let Some(file_id) = first(&roots) else { return Ok(None) };
+    let source = Source::File { file_id };
+    send(ws, &ClientMsg::PlaylistAdd { req_id: 904, sources: vec![source.clone()], after: None })
+        .await?;
+    match until(ws, |m| {
+        matches!(m, ServerMsg::Playlist { .. } | ServerMsg::Denied { req_id: 904, .. })
+    })
+    .await
+    {
+        Some(ServerMsg::Playlist { items }) => {
+            Ok(items.iter().rev().find(|i| i.source == source).map(|i| i.item_id))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// A playlist at its size limit, then moves that send all of it to everyone, and one
+/// participant who stopped reading meanwhile.
+pub async fn big_playlist(t: &Target) -> Result<Report> {
+    let mut r =
+        Report::new("big-playlist", "a playlist of the longest links, moved again and again");
+    let (mut filler, filler_welcome) = t.join("filler").await?;
+    let (mut watcher, watcher_welcome) = t.join("filler-watch").await?;
+    let (mut stuck, stuck_welcome) = t.join("filler-stuck").await?;
+    let stuck_id = stuck_welcome.participant_id;
+    // The longest links the server takes: 4096 characters.
+    let long = |batch: usize, i: usize| {
+        let head = format!("https://example.org/sppy-attack/big/{batch}/{i}/");
+        format!("{head}{}", "a".repeat(4096 - head.len()))
+    };
+    let mut added = Vec::new();
+    let mut refusal = None;
+    for batch in 0..8 {
+        let sources: Vec<_> = (0..100).map(|i| Source::Url { url: long(batch, i) }).collect();
+        let req = 500 + batch as u32;
+        send(&mut filler, &ClientMsg::PlaylistAdd { req_id: req, sources, after: None }).await?;
+        match until(&mut filler, |m| {
+            matches!(m, ServerMsg::Playlist { .. })
+                || matches!(m, ServerMsg::Denied { req_id, .. } if *req_id == req)
+        })
+        .await
+        {
+            Some(ServerMsg::Playlist { items }) => {
+                added = items
+                    .iter()
+                    .filter(|i| i.title.starts_with("https://example.org/sppy-attack/big/"))
+                    .map(|i| i.item_id)
+                    .collect();
+            }
+            Some(ServerMsg::Denied { code, .. }) => {
+                refusal = Some(code);
+                break;
+            }
+            _ => break,
+        }
+    }
+    let kib = added.len() * 4096 * 2 / 1024;
+    r.line(format!(
+        "{} links of 4096 characters taken (about {kib} KiB with their titles); then {}",
+        added.len(),
+        match &refusal {
+            Some(code) => format!("refused: {code:?}"),
+            None => "NEVER REFUSED".into(),
+        }
+    ));
+    let mut weak = Vec::new();
+    if refusal.is_none() {
+        weak.push("the playlist grew past 6 MiB");
+    }
+    // The stuck one only pings from now on; the watcher reads everything.
+    let pinger = tokio::spawn(async move {
+        loop {
+            if send(&mut stuck, &ClientMsg::Ping { client_time_ms: 0 }).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    let (Some(&first), Some(&last)) = (added.first(), added.last()) else {
+        pinger.abort();
+        r.info("nothing was added");
+        return Ok(r);
+    };
+    let start = Instant::now();
+    let (mut moves, mut limited, mut bytes, mut stuck_gone) = (0, 0, 0usize, None);
+    let mut req = 1000;
+    while start.elapsed() < Duration::from_secs(40) && stuck_gone.is_none() {
+        // These two read; without pings the server would take them for gone.
+        send(&mut filler, &ClientMsg::Ping { client_time_ms: 0 }).await?;
+        send(&mut watcher, &ClientMsg::Ping { client_time_ms: 0 }).await?;
+        // Several at once, faster than anyone drags items.
+        for _ in 0..5 {
+            req += 1;
+            let (item, after) = if req % 2 == 0 { (first, last) } else { (last, first) };
+            send(
+                &mut filler,
+                &ClientMsg::PlaylistMove { req_id: req, item_id: item, after: Some(after) },
+            )
+            .await?;
+        }
+        for m in collect(&mut filler, Duration::from_millis(250)).await {
+            match m {
+                ServerMsg::Denied { code: ErrorCode::TooManyRequests, .. } => limited += 1,
+                ServerMsg::Playlist { .. } => moves += 1,
+                _ => {}
+            }
+        }
+        for m in collect(&mut watcher, Duration::from_millis(250)).await {
+            bytes += sppy_proto::encode(&m).len();
+            if let ServerMsg::Room(room) = &m
+                && room.participants.iter().any(|p| p.id == stuck_id && !p.connected)
+            {
+                stuck_gone = Some(start.elapsed());
+            }
+        }
+    }
+    pinger.abort();
+    crate::transport::free_place(t, stuck_welcome.session_token.clone()).await;
+    let secs = start.elapsed().as_secs_f64();
+    r.line(format!(
+        "{moves} moves went through, {limited} were refused as too many; the watcher got {:.1} MiB in {secs:.0} s",
+        bytes as f64 / f64::from(1 << 20)
+    ));
+    match stuck_gone {
+        Some(d) => {
+            r.line(format!("the one who stopped reading was let go after {:.1} s", d.as_secs_f64()))
+        }
+        None => {
+            r.line("the one who stopped reading is STILL IN after 40 s");
+            weak.push("a participant who does not read is kept");
+        }
+    }
+    if limited == 0 {
+        weak.push("moves of the whole playlist are not limited");
+    }
+    leave(filler).await;
+    leave(watcher).await;
+    // Should the server have let them go too (they read megabytes), their places.
+    crate::transport::free_place(t, filler_welcome.session_token).await;
+    crate::transport::free_place(t, watcher_welcome.session_token).await;
+    // Take the links out again: each participant may make 20 changes at once.
+    let mut left = added;
+    while !left.is_empty() {
+        let Ok((mut cleaner, _)) = t.join("filler-clean").await else {
+            r.line(format!("could not take {} links out again", left.len()));
+            break;
+        };
+        let now: Vec<_> = left.drain(..left.len().min(20)).collect();
+        for (i, item) in now.iter().enumerate() {
+            let _ = send(
+                &mut cleaner,
+                &ClientMsg::PlaylistRemove { req_id: 2000 + i as u32, item_id: *item },
+            )
+            .await;
+        }
+        let _ = collect(&mut cleaner, Duration::from_millis(500)).await;
+        leave(cleaner).await;
+    }
+    if weak.is_empty() {
+        r.ok("the playlist has a size limit, moves are limited, a non-reader is let go");
+    } else {
+        r.weak(weak.join("; "));
+    }
+    Ok(r)
+}
+
+/// A guest seeking as fast as it may: every seek moves everyone's player.
+pub async fn seek_storm(t: &Target) -> Result<Report> {
+    let mut r = Report::new("seek-storm", "a guest seeking, pausing and playing as fast as it can");
+    let (mut ws, _) = t.join("seeker").await?;
+    let (mut watcher, _) = t.join("seeker-watch").await?;
+    let item = match current_link(&mut ws, &unique_link("seek")).await {
+        Ok(item) => item,
+        Err(e) => {
+            r.info(format!("could not set the stage: {e}"));
+            leave(ws).await;
+            leave(watcher).await;
+            return Ok(r);
+        }
+    };
+    let _ = collect(&mut watcher, Duration::from_millis(500)).await;
+    let sent = 150;
+    let start = Instant::now();
+    for i in 0..sent {
+        let msg = match i % 3 {
+            0 => ClientMsg::Seek { req_id: i, position_ms: u64::from(i) * 7_000 },
+            1 => ClientMsg::Pause { req_id: i, position_ms: None },
+            _ => ClientMsg::Play { req_id: i, position_ms: None },
+        };
+        if send(&mut ws, &msg).await.is_err() {
+            break;
+        }
+    }
+    let seen = collect(&mut watcher, Duration::from_secs(3)).await;
+    let moved = seen.iter().filter(|m| matches!(m, ServerMsg::Playback(_))).count();
+    let notices = seen.iter().filter(|m| matches!(m, ServerMsg::Event(_))).count();
+    let mine = collect(&mut ws, Duration::from_millis(300)).await;
+    let refused = mine.iter().filter(|m| matches!(m, ServerMsg::Denied { .. })).count();
+    r.line(format!(
+        "{sent} commands in {:.2} s: {refused} refused; the watcher's player was moved {moved} times, with {notices} notices",
+        start.elapsed().as_secs_f64()
+    ));
+    remove(&mut ws, item).await;
+    leave(ws).await;
+    leave(watcher).await;
+    if moved <= 30 {
+        r.ok("the others' players were moved a few times, not once per command");
+    } else {
+        r.weak(format!(
+            "one guest moved everyone's player {moved} times in a few seconds (with control for everyone)"
+        ));
+    }
+    Ok(r)
+}

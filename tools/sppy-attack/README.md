@@ -38,9 +38,22 @@ weakness. One at a time: `sppy-attack <attack> <link>`.
 | `pending` | WebSockets that never say Hello | 8 per address, closed after 5 s (or sooner, to make way for newer ones) |
 | `slowloris` | requests whose headers never end | closed after 10 s |
 | `conn-flood` | 300 idle TCP connections | 8 per address (64 once they show a token) |
+| `resume` | a used session token again, two comebacks with one token at once, media with a used token, the invite token as a session token | each works once, for one connection |
+| `privilege` | a guest sending each of the host's commands (kick, new invite, control, folders…) | all refused, the invite link still works |
+| `values` | positions, speeds, ids and lengths at the ends of their types | refused or bounded; everyone stays, newcomers get in |
+| `titles` | a 5000-character title with a line break and invisible characters, 50 ever longer lengths, a title for a library file | one plain line of 200 characters, one change reaches the others, a file's title reaches no one |
+| `seek-storm` | a guest seeking, pausing and playing as fast as it can | the others' players are moved a few times, not once per command |
+| `big-playlist` | a playlist of the longest links up to its size limit, moved again and again, while one participant stops reading | refused past 1 MiB, moves limited, the non-reader let go |
+| `frames` | WebSocket frames written by hand: 4 EiB long, 1.25 MiB in fragments, 2000 pings, unmasked, reserved bits and opcodes, broken UTF-8; and a message in one-byte fragments | each closes its connection; the fragmented message is answered |
+| `hub-stall` | eight tasks sending Hellos with wrong tokens while a member's chat is timed | the chat keeps its pace |
+| `crowd` | 600 idle connections from 30 addresses (127.0.0.x, so only against a server on the same machine) | the member stays, someone with the link gets in |
 
 `lag` and `media` add a file of the server's library to the playlist (they need one shared
-folder with a video), and `lag` presses Play.
+folder with a video), and `lag` presses Play. `values`, `titles`, `seek-storm` and
+`big-playlist` add links of their own and take them out again; `titles` also uses a
+library file when there is one. An attack whose connection the server cuts comes back
+with its session token and leaves, so that the room does not fill up with places kept
+for a comeback.
 
 ## Against the app
 
