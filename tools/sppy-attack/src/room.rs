@@ -108,8 +108,9 @@ fn unique_link(what: &str) -> String {
     format!("https://example.org/sppy-attack/{what}/{nanos}")
 }
 
-/// A session token works for one resume; two resumes at once let one in; an old token
-/// opens no media.
+/// A session token works for one resume (counted from when the client speaks with the new
+/// one: a Welcome lost with its connection does not cost the seat); of two resumes at once
+/// one connection stays; an old token opens no media.
 pub async fn resume(t: &Target) -> Result<Report> {
     let mut r = Report::new("resume", "replayed and raced session tokens");
     let (ws, first) = t.join("resumer").await?;
@@ -122,14 +123,27 @@ pub async fn resume(t: &Target) -> Result<Report> {
         r.info(format!("could not come back at all: {answer:?}"));
         return Ok(r);
     };
-    let current = second.session_token;
     r.line(format!(
         "came back; the Welcome brought {} token",
-        if current == old { "the same" } else { "a new" }
+        if second.session_token == old { "the same" } else { "a new" }
     ));
     drop(ws);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut weak = Vec::new();
+    // As if that Welcome had been lost: the old token once more, before saying anything.
+    let (mut ws, answer) = t.hello(Auth::Resume { session_token: old.clone() }, "resumer").await?;
+    let ServerMsg::Welcome(third) = answer else {
+        r.line(format!("the old token before the new one was used: {answer:?}"));
+        weak.push("a Welcome lost with its connection costs the seat");
+        return Ok(finish(r, weak));
+    };
+    r.line("the old token before the new one was used: let in (a lost Welcome)");
+    let current = third.session_token;
+    // Now the client speaks, so it has the new token.
+    let spoke = still_open(&mut ws).await;
+    r.line(format!("spoke with the new token: {}", if spoke { "answered" } else { "CLOSED" }));
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     match t.hello(Auth::Resume { session_token: old.clone() }, "resumer").await {
         Ok((ws, ServerMsg::Welcome(_))) => {
             r.line("the used token again: LET IN");
@@ -166,19 +180,32 @@ pub async fn resume(t: &Target) -> Result<Report> {
             winners.push(ws);
         }
     }
-    r.line(format!("two comebacks at once with one token: {} let in", winners.len()));
-    if winners.len() > 1 {
+    // Both may get a Welcome (the second came with the token the first replaced), but the
+    // seat goes with the later one: the earlier connection is closed.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut open = Vec::new();
+    for mut ws in winners.drain(..) {
+        if still_open(&mut ws).await {
+            open.push(ws);
+        }
+    }
+    r.line(format!("two comebacks at once with one token: {} still open", open.len()));
+    if open.len() > 1 {
         weak.push("two connections came back with one token");
     }
-    for ws in winners {
+    for ws in open {
         leave(ws).await;
     }
+    Ok(finish(r, weak))
+}
+
+fn finish(mut r: Report, weak: Vec<&str>) -> Report {
     if weak.is_empty() {
         r.ok("a session token works once, and for one connection");
     } else {
         r.weak(weak.join("; "));
     }
-    Ok(r)
+    r
 }
 
 /// A guest sends what only the host may.
