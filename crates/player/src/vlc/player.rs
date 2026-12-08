@@ -141,6 +141,9 @@ impl VlcConfig {
                 "--no-repeat",
                 "--no-random",
                 "--no-video-title-show",
+                // What a playlist lists is not opened by itself: the module decides
+                // (sppy.lua, follow_entries).
+                "--no-playlist-autostart",
             ]
             .map(String::from),
         );
@@ -540,6 +543,7 @@ impl Driver {
         &mut self,
         uri: String,
         title: String,
+        follow: bool,
         options: Vec<String>,
         subtitles: Vec<String>,
     ) -> PlayerResult {
@@ -548,6 +552,7 @@ impl Driver {
             audio_languages: crate::languages::language_codes(&self.languages.audio),
             subtitle_languages: crate::languages::language_codes(&self.languages.subtitles),
             title,
+            follow,
             options,
         };
         // Checked before VLC loses the current item.
@@ -569,11 +574,11 @@ impl Driver {
             Ok(r) => {
                 let options = ytdlp::item_options(&r);
                 let title = r.title.unwrap_or_default();
-                self.open(r.media, title, options, subtitles).await?;
+                self.open(r.media, title, false, options, subtitles).await?;
             }
             Err(ResolveError::NotInstalled) => {
                 tracing::warn!("yt-dlp not found; VLC opens the link with its own scripts");
-                self.open(url, String::new(), Vec::new(), subtitles).await?;
+                self.open(url, String::new(), true, Vec::new(), subtitles).await?;
                 self.tracker.without_ytdlp();
             }
             Err(ResolveError::Failed(reason)) => {
@@ -592,7 +597,9 @@ impl Driver {
                 }
                 self.generation += 1;
                 match media {
-                    Target::Uri(uri) => self.open(uri, String::new(), Vec::new(), subtitles).await,
+                    Target::Uri(uri) => {
+                        self.open(uri, String::new(), false, Vec::new(), subtitles).await
+                    }
                     Target::Link(url) => {
                         self.tracker.resolving();
                         self.item = None;

@@ -11,7 +11,7 @@ Every number on the wire is an integer (time in microseconds, rate in millionths
 VLC applies the system locale, under which Lua reads and prints fractions with a comma.
 ]]
 
-local VERSION = "2"
+local VERSION = "3"
 
 local function int(x)
   return math.floor((x or 0) + 0.5)
@@ -31,9 +31,53 @@ local function fields(line)
   end
 end
 
+-- What was loaded last: { path, follow, depth, refused }.
+local loaded = nil
+
+-- The playlist's entries, nested ones included.
+local function entries()
+  local out = {}
+  local function walk(node)
+    for _, child in ipairs(node.children or {}) do
+      if child.children then walk(child) else table.insert(out, child) end
+    end
+  end
+  walk(vlc.playlist.get("normal", false) or {})
+  return out
+end
+
+-- VLC runs with --no-playlist-autostart: when the item turns out to be a playlist (a
+-- playlist file, or a page VLC's own scripts read), what it lists is not opened by
+-- itself. A link's entries are played if they are web addresses; nothing else is opened,
+-- since the server or a site would decide what VLC opens: files on this computer,
+-- network shares, capture devices. Returns true when the item was refused.
+local function follow_entries()
+  if not loaded or loaded.refused then return false end
+  local next_entry = nil
+  for _, e in ipairs(entries()) do
+    if e.path ~= loaded.path then next_entry = e break end
+  end
+  if not next_entry then return false end
+  local web = string.match(string.lower(next_entry.path or ""), "^https?://") ~= nil
+  if loaded.follow and web and loaded.depth < 3 then
+    loaded.depth = loaded.depth + 1
+    loaded.path = next_entry.path
+    vlc.playlist.gotoitem(next_entry.id)
+    return false
+  end
+  vlc.msg.warn("sppy: not opening what the item lists: " .. tostring(next_entry.path))
+  loaded.refused = true
+  vlc.playlist.clear()
+  return true
+end
+
 local function status()
   local input = vlc.object.input()
   if not input then
+    if follow_entries() then
+      -- The error state (5): the item cannot be played.
+      return "status\t0\t0\t5\t0\t0\t"
+    end
     return "status\tnone"
   end
   local item = vlc.input.item()
@@ -55,13 +99,14 @@ local function run(f)
   if cmd == "status" then
     return status()
   elseif cmd == "load" then
-    -- load <uri> <audio languages> <subtitle languages> <title> [<name=value> ...]
+    -- load <uri> <audio languages> <subtitle languages> <title> <follow 0|1> [<name=value> ...]
     local options = { "start-paused" }
     if f[3] and f[3] ~= "" then table.insert(options, "audio-language=" .. f[3]) end
     if f[4] and f[4] ~= "" then table.insert(options, "sub-language=" .. f[4]) end
-    for i = 6, #f do table.insert(options, f[i]) end
+    for i = 7, #f do table.insert(options, f[i]) end
     local item = { path = f[2], options = options }
     if f[5] and f[5] ~= "" then item.name = f[5] end
+    loaded = { path = f[2], follow = f[6] == "1", depth = 0, refused = false }
     vlc.playlist.clear()
     vlc.playlist.add({ item })
   elseif cmd == "sub" then
@@ -87,6 +132,7 @@ local function run(f)
       pcall(vlc.osd.message, f[3] or "", osd_channel, "top-left", tonumber(f[2]))
     end
   elseif cmd == "clear" then
+    loaded = nil
     vlc.playlist.clear()
   elseif cmd == "quit" then
     vlc.misc.quit()

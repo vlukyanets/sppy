@@ -224,14 +224,19 @@ fn ytdlp_available() -> bool {
 
 /// Serves one file over plain HTTP on 127.0.0.1, so links work without the internet.
 async fn serve_file(file: PathBuf) -> String {
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    let base = serve(format!("/{name}"), move || std::fs::read(&file).unwrap()).await;
+    format!("{base}/{name}")
+}
+
+/// Serves `body` at `path` over plain HTTP on 127.0.0.1; the address without the path.
+async fn serve(path: String, body: impl Fn() -> Vec<u8> + Clone + Send + 'static) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let name = file.file_name().unwrap().to_string_lossy().into_owned();
-    let path = format!("/{name}");
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let (file, path) = (file.clone(), path.clone());
+            let (body, path) = (body.clone(), path.clone());
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -245,7 +250,7 @@ async fn serve_file(file: PathBuf) -> String {
                 let mut first = request.lines().next().unwrap_or("").split(' ');
                 let (method, target) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
                 let reply = if target == path {
-                    let body = std::fs::read(&file).unwrap();
+                    let body = body();
                     let mut r = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: video/x-matroska\r\nContent-Length: \
                          {}\r\nConnection: close\r\n\r\n",
@@ -264,7 +269,7 @@ async fn serve_file(file: PathBuf) -> String {
             });
         }
     });
-    format!("http://127.0.0.1:{port}/{name}")
+    format!("http://127.0.0.1:{port}")
 }
 
 #[tokio::test]
@@ -323,4 +328,54 @@ async fn a_link_vlc_cannot_open_without_ytdlp_names_ytdlp() {
         matches!(&ev, PlayerEvent::LoadFailed { message } if message.contains("yt-dlp is not installed")),
         "{ev:?}"
     );
+}
+
+/// A playlist file (M3U) listing `entries`, served where a library file would be.
+async fn serve_playlist(entries: &[String]) -> String {
+    let text = format!("#EXTM3U\n{}\n", entries.join("\n"));
+    let base = serve("/media/0123456789abcdef".into(), move || text.clone().into_bytes()).await;
+    format!("{base}/media/0123456789abcdef")
+}
+
+/// A server that sends a playlist instead of a video must not make VLC open what it lists:
+/// a file on this computer, another site, a network share (which on Windows hands it the
+/// user's credentials).
+#[tokio::test]
+async fn a_server_file_that_is_a_playlist_opens_nothing() {
+    let Some(mut v) = launch().await else { return };
+    let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
+    let web = serve_file(clip.clone()).await;
+    for listed in [format!("file://{}", clip.display()), web] {
+        let url = serve_playlist(std::slice::from_ref(&listed)).await;
+        v.player.load(MediaSource::Url(url), vec![]).await.unwrap();
+        let ev = wait_for(&mut v.player, 15, |e| {
+            matches!(e, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. })
+        })
+        .await;
+        assert!(matches!(ev, PlayerEvent::LoadFailed { .. }), "{listed}: {ev:?}");
+    }
+}
+
+/// Without yt-dlp VLC opens a link with its own scripts, which turn a page into the video
+/// it holds: what they find on the web plays, what points at this computer does not.
+#[tokio::test]
+async fn a_link_to_a_playlist_plays_only_web_addresses() {
+    let Some(mut v) = launch_with(PathBuf::from("/nonexistent/yt-dlp")).await else { return };
+    let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
+    let web = serve_file(clip.clone()).await;
+    let url = serve_playlist(std::slice::from_ref(&web)).await;
+    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    let ev = wait_for(&mut v.player, 15, |e| {
+        matches!(e, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. })
+    })
+    .await;
+    assert!(matches!(ev, PlayerEvent::FileLoaded { .. }), "{ev:?}");
+
+    let local = serve_playlist(&[format!("file://{}", clip.display())]).await;
+    v.player.load(MediaSource::Link(local), vec![]).await.unwrap();
+    let ev = wait_for(&mut v.player, 15, |e| {
+        matches!(e, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. })
+    })
+    .await;
+    assert!(matches!(ev, PlayerEvent::LoadFailed { .. }), "{ev:?}");
 }

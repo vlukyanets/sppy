@@ -7,7 +7,7 @@
 use std::path::Path;
 
 /// Version the module sends in its hello; bumped with every change of the protocol.
-pub const MODULE_VERSION: &str = "2";
+pub const MODULE_VERSION: &str = "3";
 
 /// VLC's input state (`input_state_e`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,10 @@ pub enum Command {
         subtitle_languages: String,
         /// Shown instead of the URL's last part (e.g. `videoplayback`); empty: VLC's own.
         title: String,
+        /// What the item lists, if it turns out to be a playlist (a page VLC's own scripts
+        /// read, or a playlist file), may be played: only web addresses, and only for a
+        /// link someone added. Otherwise nothing it lists is opened.
+        follow: bool,
         /// Further item options, `name=value` (e.g. `input-slave=…`).
         options: Vec<String>,
     },
@@ -93,13 +97,14 @@ impl Command {
     pub fn encode(&self) -> Result<String, WireError> {
         Ok(match self {
             Command::Status => "status".into(),
-            Command::Load { uri, audio_languages, subtitle_languages, title, options } => {
+            Command::Load { uri, audio_languages, subtitle_languages, title, follow, options } => {
                 let mut line = format!(
-                    "load\t{}\t{}\t{}\t{}",
+                    "load\t{}\t{}\t{}\t{}\t{}",
                     field(uri)?,
                     field(audio_languages)?,
                     field(subtitle_languages)?,
-                    one_line(title)
+                    one_line(title),
+                    u8::from(*follow)
                 );
                 for o in options {
                     line.push('\t');
@@ -255,25 +260,28 @@ mod tests {
             audio_languages: "ru,rus".into(),
             subtitle_languages: String::new(),
             title: String::new(),
+            follow: false,
             options: vec![],
         };
-        assert_eq!(load.encode().unwrap(), "load\tfile:///a.mkv\tru,rus\t\t");
+        assert_eq!(load.encode().unwrap(), "load\tfile:///a.mkv\tru,rus\t\t\t0");
         let link = Command::Load {
             uri: "https://cdn/v.mp4".into(),
             audio_languages: String::new(),
             subtitle_languages: String::new(),
             title: "Ep 1\nfinale".into(),
+            follow: true,
             options: vec!["input-slave=https://cdn/a.m4a".into()],
         };
         assert_eq!(
             link.encode().unwrap(),
-            "load\thttps://cdn/v.mp4\t\t\tEp 1 finale\tinput-slave=https://cdn/a.m4a"
+            "load\thttps://cdn/v.mp4\t\t\tEp 1 finale\t1\tinput-slave=https://cdn/a.m4a"
         );
         let bad = Command::Load {
             uri: "https://cdn/v.mp4".into(),
             audio_languages: String::new(),
             subtitle_languages: String::new(),
             title: String::new(),
+            follow: false,
             options: vec!["a=1\tquit".into()],
         };
         assert!(matches!(bad.encode(), Err(WireError::BadField(_))));

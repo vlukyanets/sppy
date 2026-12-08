@@ -231,6 +231,12 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 10. A link to a server that takes the connection and never answers (`nc -l 9999`, add
     `http://127.0.0.1:9999/x.mkv`, **Play**) → after 30 s "VLC could not open the media
     in 30 s", the room is not held up; the next item plays.
+11. Without yt-dlp (path set to a missing file), a YouTube link still plays: VLC's own
+    script turns the page into the video's web address, which sppy lets it open.
+12. Windows: a link to a playlist file listing a network share (serve
+    `#EXTM3U` + `file://<other machine>/share/x.mkv`; add it as a link) → "VLC could not
+    open the media"; on the other machine no SMB connection arrives (its firewall log, or
+    `Get-SmbSession`), not even for VLC's playlist view.
 
 ## Manual: updates
 
