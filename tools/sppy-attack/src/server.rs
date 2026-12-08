@@ -188,7 +188,8 @@ pub async fn hello_fuzz(t: &Target) -> Result<Report> {
 pub async fn garbage(t: &Target) -> Result<Report> {
     let mut r = Report::new("garbage", "a joined client sending unreadable messages");
     let (mut ws, welcome) = t.join("garbage").await?;
-    let session = Auth::Resume { session_token: welcome.session_token };
+    // A token works for one resume: each Welcome brings the next one.
+    let mut session = Auth::Resume { session_token: welcome.session_token };
     let samples = [
         "{not json".to_owned(),
         r#"{"type":"FromTheFuture"}"#.to_owned(),
@@ -207,7 +208,10 @@ pub async fn garbage(t: &Target) -> Result<Report> {
             if closed { "closed with ProtocolError" } else { "closed" }
         ));
         match t.hello(session.clone(), "garbage").await {
-            Ok((again, ServerMsg::Welcome(_))) => ws = again,
+            Ok((again, ServerMsg::Welcome(w))) => {
+                ws = again;
+                session = Auth::Resume { session_token: w.session_token };
+            }
             Ok((_, answer)) => {
                 r.line(format!("coming back with the session: {answer:?}"));
                 lost = Some(i + 1);
