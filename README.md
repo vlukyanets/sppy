@@ -323,7 +323,9 @@ server's certificate against the link, so no domain, certificate authority or pr
 needed, and nobody between you and the server can read the token, the chat or the video,
 or pass for the server. A link pinning another certificate does not connect: the app
 says so. The player gets the video from the app (over `127.0.0.1`), which fetches it over
-the encrypted connection.
+the encrypted connection. The addresses the player sees carry no token: the app adds it to
+its own requests, so player titles, histories and logs, and a proxy's access log, never
+show it.
 
 If the server's key may have leaked (its data folder was copied, say), `sppy-server
 rotate-cert` makes a new certificate and prints the new links; restart the server, then

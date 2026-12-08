@@ -327,6 +327,8 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    with it from another machine: stream, preload and seeking work
    (the player reads from `127.0.0.1`: `ss -tn` on B shows no connection from the player to
    A). `tcpdump -A port 8740` on the way shows no token, chat or video in clear text.
+   In mpv, `i` (stats) and the window title show `http://127.0.0.1:<port>/<key>/media/<id>`:
+   no `?t=` and no token in it; the same in VLC's *Media Information* and *Recent media*.
 2. Change one character of the pin in the link → B does not connect and says the
    server's certificate does not match the invite link.
 3. Restart A's app and host again → the same pin: old links still work.

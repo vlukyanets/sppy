@@ -195,7 +195,7 @@ async fn run_job(
             Err(e) => {
                 attempts += 1;
                 let line = format!("download of {} failed (attempt {attempts}): {e}", job.url);
-                tracing::warn!("{}", crate::media::redact_tokens(&line));
+                tracing::warn!("{line}");
                 if attempts >= limit || matches!(e, Failure::Final(_)) {
                     let _ = ev_tx.send(DownloadEvent::Failed { file_id: job.file_id, attempts });
                     return;
@@ -207,7 +207,7 @@ async fn run_job(
     for (url, path) in &job.subs {
         if let Err(e) = fetch_to_file(&client, url, path, job.max_bytes).await {
             let line = format!("cannot download subtitle {url}: {e}");
-            tracing::warn!("{}", crate::media::redact_tokens(&line));
+            tracing::warn!("{line}");
         }
     }
     let _ = ev_tx.send(DownloadEvent::Done { file_id: job.file_id });

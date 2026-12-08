@@ -13,7 +13,7 @@ pub use notice::*;
 pub use state::*;
 
 /// Wire protocol version. A mismatch is rejected during the handshake.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// The longest nickname a server takes, in characters (after trimming spaces).
 pub const MAX_NICKNAME_CHARS: usize = 32;

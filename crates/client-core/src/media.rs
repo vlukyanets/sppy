@@ -66,17 +66,6 @@ pub fn normalize_url(input: &str) -> String {
     if t.contains("://") { t.to_owned() } else { format!("https://{t}") }
 }
 
-fn encode_query(v: &str) -> String {
-    v.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
 /// Order subtitles for the player, whose first one is shown: labels matching the preferred
 /// languages first (in preference order; a language matches any `.`-separated token of the
 /// label by prefix, so `ru` matches `ru.forced` and `3.russian`), then unlabeled ones, then the
@@ -102,39 +91,20 @@ pub fn order_subtitles(subs: &[Subtitle], preferred: &[String]) -> Vec<Subtitle>
     out
 }
 
-/// The text with the value of every `?t=` / `&t=` URL parameter (the session token that
-/// grants access to the server's media) replaced by `…`, for logs.
-pub fn redact_tokens(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find("t=") {
-        let after = i + 2;
-        let in_query = i > 0 && matches!(rest.as_bytes()[i - 1], b'?' | b'&');
-        out.push_str(&rest[..after]);
-        rest = &rest[after..];
-        if in_query {
-            let end = rest.find(['&', '#', ' ', ')', '"', '\'', '\n']).unwrap_or(rest.len());
-            out.push('…');
-            rest = &rest[end..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Media URL of a library file on the server.
-pub fn file_url(base: &str, file_id: &str, token: &str) -> String {
-    format!("{base}/media/{file_id}?t={}", encode_query(token))
+/// Media URL of a library file, at the relay's `base` ([`crate::relay`]): it carries no
+/// token, the relay adds it.
+pub fn file_url(base: &str, file_id: &str) -> String {
+    format!("{base}/media/{file_id}")
 }
 
 /// URL of a file's external subtitle.
-pub fn subtitle_url(base: &str, file_id: &str, index: u32, token: &str) -> String {
-    format!("{base}/media/{file_id}/sub/{index}?t={}", encode_query(token))
+pub fn subtitle_url(base: &str, file_id: &str, index: u32) -> String {
+    format!("{base}/media/{file_id}/sub/{index}")
 }
 
 /// The `.sub` data file of a VobSub (`.idx`) subtitle.
-pub fn companion_url(base: &str, file_id: &str, index: u32, token: &str) -> String {
-    format!("{base}/media/{file_id}/sub/{index}/companion?t={}", encode_query(token))
+pub fn companion_url(base: &str, file_id: &str, index: u32) -> String {
+    format!("{base}/media/{file_id}/sub/{index}/companion")
 }
 
 /// VobSub (`.idx` + `.sub`): ffmpeg finds the `.sub` by swapping the extension of the `.idx`
@@ -144,14 +114,14 @@ pub fn is_vobsub(s: &Subtitle) -> bool {
 }
 
 /// Streaming source of an item (a scheme-less "URL" is a local path).
-pub fn stream_source(base: &str, item: &Item, session_token: &str) -> Resolved {
+pub fn stream_source(base: &str, item: &Item) -> Resolved {
     match &item.source {
         Source::File { file_id } => Resolved::Stream {
-            media: MediaSource::Url(file_url(base, &file_id.0, session_token)),
+            media: MediaSource::Url(file_url(base, &file_id.0)),
             subtitles: item
                 .subtitles
                 .iter()
-                .map(|s| MediaSource::Url(subtitle_url(base, &file_id.0, s.index, session_token)))
+                .map(|s| MediaSource::Url(subtitle_url(base, &file_id.0, s.index)))
                 .collect(),
         },
         // The player gets the link in the form that was checked.
@@ -190,14 +160,14 @@ mod tests {
     #[test]
     fn file_item_streams_from_server() {
         let i = item(Source::File { file_id: FileId("0123456789abcdef".into()) }, 2);
-        let r = stream_source("http://h:8740", &i, "tok");
+        let r = stream_source("http://h:8740", &i);
         assert_eq!(
             r,
             Resolved::Stream {
-                media: MediaSource::Url("http://h:8740/media/0123456789abcdef?t=tok".into()),
+                media: MediaSource::Url("http://h:8740/media/0123456789abcdef".into()),
                 subtitles: vec![
-                    MediaSource::Url("http://h:8740/media/0123456789abcdef/sub/0?t=tok".into()),
-                    MediaSource::Url("http://h:8740/media/0123456789abcdef/sub/1?t=tok".into()),
+                    MediaSource::Url("http://h:8740/media/0123456789abcdef/sub/0".into()),
+                    MediaSource::Url("http://h:8740/media/0123456789abcdef/sub/1".into()),
                 ],
             }
         );
@@ -207,8 +177,7 @@ mod tests {
     /// server's own files stay plain URLs.
     #[test]
     fn url_item_streams_directly() {
-        let r =
-            stream_source("http://h:1", &item(Source::Url { url: "https://y/v".into() }, 0), "t");
+        let r = stream_source("http://h:1", &item(Source::Url { url: "https://y/v".into() }, 0));
         assert_eq!(
             r,
             Resolved::Stream { media: MediaSource::Link("https://y/v".into()), subtitles: vec![] }
@@ -221,7 +190,7 @@ mod tests {
     fn url_is_played_without_surrounding_whitespace() {
         let i = item(Source::Url { url: " \thttps://y/v \n".into() }, 0);
         assert_eq!(
-            stream_source("http://h:1", &i, "t"),
+            stream_source("http://h:1", &i),
             Resolved::Stream { media: MediaSource::Link("https://y/v".into()), subtitles: vec![] }
         );
     }
@@ -231,10 +200,10 @@ mod tests {
     #[test]
     fn the_player_gets_the_link_as_checked() {
         let bad = item(Source::Url { url: "https://youtube.com\\@evil.example/v".into() }, 0);
-        assert!(matches!(stream_source("http://h:1", &bad, "t"), Resolved::Rejected { .. }));
+        assert!(matches!(stream_source("http://h:1", &bad), Resolved::Rejected { .. }));
         let ok = item(Source::Url { url: "HTTPS://Example.org:443/v".into() }, 0);
         assert_eq!(
-            stream_source("http://h:1", &ok, "t"),
+            stream_source("http://h:1", &ok),
             Resolved::Stream {
                 media: MediaSource::Link("https://example.org/v".into()),
                 subtitles: vec![]
@@ -251,11 +220,10 @@ mod tests {
             "av://lavfi:testsrc",
             "file:///etc/passwd",
         ] {
-            let r = stream_source("http://h:1", &item(Source::Url { url: bad.into() }, 0), "t");
+            let r = stream_source("http://h:1", &item(Source::Url { url: bad.into() }, 0));
             assert!(matches!(r, Resolved::Rejected { .. }), "{bad}: {r:?}");
         }
-        let ok =
-            stream_source("http://h:1", &item(Source::Url { url: "HTTP://x/y".into() }, 0), "t");
+        let ok = stream_source("http://h:1", &item(Source::Url { url: "HTTP://x/y".into() }, 0));
         assert!(matches!(ok, Resolved::Stream { .. }));
     }
 
@@ -292,17 +260,6 @@ mod tests {
         assert_eq!(normalize_url("youtube.com/watch?v=x"), "https://youtube.com/watch?v=x");
         assert_eq!(normalize_url("  http://a/b "), "http://a/b");
     }
-
-    #[test]
-    fn token_is_url_encoded() {
-        let i = item(Source::File { file_id: FileId("ab".into()) }, 0);
-        let Resolved::Stream { media: MediaSource::Url(u), .. } =
-            stream_source("http://h:1", &i, "a+b/c")
-        else {
-            panic!()
-        };
-        assert_eq!(u, "http://h:1/media/ab?t=a%2Bb%2Fc");
-    }
 }
 
 #[cfg(test)]
@@ -338,15 +295,5 @@ mod order_tests {
     fn no_preferences_keep_order() {
         let subs = [sub(5, Some("en")), sub(6, None)];
         assert_eq!(order(&subs, &[]), vec![5, 6]);
-    }
-
-    #[test]
-    fn tokens_are_cut_out_of_log_lines() {
-        let line = "download of http://h:1/media/ab?t=se%2Bcret failed: error sending request \
-                    for url (http://h:1/media/ab/sub/1?t=other&x=1)";
-        let clean = redact_tokens(line);
-        assert!(!clean.contains("se%2Bcret") && !clean.contains("other"), "{clean}");
-        assert!(clean.contains("/media/ab?t=…") && clean.contains("?t=…&x=1"), "{clean}");
-        assert_eq!(redact_tokens("no tokens here: t=1, at=2"), "no tokens here: t=1, at=2");
     }
 }

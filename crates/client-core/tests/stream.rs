@@ -29,7 +29,7 @@ async fn file_item_streams_from_server() {
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: file_id.clone() }]));
 
     // Through the app's relay, which fetches it over TLS.
-    let path = format!("/media/{}?t=", file_id.0);
+    let path = format!("/media/{}", file_id.0);
     let loaded = || {
         h.launcher.remote().and_then(|r| {
             r.commands().into_iter().find_map(|c| match c {
@@ -51,9 +51,22 @@ async fn file_item_streams_from_server() {
         .remote()
         .commands()
         .into_iter()
-        .filter(|c| matches!(c, FakeCmd::SubAdd(MediaSource::Url(u)) if u.contains("/sub/") && u.contains("?t=")))
+        .filter(|c| matches!(c, FakeCmd::SubAdd(MediaSource::Url(u)) if u.contains("/sub/")))
         .collect();
     assert_eq!(subs.len(), 1);
+    // The player's URLs carry no session token (players show them in titles, OSD and
+    // logs): the relay adds it to its requests.
+    for c in h.remote().commands() {
+        if let FakeCmd::Load(MediaSource::Url(u)) | FakeCmd::SubAdd(MediaSource::Url(u)) = c {
+            assert!(!u.contains('?'), "{u}");
+        }
+    }
+    // Without the relay's key in the path it answers nothing: other programs on this
+    // computer cannot use it.
+    let media_at = url.find("/media/").unwrap();
+    let key_at = url[..media_at].rfind('/').unwrap();
+    let without_key = format!("{}{}", &url[..key_at], &url[media_at..]);
+    assert_eq!(reqwest::get(&without_key).await.unwrap().status(), 404, "{without_key}");
     eventually("progress reported as stream", 5, || {
         snap(&h.handle).progress.values().any(|p| p.delivery == Delivery::Stream)
     })
@@ -91,7 +104,7 @@ async fn preferred_subtitle_language_is_added_first() {
         FakeCmd::SubAdd(MediaSource::Url(u)) => Some(u),
         _ => None,
     });
-    assert!(first.unwrap().contains(&format!("/sub/{ru}?")));
+    assert!(first.unwrap().ends_with(&format!("/sub/{ru}")));
     server.shutdown().await;
 }
 

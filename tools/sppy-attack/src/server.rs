@@ -501,6 +501,7 @@ pub async fn media(t: &Target) -> Result<Report> {
     let mut r = Report::new("media", "the /media files without rights or with odd requests");
     let (mut ws, welcome) = t.join("downloader").await?;
     let token = welcome.session_token;
+    let auth = format!("\r\nAuthorization: Bearer {token}");
     let mut file = welcome.playlist.iter().find_map(|i| match &i.source {
         Source::File { file_id } => Some(file_id.0.clone()),
         Source::Url { .. } => None,
@@ -511,9 +512,15 @@ pub async fn media(t: &Target) -> Result<Report> {
     let mut weak = Vec::new();
     for (what, path, bad_if_ok) in [
         ("no token", "/media/0123456789abcdef HTTP/1.1".to_owned(), true),
-        ("a wrong token", "/media/0123456789abcdef?t=guess HTTP/1.1".to_owned(), true),
-        ("a path up", format!("/media/..%2F..%2Fetc%2Fpasswd?t={token} HTTP/1.1"), true),
-        ("an unknown id", format!("/media/ffffffffffffffff?t={token} HTTP/1.1"), true),
+        (
+            "a wrong token",
+            "/media/0123456789abcdef HTTP/1.1\r\nAuthorization: Bearer guess".to_owned(),
+            true,
+        ),
+        // The URL is not where the token goes: URLs land in titles and logs.
+        ("the token in the URL", format!("/media/0123456789abcdef?t={token} HTTP/1.1"), true),
+        ("a path up", format!("/media/..%2F..%2Fetc%2Fpasswd HTTP/1.1{auth}"), true),
+        ("an unknown id", format!("/media/ffffffffffffffff HTTP/1.1{auth}"), true),
     ] {
         let status = t.get(&path).await.unwrap_or_default();
         r.line(format!("{what}: {status}"));
@@ -522,9 +529,9 @@ pub async fn media(t: &Target) -> Result<Report> {
         }
     }
     if let Some(id) = file {
-        let odd = format!("/media/{id}?t={token} HTTP/1.1\r\nRange: bytes=99999999999-");
+        let odd = format!("/media/{id} HTTP/1.1{auth}\r\nRange: bytes=99999999999-");
         r.line(format!("a range past the end: {}", t.get(&odd).await.unwrap_or_default()));
-        let path = format!("/media/{id}?t={token} HTTP/1.1");
+        let path = format!("/media/{id} HTTP/1.1{auth}");
         let many = futures_util::future::join_all((0..50).map(|_| t.get(&path))).await;
         let ok = many.iter().filter(|s| s.as_ref().is_ok_and(|s| s.contains(" 200"))).count();
         r.line(format!("50 downloads at once: {ok} answered"));

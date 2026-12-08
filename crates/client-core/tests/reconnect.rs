@@ -18,8 +18,10 @@ fn last_url(p: &Peer) -> Option<String> {
     })
 }
 
+/// The server forgot the session: the new one's token reaches the relay, and the URL the
+/// player has keeps working, so the item is not loaded again.
 #[tokio::test]
-async fn streamed_file_reloads_with_new_token_after_server_restart() {
+async fn streamed_file_keeps_its_url_after_server_restart() {
     let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     std::fs::write(media.path().join("Movie.mkv"), vec![1u8; 10_000]).unwrap();
     let cfg = ServerConfig {
@@ -33,13 +35,20 @@ async fn streamed_file_reloads_with_new_token_after_server_restart() {
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie }]));
     eventually("streaming", 5, || last_url(&h).is_some()).await;
     let first = last_url(&h).unwrap();
+    let loads = || h.remote().commands().iter().filter(|c| matches!(c, FakeCmd::Load(_))).count();
+    let loaded = loads();
 
     server.shutdown().await;
     let server = start_server(dir.path(), ServerConfig { listen: addr, ..cfg }).await;
-    eventually("reconnected", 15, || snap(&h.handle).connection == ConnState::Connected).await;
-    eventually("reloaded with the new token", 5, || last_url(&h).is_some_and(|u| u != first)).await;
-    let status = reqwest::get(last_url(&h).unwrap()).await.unwrap().status();
-    assert_eq!(status, 200);
+    // Until the app has joined the new server, its relay holds the old session's token.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    while reqwest::get(&first).await.unwrap().status() != 200 {
+        assert!(tokio::time::Instant::now() < deadline, "the URL never worked again");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(snap(&h.handle).connection, ConnState::Connected);
+    assert_eq!(last_url(&h).unwrap(), first);
+    assert_eq!(loads(), loaded, "not loaded again");
     server.shutdown().await;
 }
 

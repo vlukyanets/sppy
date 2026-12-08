@@ -59,8 +59,6 @@ struct MediaState {
     /// How the loaded item arrives (re-sent with the drift once per second).
     delivery: Option<Delivery>,
     last_drift_report_ms: u64,
-    /// Session token baked into the loaded media URLs (server streams only).
-    token: Option<String>,
     /// A position jump we did not cause: probably the user seeking; hold corrections until then.
     foreign_jump_until: u64,
     duration_ms: Option<u64>,
@@ -85,7 +83,6 @@ impl Default for MediaState {
             identifying_since: None,
             delivery: None,
             last_drift_report_ms: 0,
-            token: None,
             foreign_jump_until: 0,
             duration_ms: None,
             title: None,
@@ -449,16 +446,15 @@ impl<L: PlayerLauncher> Session<L> {
     fn start_connection(&mut self, addr: ServerAddress, auth: AuthToken) {
         self.forget_server_media();
         self.pin_warned = false;
-        self.http_base = Some(addr.http_base());
-        // The player cannot check a pinned certificate: it reads through the relay.
-        if let Some(pin) = &addr.pin {
-            match crate::relay::start(addr.http_base(), pin) {
-                Ok(relay) => {
-                    self.http_base = Some(relay.base.clone());
-                    self.relay = Some(relay);
-                }
-                Err(e) => self.emit(UiEvent::Error(format!("Cannot relay the media: {e}"))),
+        // The server's media are read through the relay, which checks the pin and adds the
+        // session token: neither goes into the URLs the player gets.
+        self.http_base = None;
+        match crate::relay::start(addr.http_base(), addr.pin.as_deref()) {
+            Ok(relay) => {
+                self.http_base = Some(relay.base.clone());
+                self.relay = Some(relay);
             }
+            Err(e) => self.emit(UiEvent::Error(format!("Cannot relay the media: {e}"))),
         }
         self.conn = Some(spawn_connection_at(addr, auth, self.config.nickname.clone(), self.epoch));
         self.snap.connection = ConnState::Connecting;
@@ -490,6 +486,11 @@ impl<L: PlayerLauncher> Session<L> {
                 if token_changed && let Some(motd) = welcome.motd {
                     self.emit(UiEvent::Motd(motd));
                 }
+                // The relay hands it to the server with each media request; the URLs the
+                // player has stay valid with a new one.
+                if let Some(relay) = &self.relay {
+                    relay.set_token(Some(welcome.session_token.clone()));
+                }
                 self.session_token = Some(welcome.session_token);
                 self.awaiting = None;
                 // A new participant on the server knows nothing of my player yet, and a word
@@ -501,12 +502,7 @@ impl<L: PlayerLauncher> Session<L> {
                     }
                     self.tell_no_player();
                 } else {
-                    // Media URLs carry the session token: a new session invalidates them.
-                    if token_changed && (self.media.token.is_some() || self.media.downloading) {
-                        self.cancel_stale_download(None);
-                        self.media = MediaState::default();
-                    } else if self.media.item.is_some() && self.media.item == self.current_item_id()
-                    {
+                    if self.media.item.is_some() && self.media.item == self.current_item_id() {
                         // A fresh participant on the server starts as Loading: tell it where we are.
                         self.send_status();
                     }
@@ -686,7 +682,7 @@ impl<L: PlayerLauncher> Session<L> {
             if let Err(e) =
                 crate::download::fetch_to_file(&self.http.clone(), &url, &path, max).await
             {
-                tracing::warn!("cannot fetch VobSub subtitle: {}", crate::media::redact_tokens(&e));
+                tracing::warn!("cannot fetch VobSub subtitle: {e}");
             }
         }
         let Some(resolved) = self.resolve(&item) else { return };
@@ -846,26 +842,23 @@ impl<L: PlayerLauncher> Session<L> {
     }
 
     fn download_job(&self, item: &Item, file_id: &FileId) -> Option<DownloadJob> {
-        let (base, token) = (self.http_base.as_ref()?, self.session_token.as_ref()?);
+        let (base, _joined) = (self.http_base.as_ref()?, self.session_token.as_ref()?);
         let (dest, subs) = self.cache_paths(file_id, item)?;
         let subs = item
             .subtitles
             .iter()
             .zip(subs)
             .flat_map(|(s, path)| {
-                let mut v = vec![(subtitle_url(base, &file_id.0, s.index, token), path.clone())];
+                let mut v = vec![(subtitle_url(base, &file_id.0, s.index), path.clone())];
                 if is_vobsub(s) {
-                    v.push((
-                        companion_url(base, &file_id.0, s.index, token),
-                        path.with_extension("sub"),
-                    ));
+                    v.push((companion_url(base, &file_id.0, s.index), path.with_extension("sub")));
                 }
                 v
             })
             .collect();
         Some(DownloadJob {
             file_id: file_id.clone(),
-            url: file_url(base, &file_id.0, token),
+            url: file_url(base, &file_id.0),
             dest,
             subs,
             total_hint: item.fingerprint.as_ref().map(|f| f.size),
@@ -897,7 +890,7 @@ impl<L: PlayerLauncher> Session<L> {
 
     /// Decide how the item reaches the player: cache, download (Wait) or stream.
     fn resolve(&self, item: &Item) -> Option<Resolved> {
-        let (base, token) = (self.http_base.as_ref()?, self.session_token.as_ref()?);
+        let (base, _joined) = (self.http_base.as_ref()?, self.session_token.as_ref()?);
         // The player shows the first subtitle: put the preferred language first.
         let ordered = Item {
             subtitles: crate::media::order_subtitles(
@@ -915,10 +908,7 @@ impl<L: PlayerLauncher> Session<L> {
             });
         }
         if let Some(path) = self.local_copy(item) {
-            return Some(Resolved::Local {
-                path,
-                subtitles: self.subtitle_sources(item, base, token),
-            });
+            return Some(Resolved::Local { path, subtitles: self.subtitle_sources(item, base) });
         }
         if self.may_have_locally(item) {
             return Some(Resolved::Identify);
@@ -946,9 +936,9 @@ impl<L: PlayerLauncher> Session<L> {
         {
             return Some(Resolved::Ask { site });
         }
-        Some(match stream_source(base, item, token) {
+        Some(match stream_source(base, item) {
             Resolved::Stream { media, .. } if matches!(item.source, Source::File { .. }) => {
-                Resolved::Stream { media, subtitles: self.subtitle_sources(item, base, token) }
+                Resolved::Stream { media, subtitles: self.subtitle_sources(item, base) }
             }
             other => other,
         })
@@ -956,7 +946,7 @@ impl<L: PlayerLauncher> Session<L> {
 
     /// Subtitles of a library item for the player: URLs, except VobSub pairs, which must be
     /// local files (see [`Self::missing_vobsubs`]); a VobSub not fetched yet is left out.
-    fn subtitle_sources(&self, item: &Item, base: &str, token: &str) -> Vec<MediaSource> {
+    fn subtitle_sources(&self, item: &Item, base: &str) -> Vec<MediaSource> {
         let Source::File { file_id } = &item.source else { return Vec::new() };
         let Some((_, local)) = self.cache_paths(file_id, item) else { return Vec::new() };
         item.subtitles
@@ -967,7 +957,7 @@ impl<L: PlayerLauncher> Session<L> {
                     (path.is_file() && path.with_extension("sub").is_file())
                         .then_some(MediaSource::Path(path))
                 } else {
-                    Some(MediaSource::Url(subtitle_url(base, &file_id.0, s.index, token)))
+                    Some(MediaSource::Url(subtitle_url(base, &file_id.0, s.index)))
                 }
             })
             .collect()
@@ -976,7 +966,7 @@ impl<L: PlayerLauncher> Session<L> {
     /// VobSub `.idx` + `.sub` pairs of a library item still missing from the cache, as
     /// `(url, path)` downloads that put both files side by side.
     fn missing_vobsubs(&self, item: &Item) -> Vec<(String, std::path::PathBuf)> {
-        let (Source::File { file_id }, Some(base), Some(token)) =
+        let (Source::File { file_id }, Some(base), Some(_joined)) =
             (&item.source, self.http_base.as_ref(), self.session_token.as_ref())
         else {
             return Vec::new();
@@ -986,8 +976,8 @@ impl<L: PlayerLauncher> Session<L> {
         for (s, idx_path) in item.subtitles.iter().zip(local).filter(|(s, _)| is_vobsub(s)) {
             let sub_path = idx_path.with_extension("sub");
             if !(idx_path.is_file() && sub_path.is_file()) {
-                out.push((subtitle_url(base, &file_id.0, s.index, token), idx_path));
-                out.push((companion_url(base, &file_id.0, s.index, token), sub_path));
+                out.push((subtitle_url(base, &file_id.0, s.index), idx_path));
+                out.push((companion_url(base, &file_id.0, s.index), sub_path));
             }
         }
         out
@@ -1048,12 +1038,9 @@ impl<L: PlayerLauncher> Session<L> {
                 return;
             }
         };
-        let streamed_from_server =
-            matches!(&media, MediaSource::Url(u) if u.contains("/media/") && u.contains("?t="));
         self.media = MediaState {
             item: Some(id),
             local: matches!(media, MediaSource::Path(_)),
-            token: streamed_from_server.then(|| self.session_token.clone()).flatten(),
             ..MediaState::default()
         };
         self.echo.issued(self.local_ms(), PendingOp::Load);
@@ -1065,7 +1052,7 @@ impl<L: PlayerLauncher> Session<L> {
         if let Some(p) = &mut self.player
             && let Err(e) = p.load(media, subs).await
         {
-            tracing::warn!("load failed: {}", crate::media::redact_tokens(&e.to_string()));
+            tracing::warn!("load failed: {e}");
         }
         self.send_status();
         let local = delivery == Delivery::Local;
@@ -1320,8 +1307,6 @@ impl<L: PlayerLauncher> Session<L> {
                 }
             }
             PlayerEvent::LoadFailed { message } => {
-                // The URL in it carries the session token; the room sees the message too.
-                let message = crate::media::redact_tokens(&message);
                 self.emit(UiEvent::Error(format!(
                     "The player could not open the media: {message}"
                 )));
