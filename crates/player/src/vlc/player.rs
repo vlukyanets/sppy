@@ -519,7 +519,8 @@ impl Driver {
             },
             Action::StopOpening => self.link.send(&Command::Clear).await,
             Action::Restore { position_ms, paused } => {
-                let seek = self.link.send(&Command::Seek { us: position_ms * 1000 }).await;
+                let seek =
+                    self.link.send(&Command::Seek { us: position_ms.saturating_mul(1000) }).await;
                 let state =
                     self.link.send(if paused { &Command::Pause } else { &Command::Play }).await;
                 seek.and(state)
@@ -625,7 +626,7 @@ impl Driver {
                         None => Ok(()),
                     }
                 } else {
-                    self.link.send(&Command::Seek { us: position_ms * 1000 }).await
+                    self.link.send(&Command::Seek { us: position_ms.saturating_mul(1000) }).await
                 }
             }
             Op::Play => self.link.send(&Command::Play).await,

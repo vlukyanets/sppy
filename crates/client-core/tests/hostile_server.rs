@@ -4,7 +4,7 @@
 mod support;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ struct Fake {
     welcome: Arc<ServerMsg>,
     connections: Arc<AtomicUsize>,
     pings: Arc<AtomicUsize>,
+    /// The server time its Pongs give.
+    pong_ms: Arc<AtomicU64>,
 }
 
 async fn session(mut ws: WebSocket, fake: Fake) {
@@ -44,7 +46,8 @@ async fn session(mut ws: WebSocket, fake: Fake) {
             && let Ok(ClientMsg::Ping { client_time_ms }) = decode_client(t.as_str())
         {
             fake.pings.fetch_add(1, Ordering::SeqCst);
-            let pong = ServerMsg::Pong { client_time_ms, server_time_ms: 1_000_000 };
+            let server_time_ms = fake.pong_ms.load(Ordering::SeqCst);
+            let pong = ServerMsg::Pong { client_time_ms, server_time_ms };
             if ws.send(Message::text(encode(&pong))).await.is_err() {
                 return;
             }
@@ -60,6 +63,7 @@ async fn start_fake(welcome: ServerMsg, script: Vec<Message>) -> (String, Fake) 
         welcome: Arc::new(welcome),
         connections: Default::default(),
         pings: Default::default(),
+        pong_ms: Arc::new(AtomicU64::new(1_000_000)),
     };
     let f = fake.clone();
     let app = axum::Router::new()
@@ -277,6 +281,58 @@ async fn hostile_server_cannot_break_the_client() {
     let _ = std::panic::take_hook();
     let panics = panics.lock().unwrap();
     assert!(panics.is_empty(), "panics: {panics:#?}");
+}
+
+/// Times and positions near 2^63 ms, which no real room has: the client neither panics
+/// on its arithmetic nor stops syncing, whether they come as the room's position or as
+/// the server's clock.
+#[tokio::test]
+async fn positions_and_times_past_any_film_do_not_break_the_client() {
+    const FAR: u64 = (1 << 63) + 12_345;
+    for (position_ms, pong_ms) in [(FAR, 1_000_000), (0, FAR)] {
+        let link = Item {
+            source: Source::Url { url: "https://example.org/far".into() },
+            added_by: ParticipantId(1),
+            subtitles: vec![],
+            fingerprint: None,
+            duration_ms: None,
+            ..item(1, "", "")
+        };
+        let welcome = ServerMsg::Welcome(Welcome {
+            participant_id: ParticipantId(1),
+            session_token: "s".into(),
+            is_host: true,
+            server_time_ms: pong_ms,
+            room: room(),
+            playlist: vec![link],
+            playback: playback(Some(1), position_ms, pong_ms, 1.0),
+            chat_history: vec![],
+            motd: None,
+        });
+        let (address, fake) = start_fake(welcome, vec![]).await;
+        fake.pong_ms.store(pong_ms, Ordering::SeqCst);
+        let launcher = FakeLauncher::new(FakeConfig::default());
+        let config = ClientConfig { nickname: "me".into(), ..Default::default() };
+        let handle = spawn_client(config, launcher.clone());
+        handle.commands.send(UiCommand::Connect { address, nickname: "me".into() }).unwrap();
+        eventually("the link is open", 5, || {
+            launcher.remote().is_some_and(|r| {
+                r.commands().iter().any(|c| matches!(c, sppy_player::fake::FakeCmd::Load(_)))
+            })
+        })
+        .await;
+        eventually("the clock is known", 10, || snap(&handle).server_offset_ms.is_some()).await;
+        // Long enough for the sync to compare the player with the room a few times.
+        let pings = fake.pings.load(Ordering::SeqCst);
+        eventually("still pinging", 10, || fake.pings.load(Ordering::SeqCst) > pings + 2).await;
+        // As the app's window asks it.
+        let _ = handle.expected_position_ms();
+        handle.commands.send(UiCommand::SetMode(DeliveryMode::Stream)).unwrap();
+        eventually("commands still work", 5, || snap(&handle).local.mode == DeliveryMode::Stream)
+            .await;
+        assert_eq!(snap(&handle).connection, ConnState::Connected);
+        assert_eq!(fake.connections.load(Ordering::SeqCst), 1, "no reconnects");
+    }
 }
 
 /// The server could not read something this app sent: the user is told what to check,

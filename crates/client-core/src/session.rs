@@ -1493,7 +1493,7 @@ impl<L: PlayerLauncher> Session<L> {
             && let (Some(item_id), Some(delivery)) = (self.media.item, self.media.delivery.clone())
         {
             self.media.last_drift_report_ms = now;
-            let drift_ms = Some(observed.position_ms as i64 - target.position_ms as i64);
+            let drift_ms = Some(sppy_sync::difference_ms(observed.position_ms, target.position_ms));
             self.send(ClientMsg::Progress { item_id, delivery, drift_ms });
         }
         for c in self.controller.update(now, &target, &observed) {

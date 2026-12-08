@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 const WINDOW: usize = 16;
 /// Tolerance on top of the RTT bounds before two samples are considered inconsistent.
-const JUMP_MARGIN_MS: i64 = 20;
+const JUMP_MARGIN_MS: u64 = 20;
 
 #[derive(Debug, Clone, Copy)]
 struct Sample {
@@ -29,13 +29,12 @@ impl ClockEstimator {
             return;
         }
         let rtt_ms = t_recv_ms - t_send_ms;
-        let midpoint = (t_send_ms + t_recv_ms) as i64 / 2;
-        let offset_ms = server_ms as i64 - midpoint;
+        let offset_ms = crate::difference_ms(server_ms, t_send_ms + rtt_ms / 2);
         // Each sample bounds the true offset to ±rtt/2. A sample that cannot agree with an
         // older one means a clock jump (e.g. the machine slept): forget the old samples.
         let consistent = |s: &Sample| {
-            let slack = (s.rtt_ms + rtt_ms) as i64 / 2 + JUMP_MARGIN_MS;
-            (s.offset_ms - offset_ms).abs() <= slack
+            let slack = (s.rtt_ms + rtt_ms) / 2 + JUMP_MARGIN_MS;
+            s.offset_ms.abs_diff(offset_ms) <= slack
         };
         if !self.samples.iter().all(consistent) {
             self.samples.clear();
@@ -60,6 +59,6 @@ impl ClockEstimator {
     }
 
     pub fn to_server_ms(&self, local_ms: u64) -> Option<u64> {
-        self.offset_ms().map(|o| (local_ms as i64 + o).max(0) as u64)
+        self.offset_ms().map(|o| local_ms.saturating_add_signed(o))
     }
 }

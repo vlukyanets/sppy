@@ -240,7 +240,8 @@ impl ClientHandle {
     pub fn expected_position_ms(&self) -> Option<u64> {
         let s = self.state.borrow();
         let offset = s.server_offset_ms?;
-        let now_server = (self.epoch.elapsed().as_millis() as i64 + offset).max(0) as u64;
+        let now_local = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now_server = now_local.saturating_add_signed(offset);
         Some(s.playback.as_ref()?.expected_position_ms(now_server))
     }
 }

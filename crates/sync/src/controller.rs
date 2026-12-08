@@ -78,7 +78,7 @@ impl DriftController {
     /// settle time) is ordinary drift and must not teach the seek lead.
     pub fn seek_landed(&mut self, target: &Target, position_ms: u64) {
         if self.seek_issued && self.landed_drift.is_none() {
-            self.landed_drift = Some(position_ms as i64 - target.position_ms as i64);
+            self.landed_drift = Some(crate::difference_ms(position_ms, target.position_ms));
         }
     }
 
@@ -116,7 +116,7 @@ impl DriftController {
         if self.catch_up == CatchUp::Off {
             return out;
         }
-        let drift = observed.position_ms as i64 - target.position_ms as i64;
+        let drift = crate::difference_ms(observed.position_ms, target.position_ms);
         let abs = drift.unsigned_abs();
         let current_speed = self.commanded_speed.unwrap_or(observed.speed);
 
