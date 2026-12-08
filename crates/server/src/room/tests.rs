@@ -1267,6 +1267,23 @@ mod persist {
         assert_eq!(playlist_ids(&restored).last(), Some(&4), "ids go on after a restore");
     }
 
+    /// The playlist keeps who added each link, and the app opens its own links without
+    /// asking: after a restart, a newcomer must not get the id of someone who added one.
+    #[test]
+    fn after_a_restart_nobody_gets_the_id_of_who_added_an_item() {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "mallory");
+        add(&mut r, 0, g, vec![Source::Url { url: "https://evil.example/x".into() }], None);
+        let saved = r.persisted(1000);
+        let mut restored = Room::restore(config(), saved);
+        let first = host(&mut restored);
+        let second = join(&mut restored, "alice");
+        for newcomer in [first, second] {
+            assert!(newcomer != h && newcomer != g, "{newcomer:?} was taken before");
+        }
+    }
+
     /// A state saved before positions were bounded may hold anything.
     #[test]
     fn a_saved_position_beyond_any_length_is_bounded() {

@@ -45,6 +45,10 @@ impl Room {
         let current = state.current.filter(|id| state.playlist.iter().any(|i| i.item_id == *id));
         room.playlist = state.playlist;
         room.next_item_id = state.next_item_id;
+        // Participant ids are not saved, but the playlist says who added each item, and the
+        // app opens a link it added itself without asking: nobody new may get such an id.
+        room.next_participant_id =
+            room.playlist.iter().map(|i| i.added_by.0.saturating_add(1)).max().unwrap_or(1).max(1);
         room.control_mode = state.control_mode;
         room.lag_policy = state.lag_policy;
         room.ready_check = state.ready_check;
