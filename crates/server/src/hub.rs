@@ -508,7 +508,7 @@ impl Hub {
     ) -> Result<(usize, Joined), ErrorCode> {
         if let Auth::Resume { session_token } = &auth {
             for (i, slot) in self.slots.iter_mut().enumerate().filter(|(_, s)| !s.closed) {
-                match slot.room.resume(now, session_token) {
+                match slot.room.resume(now, session_token, tokens::generate_token()) {
                     Err(ErrorCode::SessionExpired) => continue,
                     other => return other.map(|joined| (i, joined)),
                 }

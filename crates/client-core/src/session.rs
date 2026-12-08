@@ -471,7 +471,7 @@ impl<L: PlayerLauncher> Session<L> {
             return;
         };
         match ev {
-            ConnEvent::Connected { welcome } => {
+            ConnEvent::Connected { welcome, resumed } => {
                 self.snap.connection = ConnState::Connected;
                 self.snap.me = Some(welcome.participant_id);
                 self.snap.is_host = welcome.is_host;
@@ -481,9 +481,8 @@ impl<L: PlayerLauncher> Session<L> {
                 self.snap.playlist = welcome.playlist;
                 self.snap.playback = Some(welcome.playback);
                 self.snap.chat_history = welcome.chat_history;
-                let token_changed = self.session_token.as_ref() != Some(&welcome.session_token);
-                // A new session is a new join; a resumed one has seen it already.
-                if token_changed && let Some(motd) = welcome.motd {
+                // A resumed session has seen it already.
+                if !resumed && let Some(motd) = welcome.motd {
                     self.emit(UiEvent::Motd(motd));
                 }
                 // The relay hands it to the server with each media request; the URLs the

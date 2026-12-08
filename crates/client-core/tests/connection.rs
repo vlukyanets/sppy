@@ -26,7 +26,7 @@ async fn next_event(h: &mut sppy_client_core::connection::ConnectionHandle) -> C
 
 async fn wait_connected(h: &mut sppy_client_core::connection::ConnectionHandle) -> Welcome {
     loop {
-        if let ConnEvent::Connected { welcome } = next_event(h).await {
+        if let ConnEvent::Connected { welcome, .. } = next_event(h).await {
             return welcome;
         }
     }
@@ -167,7 +167,7 @@ async fn nickname_held_by_a_dropped_session_is_retried() {
     let mut h = spawn_connection(addr, AuthToken::Invite(server.invite_token()), "alice".into());
     loop {
         match next_event(&mut h).await {
-            ConnEvent::Connected { welcome } => {
+            ConnEvent::Connected { welcome, .. } => {
                 assert_eq!(welcome.room.participants.len(), 1);
                 break;
             }

@@ -205,7 +205,7 @@ mod participants {
         let b = join(&mut r, "bob");
         r.test_set_can_control(b, true);
         r.disconnected(1000, b);
-        let joined = r.resume(2000, "sess-bob").unwrap();
+        let joined = r.resume(2000, "sess-bob", "sess-bob-2".into()).unwrap();
         assert_eq!(joined.participant_id, b);
         let p = participant(&r, b).unwrap();
         assert!(p.connected);
@@ -215,13 +215,35 @@ mod participants {
         assert!(matches!(&joined.effects[0], Effect::Send { msg: ServerMsg::Welcome(_), .. }));
     }
 
+    /// A token works for one resume: someone who saw it and resumes with it gets a seat
+    /// whose owner is then turned away (and notices), not a second key to it.
+    #[test]
+    fn resume_hands_out_a_new_session_token() {
+        let mut r = room();
+        let _a = join(&mut r, "alice");
+        let b = join(&mut r, "bob");
+        let joined = r.resume(2000, "sess-bob", "sess-bob-2".into()).unwrap();
+        let Effect::Send { msg: ServerMsg::Welcome(w), .. } = &joined.effects[0] else {
+            panic!("{:?}", joined.effects[0])
+        };
+        assert_eq!(w.session_token, "sess-bob-2");
+        assert_eq!(joined.participant_id, b);
+        assert!(r.session_valid("sess-bob-2"));
+        assert!(!r.session_valid("sess-bob"), "the old one opens no media");
+        let again = r.resume(3000, "sess-bob", "sess-bob-3".into());
+        assert_eq!(again.unwrap_err(), ErrorCode::SessionExpired);
+    }
+
     #[test]
     fn resume_after_grace_fails() {
         let mut r = room();
         let a = join(&mut r, "alice");
         r.disconnected(0, a);
         r.tick(60_000);
-        assert_eq!(r.resume(60_001, "sess-alice").unwrap_err(), ErrorCode::SessionExpired);
+        assert_eq!(
+            r.resume(60_001, "sess-alice", "sess-alice-2".into()).unwrap_err(),
+            ErrorCode::SessionExpired
+        );
     }
 
     #[test]
@@ -1957,7 +1979,7 @@ mod ready_check {
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
         assert_eq!(r.playback().hold.as_ref().unwrap().waiting_for, vec![h]);
-        let back = r.resume(1_000, "sess-guest").unwrap();
+        let back = r.resume(1_000, "sess-guest", "sess-guest-2".into()).unwrap();
         assert_eq!(last_playback(&back.effects).hold.unwrap().waiting_for, vec![h, g]);
         status(&mut r, 1_000, h, 1, ready());
         assert!(r.playback().hold.is_some(), "the guest has not loaded it");

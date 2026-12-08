@@ -152,14 +152,17 @@ async fn a_client_that_keeps_sending_garbage_loses_its_place() {
     let server = start_server(dir.path(), test_config()).await;
     let invite = Auth::Invite { token: server.invite_token() };
     let (mut c, welcome) = TestClient::join(server.local_addr, invite, "g").await;
-    let session = Auth::Resume { session_token: welcome.session_token };
+    let mut session = welcome.session_token;
     for round in 0..3 {
         c.send_raw("{not json").await;
         let rest = c.recv_until_closed().await;
         assert!(rest.contains(&ServerMsg::Closing { reason: CloseReason::ProtocolError }));
-        let (again, first) = TestClient::hello(server.local_addr, session.clone(), "g").await;
+        let resume = Auth::Resume { session_token: session.clone() };
+        let (again, first) = TestClient::hello(server.local_addr, resume, "g").await;
         if round < 2 {
-            assert!(matches!(first, ServerMsg::Welcome(_)), "round {round}: {first:?}");
+            // Each resume hands out the token for the next one.
+            let ServerMsg::Welcome(w) = first else { panic!("round {round}: {first:?}") };
+            session = w.session_token;
             c = again;
         } else {
             assert!(

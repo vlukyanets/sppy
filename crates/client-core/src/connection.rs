@@ -35,6 +35,9 @@ pub enum AuthToken {
 pub enum ConnEvent {
     Connected {
         welcome: Welcome,
+        /// Back in the same seat with the session token (which the welcome replaces), not
+        /// a new join.
+        resumed: bool,
     },
     Message(ServerMsg),
     /// A live connection dropped; reconnect attempts follow.
@@ -228,9 +231,9 @@ impl Ctx {
         match first {
             Some(ServerMsg::Welcome(w)) => {
                 self.nickname_taken_since = None;
-                self.session = Some(w.session_token.clone());
+                let resumed = self.session.replace(w.session_token.clone()).is_some();
                 *self.clock.lock().expect("clock") = ClockEstimator::new();
-                if self.ev_tx.send(ConnEvent::Connected { welcome: w }).is_err() {
+                if self.ev_tx.send(ConnEvent::Connected { welcome: w, resumed }).is_err() {
                     return Outcome::UserQuit;
                 }
             }

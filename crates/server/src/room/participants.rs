@@ -74,12 +74,20 @@ impl Room {
         Ok(Joined { participant_id: pid, effects })
     }
 
-    pub fn resume(&mut self, now_ms: u64, session_token: &str) -> Result<Joined, ErrorCode> {
+    /// Back with `session_token`, which is replaced by `new_token`: a token works for one
+    /// resume, so one seen by someone else (a log, a screen) is not a lasting key to the seat.
+    pub fn resume(
+        &mut self,
+        now_ms: u64,
+        session_token: &str,
+        new_token: String,
+    ) -> Result<Joined, ErrorCode> {
         let m = self
             .members
             .iter_mut()
-            .find(|m| m.session_token == session_token)
+            .find(|m| crate::tokens::token_eq(&m.session_token, session_token))
             .ok_or(ErrorCode::SessionExpired)?;
+        m.session_token = new_token;
         m.info.connected = true;
         m.disconnected_at = None;
         let pid = m.info.id;
