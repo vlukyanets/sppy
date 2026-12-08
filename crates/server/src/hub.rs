@@ -27,10 +27,8 @@ const SAVE_PLAYING_INTERVAL_MS: u64 = 10_000;
 /// token would make the server read the rooms folder.
 const ROOMS_LOOKUP_MS: u64 = 1_000;
 
-pub type Outbound = mpsc::Sender<ServerMsg>;
-/// Messages waiting for one participant. Beyond this it is not reading: it is let go,
-/// instead of the server keeping everything for it.
-pub const OUTBOUND_QUEUE: usize = 256;
+use crate::outbound::Encoded;
+pub use crate::outbound::Outbound;
 
 /// A participant of one of the rooms: the room's index in the hub, and their id there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +146,7 @@ impl RoomSlot {
 
     fn send(&mut self, to: ParticipantId, msg: ServerMsg) {
         if let Some((_, out)) = self.conns.get(&to)
-            && let Err(mpsc::error::TrySendError::Full(_)) = out.try_send(msg)
+            && out.try_send_msg(&msg).is_err()
         {
             self.overflowed.push(to);
         }
@@ -159,8 +157,10 @@ impl RoomSlot {
             match effect {
                 Effect::Send { to, msg } => self.send(to, msg),
                 Effect::Broadcast { msg } => {
+                    // Encoded once: everyone's copy shares the buffer.
+                    let encoded = Encoded::new(&msg);
                     for (pid, (_, out)) in &self.conns {
-                        if let Err(mpsc::error::TrySendError::Full(_)) = out.try_send(msg.clone()) {
+                        if out.try_send(encoded.clone()).is_err() {
                             self.overflowed.push(*pid);
                         }
                     }
@@ -168,7 +168,7 @@ impl RoomSlot {
                 Effect::Close { to, reason } => {
                     if let Some((_, out)) = self.conns.remove(&to) {
                         // Best effort: a full queue is closed all the same.
-                        let _ = out.try_send(ServerMsg::Closing { reason });
+                        let _ = out.try_send_msg(&ServerMsg::Closing { reason });
                     }
                 }
                 Effect::Persist => self.dirty = true,
@@ -185,7 +185,8 @@ impl RoomSlot {
         if removable && !self.dir.join(tokens::TOKENS_FILE).is_file() {
             tracing::info!("room {} removed; closing it", self.room.state().room_id.0);
             for (_, (_, out)) in self.conns.drain() {
-                let _ = out.try_send(ServerMsg::Closing { reason: CloseReason::ServerShutdown });
+                let _ =
+                    out.try_send_msg(&ServerMsg::Closing { reason: CloseReason::ServerShutdown });
             }
             self.room = Room::new(self.room.config().clone());
             self.closed = true;
@@ -678,7 +679,8 @@ impl Hub {
         for slot in &mut self.slots {
             slot.save(now);
             for (_, (_, out)) in slot.conns.drain() {
-                let _ = out.try_send(ServerMsg::Closing { reason: CloseReason::ServerShutdown });
+                let _ =
+                    out.try_send_msg(&ServerMsg::Closing { reason: CloseReason::ServerShutdown });
             }
         }
     }
@@ -716,6 +718,37 @@ mod tests {
 
     /// A participant whose messages pile up unread is let go: the room counts it as
     /// disconnected (it may resume), and its queue no longer grows.
+    #[tokio::test]
+    async fn a_broadcast_is_encoded_once_for_everyone() {
+        let config = RoomConfig {
+            room_id: RoomId::main(),
+            max_participants: 8,
+            resume_grace_ms: 60_000,
+            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+            motd: None,
+        };
+        let mut room = Room::new(config);
+        let mut join = |nick: &str| {
+            let request = JoinRequest {
+                nickname: nick.into(),
+                role: JoinRole::Guest,
+                session_token: format!("t-{nick}"),
+            };
+            room.join(0, request).unwrap().participant_id
+        };
+        let (a, b) = (join("a"), join("b"));
+        let tokens = SharedTokens { host: "h".into(), invite: Arc::new(RwLock::new("i".into())) };
+        let mut slot = RoomSlot::new(room, PathBuf::new(), tokens);
+        let (out_a, mut in_a) = crate::outbound::channel();
+        let (out_b, mut in_b) = crate::outbound::channel();
+        slot.conns.insert(a, (1, out_a));
+        slot.conns.insert(b, (2, out_b));
+        let msg = ServerMsg::InviteToken { token: "x".repeat(1000) };
+        slot.apply(vec![Effect::Broadcast { msg }]);
+        let (got_a, got_b) = (in_a.recv().await.unwrap(), in_b.recv().await.unwrap());
+        assert_eq!(got_a.text().as_str().as_ptr(), got_b.text().as_str().as_ptr());
+    }
+
     #[test]
     fn a_full_queue_disconnects_its_participant() {
         let config = RoomConfig {
@@ -731,7 +764,7 @@ mod tests {
         let pid = room.join(0, request).unwrap().participant_id;
         let tokens = SharedTokens { host: "h".into(), invite: Arc::new(RwLock::new("i".into())) };
         let mut slot = RoomSlot::new(room, PathBuf::new(), tokens);
-        let (out, _unread) = mpsc::channel(2);
+        let (out, _unread) = crate::outbound::with_limits(2, crate::outbound::MAX_BYTES);
         slot.conns.insert(pid, (1, out));
         let msg = ServerMsg::InviteToken { token: "x".into() };
         slot.apply((0..3).map(|_| Effect::Broadcast { msg: msg.clone() }).collect());

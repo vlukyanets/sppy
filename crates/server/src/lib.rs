@@ -7,6 +7,7 @@ mod http;
 mod hub;
 pub mod library;
 mod media;
+mod outbound;
 pub mod paths;
 mod persist;
 mod rate;

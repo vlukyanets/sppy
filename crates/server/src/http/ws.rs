@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use sppy_proto::{
     ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, decode_client, encode,
 };
-use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, oneshot};
 use tokio::time::Instant;
 
 use super::AppState;
@@ -125,7 +125,7 @@ async fn connection(
     }
 
     let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
-    let (out_tx, mut out_rx) = mpsc::channel(crate::hub::OUTBOUND_QUEUE);
+    let (out_tx, mut out_rx) = crate::outbound::channel();
     let (reply_tx, reply_rx) = oneshot::channel();
     let join = HubInput::Join { auth, nickname, conn_id, out: out_tx, reply: reply_tx };
     if state.hub.send(join).is_err() {
@@ -156,8 +156,9 @@ async fn connection(
         tokio::select! {
             out = out_rx.recv() => match out {
                 Some(msg) => {
-                    let closing = matches!(msg, ServerMsg::Closing { .. });
-                    if !send_within(&mut sink, &msg, ping_timeout).await {
+                    let closing = msg.is_closing();
+                    let sent = sink.send(Message::Text(msg.text().clone()));
+                    if !tokio::time::timeout(ping_timeout, sent).await.is_ok_and(|r| r.is_ok()) {
                         tracing::info!(room = seat.room, participant = seat.pid.0, "not reading; disconnecting");
                         break;
                     }
