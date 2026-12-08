@@ -30,11 +30,14 @@ const ROOMS_LOOKUP_MS: u64 = 1_000;
 use crate::outbound::Encoded;
 pub use crate::outbound::Outbound;
 
-/// A participant of one of the rooms: the room's index in the hub, and their id there.
+/// A participant of one of the rooms on one connection: the room's index in the hub, their
+/// id there, and the connection. After a resume on another connection, the old one's last
+/// messages may still come; they are not the participant's any more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seat {
     pub room: usize,
     pub pid: ParticipantId,
+    pub conn: u64,
 }
 
 /// The main room: the first, always there.
@@ -54,7 +57,6 @@ pub enum HubInput {
     },
     Disconnected {
         seat: Seat,
-        conn_id: u64,
     },
     /// The connection sent something the server could not read and was closed.
     ProtocolError {
@@ -138,6 +140,11 @@ impl RoomSlot {
 
     fn invite(&self) -> String {
         self.tokens.invite.read().expect("invite lock").clone()
+    }
+
+    /// Whether `seat`'s connection is still its participant's.
+    fn holds(&self, seat: Seat) -> bool {
+        self.conns.get(&seat.pid).is_some_and(|(conn, _)| *conn == seat.conn)
     }
 
     fn hosts(&self) -> Vec<ParticipantId> {
@@ -373,7 +380,7 @@ impl Hub {
             HubInput::Join { auth, nickname, conn_id, out, reply } => {
                 match self.join(now, auth, nickname) {
                     Ok((room, Joined { participant_id, effects })) => {
-                        let seat = Seat { room, pid: participant_id };
+                        let seat = Seat { room, pid: participant_id, conn: conn_id };
                         let slot = &mut self.slots[room];
                         // A resumed participant may still have a stale connection: replace it.
                         slot.conns.insert(participant_id, (conn_id, out));
@@ -398,7 +405,7 @@ impl Hub {
             }
             HubInput::Msg { seat, msg } => {
                 let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if !slot.conns.contains_key(&seat.pid) {
+                if !slot.holds(seat) {
                     return;
                 }
                 let pid = seat.pid;
@@ -455,6 +462,9 @@ impl Hub {
             }
             HubInput::ProtocolError { seat } => {
                 let Some(slot) = self.slots.get_mut(seat.room) else { return };
+                if !slot.holds(seat) {
+                    return;
+                }
                 let effects = slot.room.protocol_error(now, seat.pid);
                 if !effects.is_empty() {
                     tracing::warn!(
@@ -466,9 +476,9 @@ impl Hub {
                 }
                 slot.apply(effects);
             }
-            HubInput::Disconnected { seat, conn_id } => {
+            HubInput::Disconnected { seat } => {
                 let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if slot.conns.get(&seat.pid).is_some_and(|(id, _)| *id == conn_id) {
+                if slot.holds(seat) {
                     slot.conns.remove(&seat.pid);
                     let effects = slot.room.disconnected(now, seat.pid);
                     slot.apply(effects);
@@ -476,6 +486,9 @@ impl Hub {
             }
             HubInput::Bye { seat } => {
                 let Some(slot) = self.slots.get_mut(seat.room) else { return };
+                if !slot.holds(seat) {
+                    return;
+                }
                 slot.conns.remove(&seat.pid);
                 let effects = slot.room.leave(now, seat.pid);
                 slot.apply(effects);
@@ -747,6 +760,78 @@ mod tests {
         slot.apply(vec![Effect::Broadcast { msg }]);
         let (got_a, got_b) = (in_a.recv().await.unwrap(), in_b.recv().await.unwrap());
         assert_eq!(got_a.text().as_str().as_ptr(), got_b.text().as_str().as_ptr());
+    }
+
+    /// What a connection left behind when its participant came back on another one (its
+    /// last messages may reach the hub after that) is not taken as theirs.
+    #[tokio::test]
+    async fn a_replaced_connection_no_longer_speaks_for_its_participant() {
+        let config = RoomConfig {
+            room_id: RoomId::main(),
+            max_participants: 8,
+            resume_grace_ms: 60_000,
+            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+            motd: None,
+        };
+        let tokens = SharedTokens { host: "h".into(), invite: Arc::new(RwLock::new("i".into())) };
+        let slot = RoomSlot::new(Room::new(config.clone()), PathBuf::new(), tokens);
+        let folders = Folders {
+            roots: Vec::new(),
+            editable: false,
+            adding: Adding::NoMediaRoot,
+            config_file: None,
+            hash_delay_ms: 0,
+        };
+        let (self_tx, _self_rx) = mpsc::unbounded_channel();
+        let mut hub = Hub::new(
+            vec![slot],
+            ServerClock::new(),
+            PathBuf::new(),
+            config,
+            Arc::default(),
+            folders,
+            self_tx,
+        );
+        let mut enter = |auth: Auth, conn_id: u64| {
+            let (out, rx) = crate::outbound::channel();
+            let (reply, seat) = oneshot::channel();
+            let nickname = "a".to_owned();
+            hub.handle(HubInput::Join { auth, nickname, conn_id, out, reply });
+            (seat, rx)
+        };
+        let (old, mut old_rx) = enter(Auth::Invite { token: "i".into() }, 1);
+        let old = old.await.unwrap().unwrap();
+        let session_token = loop {
+            let sent = old_rx.recv().await.unwrap();
+            if let Ok(ServerMsg::Welcome(w)) = sppy_proto::decode_server(sent.text().as_str()) {
+                break w.session_token;
+            }
+        };
+        let (new, mut new_rx) = enter(Auth::Resume { session_token }, 2);
+        assert_eq!(new.await.unwrap().unwrap().pid, old.pid);
+        // Whatever is waiting for it now.
+        async fn waiting(rx: &mut crate::outbound::Inbound) -> Vec<ServerMsg> {
+            let mut out = Vec::new();
+            let soon = std::time::Duration::from_millis(10);
+            while let Ok(Some(sent)) = tokio::time::timeout(soon, rx.recv()).await {
+                out.push(sppy_proto::decode_server(sent.text().as_str()).unwrap());
+            }
+            out
+        }
+        waiting(&mut new_rx).await;
+
+        hub.handle(HubInput::Msg { seat: old, msg: ClientMsg::Chat { text: "stale".into() } });
+        hub.handle(HubInput::Bye { seat: old });
+        hub.handle(HubInput::ProtocolError { seat: old });
+
+        let chat = waiting(&mut new_rx).await;
+        assert!(
+            !chat.iter().any(|m| matches!(m, ServerMsg::Event(sppy_proto::Event::Chat(_)))),
+            "{chat:?}"
+        );
+        let me = hub.slots[MAIN].room.state().participants.into_iter().find(|p| p.id == old.pid);
+        assert!(me.is_some_and(|p| p.connected), "still in, on the new connection");
+        assert!(hub.slots[MAIN].conns.contains_key(&old.pid));
     }
 
     #[test]

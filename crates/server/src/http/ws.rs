@@ -177,6 +177,6 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
         }
     }
     if !said_bye {
-        let _ = state.hub.send(HubInput::Disconnected { seat, conn_id });
+        let _ = state.hub.send(HubInput::Disconnected { seat });
     }
 }
