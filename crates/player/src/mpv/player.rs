@@ -468,11 +468,44 @@ impl Player for MpvPlayer {
     }
 
     async fn osd(&mut self, text: &str, duration_ms: u64) -> PlayerResult {
-        self.cmd(vec![json!("show-text"), json!(text), json!(duration_ms)]).await
+        self.cmd(osd_command(text, duration_ms)).await
     }
 
     async fn next_event(&mut self) -> Option<PlayerEvent> {
         self.events.recv().await
+    }
+}
+
+/// `show-text` of `text` as it is. The texts come from others (chat, nicknames, titles):
+/// mpv would expand `${path}` in them (the media URL, local paths) and `${osd-ass-cc/0}`
+/// would turn on ASS markup; `$>` turns expansion off for the rest of the string.
+fn osd_command(text: &str, duration_ms: u64) -> Vec<Value> {
+    vec![json!("show-text"), json!(format!("$>{text}")), json!(duration_ms)]
+}
+
+#[cfg(test)]
+mod osd_tests {
+    use super::*;
+
+    /// What mpv makes of the text `osd` shows: the text itself, nothing expanded.
+    #[tokio::test]
+    async fn osd_text_is_shown_without_property_expansion() {
+        let available = std::process::Command::new("mpv")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !available {
+            eprintln!("mpv not found, skipping");
+            return;
+        }
+        let cfg = MpvConfig { headless: true, ..MpvConfig::default() };
+        let p = MpvPlayer::launch(&cfg).await.expect("launch mpv");
+        for text in ["${path} ${mpv-version}", "${osd-ass-cc/0}{\\an5}fake", "$$ $> 100%"] {
+            let shown = osd_command(text, 1000).remove(1);
+            let expanded = p.ipc.command(vec![json!("expand-text"), shown]).await.unwrap();
+            assert_eq!(expanded, json!(text));
+        }
+        p.quit().await;
     }
 }
 
