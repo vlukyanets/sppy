@@ -73,6 +73,7 @@ fn job(id: &str, url: String, dest: PathBuf) -> DownloadJob {
         dest,
         subs: vec![],
         total_hint: None,
+        hash: None,
         max_bytes: u64::MAX,
     }
 }
@@ -252,6 +253,27 @@ async fn refuses_a_size_other_than_the_fingerprint_says() {
     let (last, _) = until_final(&mut rx).await;
     assert_eq!(last, DownloadEvent::Failed { file_id: FileId("a".into()), attempts: 1 });
     assert!(!dir.path().join("a").exists());
+}
+
+/// A part left from what the file held before (the host replaced it) is not finished with
+/// the new content into a mix of both: the fingerprint tells, and the file is fetched
+/// afresh.
+#[tokio::test]
+async fn a_part_of_what_the_file_held_before_is_not_finished_into_a_mix() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = content(200_000);
+    let (addr, srv) = start(dir.path(), &data, 0).await;
+    let fingerprint = sppy_common::media::fingerprint(&srv.file).unwrap();
+    let dest = dir.path().join("a");
+    std::fs::write(sppy_client_core::download::part_path(&dest), vec![9u8; 80_000]).unwrap();
+    let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
+    let mut j = job("a", format!("http://{addr}/f"), dest.clone());
+    j.total_hint = Some(fingerprint.size);
+    j.hash = Some(fingerprint.hash);
+    dl.enqueue(j, Priority::Current);
+    let (last, _) = until_final(&mut rx).await;
+    assert!(matches!(last, DownloadEvent::Done { .. }), "{last:?}");
+    assert_eq!(std::fs::read(&dest).unwrap(), data, "fetched afresh, not a mix");
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use sppy_proto::FileId;
+use sppy_proto::{FileId, Fingerprint};
 
 use crate::download::part_path;
 
@@ -43,6 +43,28 @@ impl MediaCache {
     pub fn complete(&self, id: &FileId) -> Option<PathBuf> {
         let p = self.path_for(id)?;
         (p.is_file() && !part_path(&p).exists()).then_some(p)
+    }
+
+    /// The cached file, if fully downloaded and, when `fingerprint` is known, the file it
+    /// describes. The id says only where the server keeps the file: one cached under it
+    /// may hold what the file held before the host replaced it, or come from another
+    /// server with a folder of the same name. Such a file is removed.
+    pub fn complete_matching(
+        &self,
+        id: &FileId,
+        fingerprint: Option<&Fingerprint>,
+    ) -> Option<PathBuf> {
+        let p = self.complete(id)?;
+        let Some(want) = fingerprint else { return Some(p) };
+        match sppy_common::media::fingerprint(&p) {
+            Ok(got) if got == *want => Some(p),
+            Ok(_) => {
+                tracing::info!("the cached {} is not the server's file any more", id.0);
+                let _ = std::fs::remove_file(&p);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// Mark an entry as just used.
@@ -131,6 +153,21 @@ mod tests {
 
     fn ids(set: &[&str]) -> HashSet<FileId> {
         set.iter().map(|s| FileId((*s).into())).collect()
+    }
+
+    #[test]
+    fn a_cached_file_counts_only_if_it_is_the_fingerprinted_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(dir.path().to_owned(), u64::MAX);
+        let id = FileId("0123456789abcdef".into());
+        let path = cache.path_for(&id).unwrap();
+        std::fs::write(&path, b"the server's file").unwrap();
+        let right = sppy_common::media::fingerprint(&path).unwrap();
+        assert_eq!(cache.complete_matching(&id, Some(&right)), Some(path.clone()));
+        assert_eq!(cache.complete_matching(&id, None), Some(path.clone()), "nothing to check");
+        let other = Fingerprint { hash: "0".repeat(64), ..right };
+        assert_eq!(cache.complete_matching(&id, Some(&other)), None);
+        assert!(!path.exists(), "removed");
     }
 
     #[test]

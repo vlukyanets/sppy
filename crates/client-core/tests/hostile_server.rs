@@ -387,6 +387,53 @@ async fn a_subtitle_that_never_comes_does_not_freeze_the_client() {
         .await;
 }
 
+/// A file in the cache under the item's id but with other content (the host replaced the
+/// file, or another server has a folder of the same name) is not played as the item.
+#[tokio::test]
+async fn a_cached_file_with_other_content_is_not_played() {
+    let movie =
+        Item { subtitles: vec![], added_by: ParticipantId(1), ..item(1, "0123456789abcdef", "") };
+    let welcome = ServerMsg::Welcome(Welcome {
+        participant_id: ParticipantId(1),
+        session_token: "s".into(),
+        is_host: true,
+        server_time_ms: 1_000_000,
+        room: room(),
+        playlist: vec![movie.clone()],
+        playback: playback(Some(1), 0, 1_000_000, 1.0),
+        chat_history: vec![],
+        motd: None,
+    });
+    let (address, _fake) = start_fake(welcome, vec![]).await;
+    let cache = tempfile::tempdir().unwrap();
+    let cached = cache.path().join("media/0123456789abcdef");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    // The size the fingerprint gives, but not its content.
+    let size = movie.fingerprint.as_ref().unwrap().size as usize;
+    std::fs::write(&cached, vec![7u8; size]).unwrap();
+    let config = ClientConfig {
+        nickname: "me".into(),
+        mode: DeliveryMode::Stream,
+        cache_dir: Some(cache.path().to_owned()),
+        ..Default::default()
+    };
+    let launcher = FakeLauncher::new(FakeConfig::default());
+    let handle = spawn_client(config, launcher.clone());
+    handle.commands.send(UiCommand::Connect { address, nickname: "me".into() }).unwrap();
+    let loaded = || {
+        launcher.remote().and_then(|r| {
+            r.commands().into_iter().find_map(|c| match c {
+                sppy_player::fake::FakeCmd::Load(source) => Some(source),
+                _ => None,
+            })
+        })
+    };
+    eventually("the item is opened", 10, || loaded().is_some()).await;
+    let source = loaded().unwrap();
+    assert_ne!(source, sppy_player::MediaSource::Path(cached.clone()), "the wrong file");
+    assert!(!cached.exists(), "and it is thrown away");
+}
+
 /// The server could not read something this app sent: the user is told what to check,
 /// not just "protocol error".
 #[tokio::test]

@@ -923,6 +923,7 @@ impl<L: PlayerLauncher> Session<L> {
             dest,
             subs,
             total_hint: item.fingerprint.as_ref().map(|f| f.size),
+            hash: item.fingerprint.as_ref().map(|f| f.hash.clone()),
             max_bytes: self.cache_limit_bytes(),
         })
     }
@@ -976,7 +977,7 @@ impl<L: PlayerLauncher> Session<L> {
         }
         if let Source::File { file_id } = &item.source {
             // Spec §7.1: local copy, then a completed cache entry, then the delivery mode.
-            if let Some(path) = self.cache.complete(file_id)
+            if let Some(path) = self.cache.complete_matching(file_id, item.fingerprint.as_ref())
                 && let Some((_, subs)) = self.cache_paths(file_id, item)
             {
                 self.cache.touch(file_id);

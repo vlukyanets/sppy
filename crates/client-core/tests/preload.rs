@@ -26,6 +26,14 @@ async fn media_server(dir: &Path, media: &Path) -> ServerHandle {
     start_server(dir, cfg).await
 }
 
+/// A server with the movie, which is complete in the cache already.
+async fn cached_only(dir: &Path, media: &Path, cache: &Path) -> ServerHandle {
+    let server = media_server(dir, media).await;
+    std::fs::create_dir_all(cache.join("media")).unwrap();
+    std::fs::write(cache.join("media").join(&movie().0), data()).unwrap();
+    server
+}
+
 fn preload_config(cache: &Path) -> ClientConfig {
     ClientConfig {
         nickname: "host".into(),
@@ -75,13 +83,11 @@ async fn preload_mode_loads_local_file_after_download() {
 async fn preload_uses_completed_cache_entry() {
     let (dir, media, cache) =
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let server = media_server(dir.path(), media.path()).await;
-    std::fs::create_dir_all(cache.path().join("media")).unwrap();
-    std::fs::write(cache.path().join("media").join(&movie().0), b"cached").unwrap();
+    let server = cached_only(dir.path(), media.path(), cache.path()).await;
     let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
     eventually("cached file loaded", 5, || loaded_path(&h).is_some()).await;
-    assert_eq!(std::fs::read(loaded_path(&h).unwrap()).unwrap(), b"cached");
+    assert_eq!(std::fs::read(loaded_path(&h).unwrap()).unwrap(), data());
     server.shutdown().await;
 }
 
@@ -154,12 +160,11 @@ async fn prefetches_next_item_and_clear_cache_keeps_playlist_files() {
 async fn stream_mode_uses_a_completed_cache_entry() {
     let (dir, media, cache) =
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let server = media_server(dir.path(), media.path()).await;
-    std::fs::create_dir_all(cache.path().join("media")).unwrap();
-    std::fs::write(cache.path().join("media").join(&movie().0), b"cached").unwrap();
+    let server = cached_only(dir.path(), media.path(), cache.path()).await;
     let config = ClientConfig { mode: DeliveryMode::Stream, ..preload_config(cache.path()) };
     let h = host_with(&server, FakeConfig::default(), config).await;
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
     eventually("cached file loaded", 5, || loaded_path(&h).is_some()).await;
+    assert_eq!(loaded_path(&h).unwrap(), cache.path().join("media").join(&movie().0));
     server.shutdown().await;
 }

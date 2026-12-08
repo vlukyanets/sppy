@@ -32,6 +32,8 @@ pub struct DownloadJob {
     pub subs: Vec<(String, PathBuf)>,
     /// The size the fingerprint promises: a server announcing another size is refused.
     pub total_hint: Option<u64>,
+    /// The fingerprint's hash: the finished file must have it.
+    pub hash: Option<String>,
     /// No single file may be bigger (the cache limit).
     pub max_bytes: u64,
 }
@@ -285,7 +287,7 @@ async fn download_once(
         }
         StatusCode::RANGE_NOT_SATISFIABLE if content_range_total(&resp) == Some(have) => {
             // The part file is already complete.
-            tokio::fs::rename(&part, &job.dest).await.map_err(|e| e.to_string())?;
+            finish(&part, job).await?;
             let _ = ev_tx.send(DownloadEvent::Progress {
                 file_id: job.file_id.clone(),
                 bytes: have,
@@ -339,8 +341,27 @@ async fn download_once(
     if bytes != total {
         return Err(format!("incomplete download: {bytes} of {total} bytes").into());
     }
-    tokio::fs::rename(&part, &job.dest).await.map_err(|e| e.to_string())?;
+    finish(&part, job).await?;
     let _ = ev_tx.send(DownloadEvent::Progress { file_id: job.file_id.clone(), bytes, total });
+    Ok(())
+}
+
+/// Moves the finished part into place if it is the file the fingerprint describes. One
+/// that is not (a part left from what the file held before the host replaced it, finished
+/// with the new content) is removed, and the next try starts afresh.
+async fn finish(part: &Path, job: &DownloadJob) -> Result<(), Failure> {
+    if let Some(hash) = &job.hash {
+        let path = part.to_owned();
+        let got = tokio::task::spawn_blocking(move || sppy_common::media::fingerprint(&path))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        if &got.hash != hash {
+            let _ = tokio::fs::remove_file(part).await;
+            return Err("the file is not the one the server lists".to_owned().into());
+        }
+    }
+    tokio::fs::rename(part, &job.dest).await.map_err(|e| e.to_string())?;
     Ok(())
 }
 
