@@ -953,6 +953,32 @@ mod status {
         assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "a smaller one changes nothing");
     }
 
+    /// A player names a library file after its URL, which carries the session token;
+    /// everyone sees a participant's status, so only a link's title is kept.
+    #[test]
+    fn a_player_title_of_a_library_file_reaches_nobody() {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        r.set_library(0, vec![file_info("a")]);
+        add(&mut r, 0, h, vec![file_src("a"), Source::Url { url: "https://x.org/u".into() }], None);
+        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        let leaky = || MediaStatus::Ready {
+            duration_ms: Some(60_000),
+            title: Some("a?t=SECRET-SESSION-TOKEN".into()),
+        };
+        status(&mut r, 0, g, 1, leaky());
+        assert_eq!(
+            participant(&r, g).unwrap().status,
+            MediaStatus::Ready { duration_ms: Some(60_000), title: None }
+        );
+        assert_eq!(r.playlist()[0].title, "a.mkv");
+        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(2) });
+        let titled = MediaStatus::Ready { duration_ms: None, title: Some("Clip".into()) };
+        status(&mut r, 0, g, 2, titled.clone());
+        assert_eq!(participant(&r, g).unwrap().status, titled, "a link keeps its title");
+    }
+
     #[test]
     fn item_ended_advances() {
         let (mut r, h, g) = playing_room();

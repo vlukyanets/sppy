@@ -44,7 +44,18 @@ impl Room {
         if self.playback.item_id != Some(item_id) {
             return Vec::new();
         }
-        let status = bounded(status);
+        let mut status = bounded(status);
+        // Only a link's title is the player's to tell: a library file has its own, and
+        // the player names it after its URL, which carries the participant's token.
+        let is_link = self
+            .playlist
+            .iter()
+            .any(|i| i.item_id == item_id && matches!(i.source, Source::Url { .. }));
+        if let MediaStatus::Ready { title, .. } = &mut status
+            && !is_link
+        {
+            *title = None;
+        }
         let was_active = self.is_active(pid);
         let Some(m) = self.member_mut(pid) else {
             return Vec::new();
