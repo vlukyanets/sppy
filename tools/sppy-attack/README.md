@@ -65,5 +65,6 @@ Join the `sppys://127.0.0.1:18799/any-token#<pin>` link it prints (it makes a ce
 of its own at every start) from the app. The fake server answers with a
 welcome full of tricky values, then sends links the player could read differently, paths
 up, a 1 MB chat line, lines that pass for two people, unknown and broken messages, a
-library a thousand folders deep. The app should not crash or hang, should ask before
+library a thousand folders deep, positions past 2^63 ms; then it answers pings with a
+clock past 2^63 ms. The app should not crash or hang, should ask before
 opening any of the links and refuse the ones that are not plain http(s).

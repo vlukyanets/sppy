@@ -68,10 +68,14 @@ fn room() -> RoomState {
     }
 }
 
+/// A time or position past 2^63 ms: `as i64` makes it negative, and a difference with it
+/// overflows.
+const FAR_MS: u64 = (1 << 63) + 12_345;
+
 fn playback(item: u64) -> PlaybackState {
     PlaybackState {
         item_id: Some(ItemId(item)),
-        position_ms: u64::MAX / 2,
+        position_ms: FAR_MS,
         at_server_ms: 0,
         paused: false,
         speed: 1e300,
@@ -206,12 +210,12 @@ async fn treat(
             return Ok(());
         }
     }
-    println!("[{peer}] script done; answering pings so the app stays connected");
+    println!("[{peer}] script done; answering pings with a clock past 2^63 ms");
     while let Some(Ok(m)) = ws.next().await {
         if let Message::Text(t) = m
             && let Ok(ClientMsg::Ping { client_time_ms }) = decode_client(t.as_str())
         {
-            let pong = ServerMsg::Pong { client_time_ms, server_time_ms: 1 };
+            let pong = ServerMsg::Pong { client_time_ms, server_time_ms: FAR_MS };
             if ws.send(Message::text(encode(&pong))).await.is_err() {
                 break;
             }
