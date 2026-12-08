@@ -1,7 +1,7 @@
 //! Reaching the server the way an attacker would: raw TCP, TLS that takes any certificate
 //! (it is our own server; the pin is not the point here), WebSocket, joining a room.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -83,13 +83,16 @@ pub struct Target {
     pub secure: bool,
     /// The token in the link given with `--link`.
     pub token: String,
+    /// The sessions of everyone [`Target::join`] let in: an attack's connections that the
+    /// server cut keep their places a while, which [`Target::free_places`] gives back.
+    joined: Arc<Mutex<Vec<String>>>,
 }
 
 impl Target {
     pub fn parse(link: &str) -> Result<Target> {
         let addr = sppy_common::link::parse_address(link).map_err(|e| anyhow!("{link}: {e}"))?;
         let token = addr.token.clone().ok_or_else(|| anyhow!("the link has no token"))?;
-        Ok(Target { addr, secure: true, token })
+        Ok(Target { addr, secure: true, token, joined: Arc::default() })
     }
 
     pub fn host_port(&self) -> String {
@@ -144,8 +147,25 @@ impl Target {
     pub async fn join(&self, nickname: &str) -> Result<(Ws, Welcome)> {
         let auth = Auth::Invite { token: self.token.clone() };
         match self.hello(auth, nickname).await? {
-            (ws, ServerMsg::Welcome(w)) => Ok((ws, w)),
+            (ws, ServerMsg::Welcome(w)) => {
+                self.joined.lock().expect("joined").push(w.session_token.clone());
+                Ok((ws, w))
+            }
             (_, other) => bail!("not let in: {other:?}"),
+        }
+    }
+
+    /// Come back with each session [`Target::join`] gave and leave for good, so that the next
+    /// attack finds the room as empty as the last one did. A session that has left already
+    /// is refused, which is fine.
+    pub async fn free_places(&self) {
+        let sessions = std::mem::take(&mut *self.joined.lock().expect("joined"));
+        for session_token in sessions {
+            if let Ok((ws, ServerMsg::Welcome(_))) =
+                self.hello(Auth::Resume { session_token }, "x").await
+            {
+                leave(ws).await;
+            }
         }
     }
 

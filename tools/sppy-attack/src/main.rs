@@ -120,11 +120,13 @@ enum Attack {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let target = |link: &str| net::Target::parse(link);
-    let one = |r: Result<Report>| -> Vec<Report> {
+    let mut not_run = 0;
+    let mut one = |r: Result<Report>| -> Vec<Report> {
         match r {
             Ok(r) => vec![r],
             Err(e) => {
                 println!("   could not run it: {e:#}");
+                not_run += 1;
                 Vec::new()
             }
         }
@@ -136,27 +138,49 @@ async fn main() -> Result<()> {
             let host = host_link.as_deref().map(target).transpose()?;
             let mut all = Vec::new();
             all.extend(one(server::plain(&t).await));
+            t.free_places().await;
             all.extend(one(server::tokens(&t, 200).await));
+            t.free_places().await;
             all.extend(one(server::hello_fuzz(&t).await));
+            t.free_places().await;
             all.extend(one(server::garbage(&t).await));
+            t.free_places().await;
             all.extend(one(server::flood(&t).await));
+            t.free_places().await;
             all.extend(one(server::amplify(&t).await));
+            t.free_places().await;
             all.extend(one(server::playlist(&t).await));
+            t.free_places().await;
             all.extend(one(server::spoof(&t).await));
+            t.free_places().await;
             all.extend(one(server::lag(&t, host.as_ref()).await));
+            t.free_places().await;
             all.extend(one(server::media(&t).await));
+            t.free_places().await;
             all.extend(one(room::resume(&t).await));
+            t.free_places().await;
             all.extend(one(room::privilege(&t).await));
+            t.free_places().await;
             all.extend(one(room::values(&t).await));
+            t.free_places().await;
             all.extend(one(room::titles(&t).await));
+            t.free_places().await;
             all.extend(one(room::seek_storm(&t).await));
+            t.free_places().await;
             all.extend(one(room::big_playlist(&t).await));
+            t.free_places().await;
             all.extend(one(transport::frames(&t).await));
+            t.free_places().await;
             all.extend(one(transport::hub_stall(&t, 8).await));
+            t.free_places().await;
             all.extend(one(server::pending(&t, 40).await));
+            t.free_places().await;
             all.extend(one(server::slowloris(&t, 100).await));
+            t.free_places().await;
             all.extend(one(server::conn_flood(&t, 300).await));
+            t.free_places().await;
             all.extend(one(transport::crowd(&t, 30, 20).await));
+            t.free_places().await;
             all
         }
         Attack::ConnFlood { link, count } => one(server::conn_flood(&target(&link)?, count).await),
@@ -198,9 +222,15 @@ async fn main() -> Result<()> {
         };
         println!("   [{tag}] {:<12} {}", r.name, r.summary);
     }
+    if not_run > 0 {
+        println!("   {not_run} could not run: see above");
+    }
     let weak = reports.iter().filter(|r| r.verdict == Verdict::Weak).count();
     if weak > 0 {
         std::process::exit(1);
+    }
+    if not_run > 0 {
+        std::process::exit(2);
     }
     Ok(())
 }

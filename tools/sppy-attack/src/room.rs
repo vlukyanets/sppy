@@ -654,6 +654,9 @@ pub async fn seek_storm(t: &Target) -> Result<Report> {
     let _ = collect(&mut watcher, Duration::from_millis(500)).await;
     let sent = 150;
     let start = Instant::now();
+    // The seeker reads its answers as it goes, as a client does: one that does not is let
+    // go for that, which is another check (big-playlist).
+    let mut mine = Vec::new();
     for i in 0..sent {
         let msg = match i % 3 {
             0 => ClientMsg::Seek { req_id: i, position_ms: u64::from(i) * 7_000 },
@@ -663,11 +666,12 @@ pub async fn seek_storm(t: &Target) -> Result<Report> {
         if send(&mut ws, &msg).await.is_err() {
             break;
         }
+        mine.extend(collect(&mut ws, Duration::from_millis(1)).await);
     }
     let seen = collect(&mut watcher, Duration::from_secs(3)).await;
     let moved = seen.iter().filter(|m| matches!(m, ServerMsg::Playback(_))).count();
     let notices = seen.iter().filter(|m| matches!(m, ServerMsg::Event(_))).count();
-    let mine = collect(&mut ws, Duration::from_millis(300)).await;
+    mine.extend(collect(&mut ws, Duration::from_millis(300)).await);
     let refused = mine.iter().filter(|m| matches!(m, ServerMsg::Denied { .. })).count();
     r.line(format!(
         "{sent} commands in {:.2} s: {refused} refused; the watcher's player was moved {moved} times, with {notices} notices",

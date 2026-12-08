@@ -138,6 +138,7 @@ async fn closed_within(s: &mut Box<dyn Stream>, wait: Duration) -> bool {
 pub async fn frames(t: &Target) -> Result<Report> {
     let mut r = Report::new("frames", "WebSocket frames written by hand");
     let mut kept = Vec::new();
+    let mut not_run = 0;
     // Frames after which the server must close the connection.
     let closing: Vec<(&str, Vec<u8>)> = vec![
         ("a frame that says it is 4 EiB long", {
@@ -172,6 +173,7 @@ pub async fn frames(t: &Target) -> Result<Report> {
             Ok(joined) => joined,
             Err(e) => {
                 r.line(format!("{what}: could not join first ({e})"));
+                not_run += 1;
                 continue;
             }
         };
@@ -210,7 +212,10 @@ pub async fn frames(t: &Target) -> Result<Report> {
             drop(s);
             free_place(t, token).await;
         }
-        Err(e) => r.line(format!("a proper message: could not join first ({e})")),
+        Err(e) => {
+            r.line(format!("a proper message: could not join first ({e})"));
+            not_run += 1;
+        }
     }
     // Legal, only costly: a small message in 200 000 one-byte fragments.
     match raw_join(t, "frames-tiny").await {
@@ -253,12 +258,17 @@ pub async fn frames(t: &Target) -> Result<Report> {
             drop(s);
             free_place(t, token).await;
         }
-        Err(e) => r.line(format!("one-byte fragments: could not join first ({e})")),
+        Err(e) => {
+            r.line(format!("one-byte fragments: could not join first ({e})"));
+            not_run += 1;
+        }
     }
-    if kept.is_empty() {
-        r.ok("every odd frame cost its own connection");
-    } else {
+    if !kept.is_empty() {
         r.weak(format!("the server put up with: {}", kept.join(", ")));
+    } else if not_run > 0 {
+        r.info(format!("{not_run} of the checks could not join, so they prove nothing"));
+    } else {
+        r.ok("every odd frame cost its own connection");
     }
     Ok(r)
 }

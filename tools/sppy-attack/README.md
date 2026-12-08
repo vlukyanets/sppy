@@ -21,7 +21,7 @@ sppy-attack all 'sppys://host:8740/<invite>#<pin>' --host-link 'sppys://host:874
 ```
 
 `all` runs each attack below and ends with a summary; it exits with 1 if any found a
-weakness. One at a time: `sppy-attack <attack> <link>`.
+weakness, and with 2 if any could not run (the room full, say). One at a time: `sppy-attack <attack> <link>`.
 
 | Attack | What it does | Expected |
 |---|---|---|
@@ -51,9 +51,9 @@ weakness. One at a time: `sppy-attack <attack> <link>`.
 `lag` and `media` add a file of the server's library to the playlist (they need one shared
 folder with a video), and `lag` presses Play. `values`, `titles`, `seek-storm` and
 `big-playlist` add links of their own and take them out again; `titles` also uses a
-library file when there is one. An attack whose connection the server cuts comes back
-with its session token and leaves, so that the room does not fill up with places kept
-for a comeback.
+library file when there is one. The server keeps the place of a participant it cut off
+for a while; after each attack, `all` comes back with every session the attack opened
+and leaves, so that the next one finds the room empty.
 
 ## Against the app
 
