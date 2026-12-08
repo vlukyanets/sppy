@@ -740,8 +740,6 @@ mod tests {
     use super::*;
     use sppy_proto::{RoomId, RoomSettings};
 
-    /// A participant whose messages pile up unread is let go: the room counts it as
-    /// disconnected (it may resume), and its queue no longer grows.
     #[tokio::test]
     async fn a_broadcast_is_encoded_once_for_everyone() {
         let config = RoomConfig {
@@ -845,6 +843,8 @@ mod tests {
         assert!(hub.slots[MAIN].conns.contains_key(&old.pid));
     }
 
+    /// A participant whose messages pile up unread is let go: the room counts it as
+    /// disconnected (it may resume), and its queue no longer grows.
     #[test]
     fn a_full_queue_disconnects_its_participant() {
         let config = RoomConfig {

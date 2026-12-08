@@ -26,8 +26,8 @@ stall_hold_secs = 10
 resume_buffer_secs = 10
 
 # Connections with a token one address may have open at once (a participant needs a
-# few; 32 more may still be on their way in); 0 = no limit. Behind a proxy everyone
-# comes from the proxy's address: set 0 there.
+# few; as many more, but at most 32, may still be on their way in); 0 = no limit. Behind
+# a proxy everyone comes from the proxy's address: set 0 there.
 max_connections_per_ip = 64
 
 # Shown in the chat of everyone who joins, in every room.

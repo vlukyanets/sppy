@@ -34,9 +34,9 @@ pub struct ServerConfig {
     /// Shown to everyone who joins, in their chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub motd: Option<String>,
-    /// Connections with a token one address may have open at once (32 more may still be
-    /// on their way in); 0 = no limit, for those either (behind a proxy, all come from
-    /// the proxy's address).
+    /// Connections with a token one address may have open at once (as many more, but at
+    /// most 32, may still be on their way in); 0 = no limit, for those either (behind a
+    /// proxy, all come from the proxy's address).
     pub max_connections_per_ip: usize,
     /// Undocumented; tests delay the background fingerprint pass with it.
     #[doc(hidden)]
