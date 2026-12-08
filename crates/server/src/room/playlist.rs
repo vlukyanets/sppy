@@ -250,7 +250,9 @@ impl Room {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         };
         item.watched = watched;
-        vec![self.broadcast_playlist(), Effect::Persist]
+        let mut effects: Vec<Effect> = self.broadcast_item(item_id).into_iter().collect();
+        effects.push(Effect::Persist);
+        effects
     }
 
     pub(super) fn set_repeat(

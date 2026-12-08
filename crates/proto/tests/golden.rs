@@ -173,6 +173,7 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
         ("Playback", ServerMsg::Playback(playback())),
         ("Room", ServerMsg::Room(room())),
         ("Playlist", ServerMsg::Playlist { items: vec![item()] }),
+        ("ItemChanged", ServerMsg::ItemChanged { item: item() }),
         (
             "ProgressBatch",
             ServerMsg::ProgressBatch {

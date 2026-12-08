@@ -308,6 +308,11 @@ pub enum ServerMsg {
     Playlist {
         items: Vec<Item>,
     },
+    /// One item's details changed (its length, title or watched mark), not its place: the
+    /// item alone, instead of the whole playlist.
+    ItemChanged {
+        item: Item,
+    },
     ProgressBatch {
         entries: Vec<ProgressEntry>,
     },

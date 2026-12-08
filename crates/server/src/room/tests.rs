@@ -985,9 +985,15 @@ mod status {
             let report = MediaStatus::Ready { duration_ms: Some(60_000 + n), title: None };
             status(&mut r, 0, g, 1, report);
             let effects = r.tick(250 * n);
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { .. } })),
+                "one item changed, not the playlist"
+            );
             broadcasts += effects
                 .iter()
-                .filter(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { .. } }))
+                .filter(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::ItemChanged { item } } if item.duration_ms == Some(60_000)))
                 .count();
         }
         assert_eq!(r.playlist()[0].duration_ms, Some(60_000), "the first report counts");
@@ -2165,6 +2171,8 @@ mod playlist_modes {
         assert_eq!(r.playback().item_id, Some(ItemId(2)));
         assert_eq!(watched(&r), [true, false, false]);
         assert!(effects.contains(&Effect::Persist), "the mark is saved");
+        let item = r.playlist()[0].clone();
+        assert!(effects.contains(&Effect::Broadcast { msg: ServerMsg::ItemChanged { item } }));
     }
 
     #[test]
@@ -2181,6 +2189,11 @@ mod playlist_modes {
         let effects = r.command(0, h, msg(3, true));
         assert_eq!(watched(&r), [false, true, false]);
         assert!(effects.contains(&Effect::Persist));
+        let item = r.playlist()[1].clone();
+        assert!(
+            effects.contains(&Effect::Broadcast { msg: ServerMsg::ItemChanged { item } }),
+            "the item, not the whole playlist: {effects:?}"
+        );
         r.command(0, h, ClientMsg::SetControlMode { req_id: 4, mode: ControlMode::HostOnly });
         assert_denied(&r.command(0, g, msg(5, false)), g, 5, ErrorCode::NotPermitted);
         r.command(0, h, msg(6, false));

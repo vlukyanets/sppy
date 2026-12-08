@@ -564,6 +564,13 @@ impl<L: PlayerLauncher> Session<L> {
                 // The current item may be known only now.
                 self.apply_playback().await;
             }
+            ServerMsg::ItemChanged { item } => {
+                if let Some(mine) =
+                    self.snap.playlist.iter_mut().find(|i| i.item_id == item.item_id)
+                {
+                    *mine = item;
+                }
+            }
             ServerMsg::ProgressBatch { entries } => {
                 self.snap.progress = entries.into_iter().map(|e| (e.participant_id, e)).collect();
             }

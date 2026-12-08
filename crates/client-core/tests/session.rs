@@ -491,3 +491,24 @@ async fn a_jump_can_be_undone_by_anyone_in_control() {
     assert_eq!(snap(&b.handle).undo_seek, None);
     server.shutdown().await;
 }
+
+/// A mark or a length on one item comes as that item alone; everyone's playlist shows it.
+#[tokio::test]
+async fn a_changed_item_reaches_everyones_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let a = host(&server, FakeConfig::default()).await;
+    let b = guest(&server, "bob", FakeConfig::default()).await;
+    add_and_play(&a, &["u1", "u2"]).await;
+    eventually("bob has the playlist", 5, || snap(&b.handle).playlist.len() == 2).await;
+    let second = snap(&a.handle).playlist[1].item_id;
+    a.send(UiCommand::SetWatched(second, true));
+    eventually("bob sees the mark", 5, || {
+        snap(&b.handle).playlist.iter().any(|i| i.item_id == second && i.watched)
+    })
+    .await;
+    // The fake player reports a length for the link: the room takes it.
+    eventually("bob sees the length", 5, || snap(&b.handle).playlist[0].duration_ms.is_some())
+        .await;
+    server.shutdown().await;
+}

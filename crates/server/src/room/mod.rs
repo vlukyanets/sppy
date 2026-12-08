@@ -10,9 +10,9 @@ mod status;
 use std::collections::{HashMap, VecDeque};
 
 use sppy_proto::{
-    ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Item, LagPolicy,
-    NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry, Repeat, ReqId, RoomId,
-    RoomSettings, RoomState, ServerMsg, Welcome,
+    ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Item, ItemId,
+    LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry, Repeat,
+    ReqId, RoomId, RoomSettings, RoomState, ServerMsg, Welcome,
 };
 
 pub use participants::{JoinRequest, JoinRole, Joined};
@@ -81,7 +81,7 @@ struct Member {
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
     /// The item whose length this participant's player raised (once per item).
-    lengthened: Option<sppy_proto::ItemId>,
+    lengthened: Option<ItemId>,
 }
 
 /// The whole pure state of the single room.
@@ -108,8 +108,8 @@ pub struct Room {
     ended: std::collections::HashSet<ParticipantId>,
     /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
     room_dirty: bool,
-    /// Players' reports changed an item: the playlist goes out with the next tick, once.
-    playlist_dirty: bool,
+    /// Items players' reports changed: each goes out with the next tick, once.
+    items_dirty: Vec<ItemId>,
     /// When the room last went back for a participant behind.
     went_back_at: Option<u64>,
 }
@@ -144,7 +144,7 @@ impl Room {
             last_progress_ms: None,
             ended: Default::default(),
             room_dirty: false,
-            playlist_dirty: false,
+            items_dirty: Vec::new(),
             went_back_at: None,
         }
     }
@@ -194,8 +194,8 @@ impl Room {
         if std::mem::take(&mut self.room_dirty) {
             effects.push(self.broadcast_room());
         }
-        if std::mem::take(&mut self.playlist_dirty) {
-            effects.push(self.broadcast_playlist());
+        for id in std::mem::take(&mut self.items_dirty) {
+            effects.extend(self.broadcast_item(id));
         }
         effects.extend(self.expire_disconnected(now_ms));
         effects.extend(self.check_stalls(now_ms));
@@ -390,6 +390,19 @@ impl Room {
 
     fn broadcast_playlist(&self) -> Effect {
         Effect::Broadcast { msg: ServerMsg::Playlist { items: self.playlist.clone() } }
+    }
+
+    /// One item whose details changed, if it is still in the playlist.
+    fn broadcast_item(&self, id: ItemId) -> Option<Effect> {
+        let item = self.playlist.iter().find(|i| i.item_id == id)?.clone();
+        Some(Effect::Broadcast { msg: ServerMsg::ItemChanged { item } })
+    }
+
+    /// Send `id` with the next tick (once, however many changes it gets until then).
+    fn item_changed(&mut self, id: ItemId) {
+        if !self.items_dirty.contains(&id) {
+            self.items_dirty.push(id);
+        }
     }
 
     fn notice(actor: Option<ParticipantId>, action: NoticeAction) -> Effect {

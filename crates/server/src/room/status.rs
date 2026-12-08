@@ -92,14 +92,17 @@ impl Room {
                 && *duration_ms > item.duration_ms
             {
                 item.duration_ms = *duration_ms;
-                self.playlist_dirty = true;
                 lengthened = true;
             }
+            let mut titled = false;
             if let (Source::Url { url }, Some(title)) = (&item.source, title)
                 && item.title == *url
             {
                 item.title = title.clone();
-                self.playlist_dirty = true;
+                titled = true;
+            }
+            if lengthened || titled {
+                self.item_changed(item_id);
             }
         }
         if lengthened && let Some(m) = self.member_mut(pid) {
@@ -293,7 +296,7 @@ impl Room {
         if let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) {
             item.watched = true;
         }
-        let mut effects = vec![self.broadcast_playlist()];
+        let mut effects: Vec<Effect> = self.broadcast_item(item_id).into_iter().collect();
         match next {
             Some(next) => effects.extend(self.change_item(now_ms, Some(next))),
             None => {
