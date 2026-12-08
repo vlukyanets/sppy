@@ -87,7 +87,16 @@ impl SizeLimitedFile {
         } else {
             options.append(true)
         };
+        // The log names servers, rooms and files: for the user alone, also when an older
+        // version left it readable by everyone.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let file = options.open(&self.path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
         self.size = file.metadata()?.len();
         self.file = Some(file);
         Ok(())
@@ -151,6 +160,25 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_files_are_readable_by_the_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |name: &str| {
+            std::fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777
+        };
+        // As versions before this one left it.
+        std::fs::write(dir.path().join("sppy.log"), b"old\n").unwrap();
+        std::fs::set_permissions(dir.path().join("sppy.log"), PermissionsExt::from_mode(0o644))
+            .unwrap();
+        let mut f = SizeLimitedFile::open(dir.path(), "sppy.log", 10, 1).unwrap();
+        assert_eq!(mode("sppy.log"), 0o600);
+        writeln!(f, "a line longer than ten bytes").unwrap();
+        assert_eq!(mode("sppy.log"), 0o600, "the file started after rotating");
+        assert_eq!(mode("sppy.log.1"), 0o600);
     }
 
     #[test]
