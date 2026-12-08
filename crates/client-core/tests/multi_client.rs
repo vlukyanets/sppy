@@ -70,6 +70,41 @@ async fn concurrent_seeks_converge_without_request_storm() {
     server.shutdown().await;
 }
 
+/// A seek key held down in the player moves it many times a second: the room gets a few of
+/// those seeks, not each one, and still ends where the player did.
+#[tokio::test]
+async fn a_held_seek_key_sends_a_few_seeks_and_lands_where_the_player_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    // A player that lands each seek before the next key repeat (VLC, mpv on a local file).
+    let quick = FakeConfig { seek_delay_ms: 5, ..FakeConfig::default() };
+    let a = host(&server, quick).await;
+    let b = guest(&server, "bob", FakeConfig::default()).await;
+    add_and_play(&a, &["u1"]).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
+    let mut events = b.handle.subscribe_events();
+    for i in 1..=40 {
+        a.remote().user_seek(100_000 + i * 5_000);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    eventually("b followed to the end", SYNC_SECS, || {
+        b.synced() && b.remote().position_ms() > 299_000
+    })
+    .await;
+    assert!(a.remote().position_ms() > 299_000, "a was not pulled back");
+    let (mut seeks, mut errors) = (0, Vec::new());
+    while let Ok(ev) = events.try_recv() {
+        match ev {
+            UiEvent::Notice(t) if t.contains("jumped to") => seeks += 1,
+            UiEvent::Error(e) => errors.push(e),
+            _ => {}
+        }
+    }
+    assert!(seeks <= 8, "seeks the room made: {seeks}");
+    assert!(errors.is_empty(), "{errors:?}");
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn short_stall_does_not_hold_room() {
     let dir = tempfile::tempdir().unwrap();

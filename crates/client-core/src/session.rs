@@ -37,6 +37,9 @@ const CHAT_HISTORY: usize = 50;
 const DRIFT_REPORT_MS: u64 = 1000;
 /// How long the room's last jump can be taken back.
 const UNDO_WINDOW_MS: u64 = 30_000;
+/// A seek key held down moves the player many times a second: the room gets the latest of
+/// those seeks at most this often, as the server refuses more than a few a second.
+const SEEK_EVERY_MS: u64 = 250;
 pub(crate) const NO_PERMISSION: &str = "No permission to control playback";
 
 /// What the player currently has and reports.
@@ -112,6 +115,10 @@ pub(crate) struct Session<L: PlayerLauncher> {
     echo: EchoFilter,
     next_req: ReqId,
     awaiting: Option<(ReqId, u64)>,
+    /// When the room was last asked to seek ([`SEEK_EVERY_MS`]).
+    last_seek_ms: Option<u64>,
+    /// A seek that came sooner than that: sent on a later tick, unless replaced.
+    held_seek: Option<u64>,
     media: MediaState,
     downloader: Downloader,
     dl_rx: mpsc::UnboundedReceiver<DownloadEvent>,
@@ -195,6 +202,8 @@ impl<L: PlayerLauncher> Session<L> {
             echo: EchoFilter::new(ECHO_TIMEOUT_MS),
             next_req: 0,
             awaiting: None,
+            last_seek_ms: None,
+            held_seek: None,
             media: MediaState::default(),
             downloader,
             dl_rx,
@@ -262,6 +271,18 @@ impl<L: PlayerLauncher> Session<L> {
         req
     }
 
+    /// Asks the room to seek, unless it was asked less than [`SEEK_EVERY_MS`] ago: then the
+    /// position is held for a later tick, and a newer seek replaces it.
+    fn seek_room(&mut self, now: u64, position_ms: u64) -> Option<ReqId> {
+        if self.last_seek_ms.is_some_and(|t| now.saturating_sub(t) < SEEK_EVERY_MS) {
+            self.held_seek = Some(position_ms);
+            return None;
+        }
+        self.held_seek = None;
+        self.last_seek_ms = Some(now);
+        Some(self.request(|req_id| ClientMsg::Seek { req_id, position_ms }))
+    }
+
     async fn osd(&mut self, text: &str) {
         if let Some(p) = &mut self.player {
             let _ = p.osd(text, OSD_MS).await;
@@ -309,7 +330,7 @@ impl<L: PlayerLauncher> Session<L> {
                 self.request(|req_id| ClientMsg::Pause { req_id, position_ms: None });
             }
             UiCommand::Seek(position_ms) => {
-                self.request(|req_id| ClientMsg::Seek { req_id, position_ms });
+                self.seek_room(self.local_ms(), position_ms);
             }
             UiCommand::SetSpeed(speed) => {
                 self.request(|req_id| ClientMsg::SetSpeed { req_id, speed });
@@ -676,6 +697,8 @@ impl<L: PlayerLauncher> Session<L> {
         if wanted == self.media.item {
             return;
         }
+        // It was a position in the other item.
+        self.held_seek = None;
         self.cancel_stale_download(wanted);
         let Some(id) = wanted else {
             self.media = MediaState::default();
@@ -1384,26 +1407,31 @@ impl<L: PlayerLauncher> Session<L> {
                     },
                 };
                 let req = match action {
-                    UserAction::Pause { position_ms } => self.request(|req_id| ClientMsg::Pause {
-                        req_id,
-                        position_ms: Some(position_ms),
-                    }),
+                    UserAction::Pause { position_ms } => {
+                        // It carries the position: a seek held back is no longer needed.
+                        self.held_seek = None;
+                        Some(self.request(|req_id| ClientMsg::Pause {
+                            req_id,
+                            position_ms: Some(position_ms),
+                        }))
+                    }
                     UserAction::Play { position_ms } => {
                         // The room may be waiting for someone: playing locally would just be
                         // undone, so say why.
                         if let Some(text) = self.waiting_text() {
                             self.osd(&text).await;
                         }
-                        self.request(|req_id| ClientMsg::Play {
+                        self.held_seek = None;
+                        Some(self.request(|req_id| ClientMsg::Play {
                             req_id,
                             position_ms: Some(position_ms),
-                        })
+                        }))
                     }
-                    UserAction::Seek { position_ms } => {
-                        self.request(|req_id| ClientMsg::Seek { req_id, position_ms })
-                    }
+                    UserAction::Seek { position_ms } => self.seek_room(now, position_ms),
                 };
-                self.awaiting = Some((req, now + AWAIT_REPLY_MS));
+                if let Some(req) = req {
+                    self.awaiting = Some((req, now + AWAIT_REPLY_MS));
+                }
             }
             Classified::RevertSpeed => {
                 let room_speed = self.snap.playback.as_ref().map_or(1.0, |p| p.speed);
@@ -1425,10 +1453,17 @@ impl<L: PlayerLauncher> Session<L> {
             self.recheck_local().await;
         }
         let now = self.local_ms();
+        if let Some(position_ms) = self.held_seek
+            && let Some(req) = self.seek_room(now, position_ms)
+        {
+            self.awaiting = Some((req, now + AWAIT_REPLY_MS));
+        }
         if self.awaiting.is_some_and(|(_, deadline)| now > deadline) {
             self.awaiting = None;
         }
         if self.awaiting.is_some()
+            // The player is where the user took it, not yet where the room is.
+            || self.held_seek.is_some()
             || !self.media.file_loaded
             || self.player.is_none()
             || now < self.media.foreign_jump_until
