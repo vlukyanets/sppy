@@ -516,6 +516,36 @@ mod playback {
         );
     }
 
+    /// Without a known length a position is still bounded: a day, the longest length the
+    /// room believes; not the 584 million years of `u64::MAX`.
+    #[test]
+    fn a_position_beyond_a_day_on_an_item_of_unknown_length_clamps() {
+        let day = 24 * 3600 * 1000;
+        let (mut r, h, _) = setup(None);
+        for (req_id, msg) in [
+            (1, ClientMsg::Seek { req_id: 1, position_ms: u64::MAX }),
+            (2, ClientMsg::Play { req_id: 2, position_ms: Some(u64::MAX) }),
+            (3, ClientMsg::Pause { req_id: 3, position_ms: Some(u64::MAX - 1) }),
+        ] {
+            let effects = r.command(0, h, msg);
+            assert_eq!(last_playback(&effects).position_ms, day, "request {req_id}");
+        }
+    }
+
+    /// A stream the room has really played for more than a day keeps its position.
+    #[test]
+    fn a_stream_played_beyond_a_day_keeps_its_position() {
+        let day = 24 * 3600 * 1000;
+        let (mut r, h, _) = setup(None);
+        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: Some(0) });
+        let hour_later = day + 3600 * 1000;
+        let effects = r.command(hour_later, h, ClientMsg::Pause { req_id: 2, position_ms: None });
+        assert_eq!(last_playback(&effects).position_ms, hour_later);
+        let effects =
+            r.command(hour_later, h, ClientMsg::Seek { req_id: 3, position_ms: hour_later - 500 });
+        assert_eq!(last_playback(&effects).position_ms, hour_later - 500);
+    }
+
     #[test]
     fn seek_beyond_duration_clamps() {
         let (mut r, h, _) = setup(Some(60_000));
@@ -1214,6 +1244,19 @@ mod persist {
         let h2 = host(&mut restored);
         add(&mut restored, 0, h2, vec![Source::Url { url: "https://x.org/u4".into() }], None);
         assert_eq!(playlist_ids(&restored).last(), Some(&4), "ids go on after a restore");
+    }
+
+    /// A state saved before positions were bounded may hold anything.
+    #[test]
+    fn a_saved_position_beyond_any_length_is_bounded() {
+        let mut r = room();
+        let h = host(&mut r);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
+        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(1) });
+        let mut saved = r.persisted(0);
+        saved.position_ms = u64::MAX;
+        let restored = Room::restore(config(), saved);
+        assert_eq!(restored.playback().position_ms, 24 * 3600 * 1000);
     }
 
     #[test]

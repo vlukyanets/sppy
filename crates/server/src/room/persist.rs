@@ -50,7 +50,12 @@ impl Room {
         room.ready_check = state.ready_check;
         room.repeat = state.repeat;
         room.playback.item_id = current;
-        room.playback.position_ms = if current.is_some() { state.position_ms } else { 0 };
+        // A state saved before positions were bounded may hold anything.
+        let limit = room.current_item().and_then(|i| i.duration_ms);
+        room.playback.position_ms = match current {
+            Some(_) => state.position_ms.min(limit.unwrap_or(super::MAX_REPORTED_DURATION_MS)),
+            None => 0,
+        };
         room.playback.paused = true;
         room
     }

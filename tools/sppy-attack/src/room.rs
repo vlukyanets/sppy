@@ -322,6 +322,10 @@ pub async fn values(t: &Target) -> Result<Report> {
         if !(0.25..=4.0).contains(&p.speed) || !p.speed.is_finite() {
             weak.push("a speed out of range was taken");
         }
+        // The link's length is unknown: a day is the most the room should believe.
+        if p.position_ms > 24 * 3600 * 1000 {
+            weak.push("a position beyond a day was taken for a link of unknown length");
+        }
     }
     for m in &seen {
         if let ServerMsg::Playlist { items } = m

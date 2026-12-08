@@ -5,7 +5,7 @@ use sppy_proto::{
     ReqId, ServerMsg,
 };
 
-use super::{Effect, Room};
+use super::{Effect, MAX_REPORTED_DURATION_MS, Room};
 
 const MIN_SPEED: f64 = 0.25;
 /// The room goes back by at most this much at a time for a participant behind...
@@ -115,9 +115,19 @@ impl Room {
 
     /// Set `P` at `T = now`, clamped to the current item's known duration.
     pub(super) fn rebase(&mut self, now_ms: u64, position_ms: u64) {
-        let limit = self.current_item().and_then(|i| i.duration_ms).unwrap_or(u64::MAX);
+        let limit = self.position_limit(now_ms);
         self.playback.position_ms = position_ms.min(limit);
         self.playback.at_server_ms = now_ms;
+    }
+
+    /// How far the current item reaches: its known duration; without one a day (the
+    /// longest length the room believes), or as far as the room has really played (a
+    /// stream may run longer).
+    fn position_limit(&self, now_ms: u64) -> u64 {
+        match self.current_item().and_then(|i| i.duration_ms) {
+            Some(duration) => duration,
+            None => MAX_REPORTED_DURATION_MS.max(self.playback.expected_position_ms(now_ms)),
+        }
     }
 
     pub(super) fn broadcast_playback(&self) -> Effect {

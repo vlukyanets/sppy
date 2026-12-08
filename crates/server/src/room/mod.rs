@@ -46,7 +46,8 @@ pub(crate) const MAX_REPORTED_CHARS: usize = 200;
 const PROTOCOL_ERRORS: usize = 3;
 /// ...within this long.
 const PROTOCOL_ERROR_WINDOW_MS: u64 = 60_000;
-/// A reported length beyond this is no length.
+/// A reported length beyond this is no length; nor is a position beyond it on an item of
+/// unknown length.
 const MAX_REPORTED_DURATION_MS: u64 = 24 * 3600 * 1000;
 
 /// Static room configuration, derived from the server config.
