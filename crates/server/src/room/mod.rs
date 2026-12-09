@@ -89,7 +89,8 @@ struct Member {
     library_rate: TokenBucket,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
-    /// The item whose length this participant's player raised (once per item).
+    /// The item whose length this participant's player raised since it opened it (once
+    /// per opening).
     lengthened: Option<ItemId>,
 }
 

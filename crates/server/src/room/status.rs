@@ -64,6 +64,10 @@ impl Room {
             return Vec::new();
         }
         m.info.status = status.clone();
+        // Opened again (reloaded, restarted), its player may find the item longer.
+        if !matches!(status, MediaStatus::Ready { .. }) {
+            m.lengthened = None;
+        }
         let joined_the_start = !was_active && self.is_active(pid) && self.join_item_start(pid);
         match status {
             MediaStatus::Stalled => {
@@ -77,8 +81,8 @@ impl Room {
             matches!(&i.source, Source::File { file_id }
                 if self.catalog.get(file_id).is_some_and(|f| f.duration_ms.is_some()))
         });
-        // Each change goes to everyone with the whole playlist: a participant lengthens an
-        // item once, however often (or however craftily) its player reports.
+        // Each change goes to everyone: a participant lengthens an item once each time its
+        // player opens it, however often (or however craftily) the player reports.
         let lengthened_already = self.member(pid).is_some_and(|m| m.lengthened == Some(item_id));
         let mut lengthened = false;
         if let MediaStatus::Ready { duration_ms, title } = &status

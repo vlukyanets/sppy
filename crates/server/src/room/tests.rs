@@ -1026,8 +1026,8 @@ mod status {
         assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "a smaller one changes nothing");
     }
 
-    /// Each raise of an item's length goes to everyone with the whole playlist: one
-    /// participant raises it at most once per item, however often its player reports.
+    /// Each raise of an item's length goes to everyone: one participant raises it at most
+    /// once each time its player opens it, however often the player reports.
     #[test]
     fn a_participant_lengthens_an_item_once() {
         let (mut r, h, g) = playing_room();
@@ -1051,6 +1051,20 @@ mod status {
         assert_eq!(broadcasts, 1);
         status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(61_000), title: None });
         assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "someone else's still does");
+    }
+
+    /// A player that opens the item again (reloaded, restarted) may find it longer than
+    /// the first time (a stream that was still growing): that opening raises it once more.
+    #[test]
+    fn a_participant_who_opens_the_item_again_may_lengthen_it_again() {
+        let (mut r, _h, g) = playing_room();
+        let ready = |d: u64| MediaStatus::Ready { duration_ms: Some(d), title: None };
+        status(&mut r, 0, g, 1, ready(60_000));
+        status(&mut r, 0, g, 1, ready(70_000));
+        assert_eq!(r.playlist()[0].duration_ms, Some(60_000), "once per opening");
+        status(&mut r, 0, g, 1, MediaStatus::Loading);
+        status(&mut r, 0, g, 1, ready(5_400_000));
+        assert_eq!(r.playlist()[0].duration_ms, Some(5_400_000));
     }
 
     /// A player names a library file after its URL, which carries the session token;
