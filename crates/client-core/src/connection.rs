@@ -56,12 +56,30 @@ pub enum ConnEvent {
     },
 }
 
+/// The session token media requests carry. The connection puts each new one in place
+/// before it says anything on the connection the welcome came on, which ends the token
+/// before it: whoever reads media with it (the relay) never holds a dead one, however busy
+/// the session is.
+#[derive(Debug, Clone, Default)]
+pub struct SessionToken(Arc<std::sync::RwLock<Option<String>>>);
+
+impl SessionToken {
+    pub fn set(&self, token: Option<String>) {
+        *self.0.write().expect("session token") = token;
+    }
+
+    pub fn get(&self) -> Option<String> {
+        self.0.read().expect("session token").clone()
+    }
+}
+
 pub struct ConnectionHandle {
     /// Requests to the server. Dropping it ends the connection with `Bye`.
     pub tx: mpsc::UnboundedSender<ClientMsg>,
     pub events: mpsc::UnboundedReceiver<ConnEvent>,
     pub clock: Arc<Mutex<ClockEstimator>>,
     pub epoch: Instant,
+    pub session_token: SessionToken,
 }
 
 impl ConnectionHandle {
@@ -94,6 +112,7 @@ pub fn spawn_connection_at(
     let (tx, out_rx) = mpsc::unbounded_channel();
     let (ev_tx, events) = mpsc::unbounded_channel();
     let clock = Arc::new(Mutex::new(ClockEstimator::new()));
+    let session_token = SessionToken::default();
     let ctx = Ctx {
         addr,
         auth,
@@ -103,10 +122,11 @@ pub fn spawn_connection_at(
         clock: clock.clone(),
         epoch,
         session: None,
+        session_token: session_token.clone(),
         nickname_taken_since: None,
     };
     tokio::spawn(ctx.run());
-    ConnectionHandle { tx, events, clock, epoch }
+    ConnectionHandle { tx, events, clock, epoch, session_token }
 }
 
 enum Outcome {
@@ -126,6 +146,7 @@ struct Ctx {
     clock: Arc<Mutex<ClockEstimator>>,
     epoch: Instant,
     session: Option<String>,
+    session_token: SessionToken,
     nickname_taken_since: Option<Instant>,
 }
 
@@ -232,6 +253,7 @@ impl Ctx {
             Some(ServerMsg::Welcome(w)) => {
                 self.nickname_taken_since = None;
                 let resumed = self.session.replace(w.session_token.clone()).is_some();
+                self.session_token.set(Some(w.session_token.clone()));
                 *self.clock.lock().expect("clock") = ClockEstimator::new();
                 if self.ev_tx.send(ConnEvent::Connected { welcome: w, resumed }).is_err() {
                     return Outcome::UserQuit;

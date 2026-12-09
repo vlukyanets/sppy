@@ -3,7 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use sppy_client_core::connection::{AuthToken, ConnEvent, spawn_connection};
+use sppy_client_core::connection::{AuthToken, ConnEvent, SessionToken, spawn_connection};
 use sppy_client_core::link::ServerAddress;
 use sppy_proto::*;
 
@@ -175,5 +175,43 @@ async fn nickname_held_by_a_dropped_session_is_retried() {
             _ => {}
         }
     }
+    server.shutdown().await;
+}
+
+/// What the server says to a media request that carries the token in `relay`.
+async fn media_status(relay: &sppy_client_core::relay::Relay) -> u16 {
+    let url = format!("{}/media/0123456789abcdef", relay.base);
+    reqwest::get(url).await.unwrap().status().as_u16()
+}
+
+/// Back on a new connection, the new session token is in place before the connection says
+/// anything there (which ends the old token): media requests never carry a dead token, even
+/// while the session is too busy to look at the welcome.
+#[tokio::test]
+async fn the_new_session_token_is_in_place_before_the_old_one_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let proxy = Proxy::start(server.local_addr).await;
+    let via_proxy = pinned(proxy.addr, &server.cert_pin);
+    let mut h = spawn_connection(via_proxy, AuthToken::Invite(server.invite_token()), "a".into());
+    let first = wait_connected(&mut h).await.session_token;
+    let direct = pinned(server.local_addr, &server.cert_pin);
+    let start = |token: SessionToken| {
+        sppy_client_core::relay::start(direct.http_base(), direct.pin.as_deref(), token).unwrap()
+    };
+    let relay = start(h.session_token.clone());
+    let old = SessionToken::default();
+    old.set(Some(first));
+    let old = start(old);
+    assert_eq!(media_status(&relay).await, 404, "no such file, but the token is good");
+
+    proxy.cut();
+    // From here on nobody reads the connection's events.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while media_status(&old).await != 401 {
+        assert!(tokio::time::Instant::now() < deadline, "the old token still works");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(media_status(&relay).await, 404);
     server.shutdown().await;
 }

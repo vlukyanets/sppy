@@ -496,14 +496,17 @@ impl<L: PlayerLauncher> Session<L> {
         // The server's media are read through the relay, which checks the pin and adds the
         // session token: neither goes into the URLs the player gets.
         self.http_base = None;
-        match crate::relay::start(addr.http_base(), addr.pin.as_deref()) {
+        let conn =
+            spawn_connection_at(addr.clone(), auth, self.config.nickname.clone(), self.epoch);
+        match crate::relay::start(addr.http_base(), addr.pin.as_deref(), conn.session_token.clone())
+        {
             Ok(relay) => {
                 self.http_base = Some(relay.base.clone());
                 self.relay = Some(relay);
             }
             Err(e) => self.emit(UiEvent::Error(format!("Cannot relay the media: {e}"))),
         }
-        self.conn = Some(spawn_connection_at(addr, auth, self.config.nickname.clone(), self.epoch));
+        self.conn = Some(conn);
         self.snap.connection = ConnState::Connecting;
     }
 
@@ -532,11 +535,8 @@ impl<L: PlayerLauncher> Session<L> {
                 if !resumed && let Some(motd) = welcome.motd {
                     self.emit(UiEvent::Motd(motd));
                 }
-                // The relay hands it to the server with each media request; the URLs the
-                // player has stay valid with a new one.
-                if let Some(relay) = &self.relay {
-                    relay.set_token(Some(welcome.session_token.clone()));
-                }
+                // The connection gave the relay the new token already: the URLs the player
+                // has stay valid with it.
                 self.session_token = Some(welcome.session_token);
                 self.awaiting = None;
                 // A new participant on the server knows nothing of my player yet, and a word

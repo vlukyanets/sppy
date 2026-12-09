@@ -5,13 +5,15 @@
 //! up in its titles, OSD, history and logs. Range requests pass through, so seeking works
 //! as with a direct stream.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use tokio::task::JoinHandle;
+
+use crate::connection::SessionToken;
 
 /// Headers a media request and its answer carry over.
 const REQUEST_HEADERS: [HeaderName; 3] = [header::RANGE, header::IF_RANGE, header::ACCEPT];
@@ -30,16 +32,7 @@ pub struct Relay {
     /// Other programs on this computer do not know the random key, so they cannot fetch
     /// the server's media with this participant's token.
     pub base: String,
-    token: Arc<RwLock<Option<String>>>,
     task: JoinHandle<()>,
-}
-
-impl Relay {
-    /// The session token the requests carry from now on (a new one comes with every
-    /// welcome); `None` until there is one.
-    pub fn set_token(&self, token: Option<String>) {
-        *self.token.write().expect("relay token") = token;
-    }
 }
 
 impl Drop for Relay {
@@ -52,13 +45,14 @@ struct Upstream {
     base: String,
     /// `/<key>`, the start of every path the relay answers.
     prefix: String,
-    token: Arc<RwLock<Option<String>>>,
+    token: SessionToken,
     client: reqwest::Client,
 }
 
 /// Relay to `upstream` (`https://host:port`), whose certificate has `pin` (with no pin, one
-/// checked the usual way, e.g. behind a TLS proxy). Needs a Tokio runtime.
-pub fn start(upstream: String, pin: Option<&str>) -> std::io::Result<Relay> {
+/// checked the usual way, e.g. behind a TLS proxy); the requests carry `token`. Needs a
+/// Tokio runtime.
+pub fn start(upstream: String, pin: Option<&str>, token: SessionToken) -> std::io::Result<Relay> {
     let client = match pin {
         Some(pin) => {
             reqwest::Client::builder().use_preconfigured_tls(crate::tls::pinned_config(pin))
@@ -72,15 +66,14 @@ pub fn start(upstream: String, pin: Option<&str>) -> std::io::Result<Relay> {
     let prefix = format!("/{}", random_key()?);
     let base = format!("http://{}{prefix}", listener.local_addr()?);
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    let token = Arc::new(RwLock::new(None));
-    let state = Arc::new(Upstream { base: upstream, prefix, token: token.clone(), client });
+    let state = Arc::new(Upstream { base: upstream, prefix, token, client });
     let app = axum::Router::new().fallback(forward).with_state(state);
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             tracing::debug!("media relay stopped: {e}");
         }
     });
-    Ok(Relay { base, token, task })
+    Ok(Relay { base, task })
 }
 
 /// 128 random bits, hex.
@@ -96,8 +89,7 @@ async fn forward(State(up): State<Arc<Upstream>>, req: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut out = up.client.request(req.method().clone(), format!("{}{path}", up.base));
-    let token = up.token.read().expect("relay token").clone();
-    if let Some(token) = token {
+    if let Some(token) = up.token.get() {
         out = out.bearer_auth(token);
     }
     for name in REQUEST_HEADERS {
