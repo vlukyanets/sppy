@@ -73,10 +73,11 @@ pub enum HubInput {
     Shutdown {
         done: oneshot::Sender<()>,
     },
-    /// A (re)scan with fingerprints finished; scans older than the last started are dropped.
+    /// A (re)scan with fingerprints ended (`None`: it failed); one older than the last
+    /// asked for is dropped.
     LibraryUpdated {
         generation: u64,
-        library: Library,
+        library: Option<Library>,
     },
     /// The embedding app replaced the shared folders.
     SetMediaFolders(Vec<MediaRoot>),
@@ -286,6 +287,11 @@ pub struct Hub {
     media: Arc<SharedMedia>,
     folders: Folders,
     scan_generation: u64,
+    /// A scan runs. Another one waits for it: at once they would hash the same files again
+    /// and write the fingerprint cache through the same temporary file.
+    scanning: bool,
+    /// A scan was asked for while one ran: it starts when that one ends.
+    scan_wanted: bool,
     self_tx: mpsc::UnboundedSender<HubInput>,
     /// When the rooms folder was last looked at for new rooms.
     rooms_looked_up: Option<u64>,
@@ -311,14 +317,27 @@ impl Hub {
             media,
             folders,
             scan_generation: 0,
+            scanning: false,
+            scan_wanted: false,
             self_tx,
             rooms_looked_up: None,
         }
     }
 
     /// Hash fingerprints / rescan in the background; the result comes back as `LibraryUpdated`.
+    /// While a scan runs, its result is now out of date, and one more starts after it,
+    /// however many were asked for meanwhile.
     pub fn spawn_scan(&mut self) {
         self.scan_generation += 1;
+        if self.scanning {
+            self.scan_wanted = true;
+        } else {
+            self.start_scan();
+        }
+    }
+
+    fn start_scan(&mut self) {
+        self.scanning = true;
         let generation = self.scan_generation;
         let roots = self.folders.roots.clone();
         let data_dir = self.data_dir.clone();
@@ -326,14 +345,11 @@ impl Hub {
         let delay = Duration::from_millis(self.folders.hash_delay_ms);
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            match tokio::task::spawn_blocking(move || scan_with_fingerprints(&roots, &data_dir))
-                .await
-            {
-                Ok(lib) => {
-                    let _ = tx.send(HubInput::LibraryUpdated { generation, library: lib });
-                }
-                Err(e) => tracing::error!("library scan failed: {e}"),
-            }
+            let scan =
+                tokio::task::spawn_blocking(move || scan_with_fingerprints(&roots, &data_dir));
+            let library =
+                scan.await.inspect_err(|e| tracing::error!("library scan failed: {e}")).ok();
+            let _ = tx.send(HubInput::LibraryUpdated { generation, library });
         });
     }
 
@@ -505,10 +521,14 @@ impl Hub {
                 slot.apply(effects);
             }
             HubInput::SetMediaFolders(roots) => self.set_folders(roots),
-            HubInput::LibraryUpdated { generation, library: lib } => {
-                if generation != self.scan_generation {
-                    return;
+            HubInput::LibraryUpdated { generation, library } => {
+                self.scanning = false;
+                if std::mem::take(&mut self.scan_wanted) {
+                    self.start_scan();
                 }
+                let Some(lib) = library.filter(|_| generation == self.scan_generation) else {
+                    return;
+                };
                 let infos = lib.file_infos();
                 let roots = lib.tree();
                 *self.media.library.write().expect("library lock") = lib;
@@ -771,10 +791,9 @@ mod tests {
         assert_eq!(got_a.text().as_str().as_ptr(), got_b.text().as_str().as_ptr());
     }
 
-    /// What a connection left behind when its participant came back on another one (its
-    /// last messages may reach the hub after that) is not taken as theirs.
-    #[tokio::test]
-    async fn a_replaced_connection_no_longer_speaks_for_its_participant() {
+    /// A hub with an empty main room and no shared folders; scans start `hash_delay_ms`
+    /// after they are asked for. The receiver gets what the hub sends itself.
+    fn test_hub(hash_delay_ms: u64) -> (Hub, mpsc::UnboundedReceiver<HubInput>) {
         let config = RoomConfig {
             room_id: RoomId::main(),
             max_participants: 8,
@@ -789,10 +808,10 @@ mod tests {
             editable: false,
             adding: Adding::NoMediaRoot,
             config_file: None,
-            hash_delay_ms: 0,
+            hash_delay_ms,
         };
-        let (self_tx, _self_rx) = mpsc::unbounded_channel();
-        let mut hub = Hub::new(
+        let (self_tx, self_rx) = mpsc::unbounded_channel();
+        let hub = Hub::new(
             vec![slot],
             ServerClock::new(),
             PathBuf::new(),
@@ -801,6 +820,34 @@ mod tests {
             folders,
             self_tx,
         );
+        (hub, self_rx)
+    }
+
+    /// Rescans asked for while one runs wait for it and come as one: scans at once would
+    /// hash the same files again and write the fingerprint cache through the same
+    /// temporary file.
+    #[tokio::test]
+    async fn rescans_asked_for_during_a_scan_run_after_it_as_one() {
+        let (mut hub, mut rx) = test_hub(200);
+        for _ in 0..3 {
+            hub.spawn_scan();
+        }
+        let mut scans = 0;
+        let quiet = std::time::Duration::from_secs(1);
+        while let Ok(Some(input)) = tokio::time::timeout(quiet, rx.recv()).await {
+            if matches!(input, HubInput::LibraryUpdated { .. }) {
+                scans += 1;
+            }
+            hub.handle(input);
+        }
+        assert_eq!(scans, 2, "the first, then one for the two asked for meanwhile");
+    }
+
+    /// What a connection left behind when its participant came back on another one (its
+    /// last messages may reach the hub after that) is not taken as theirs.
+    #[tokio::test]
+    async fn a_replaced_connection_no_longer_speaks_for_its_participant() {
+        let (mut hub, _self_rx) = test_hub(0);
         let mut enter = |auth: Auth, conn_id: u64| {
             let (out, rx) = crate::outbound::channel();
             let (reply, seat) = oneshot::channel();
