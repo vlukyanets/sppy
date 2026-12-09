@@ -9,15 +9,15 @@ use std::time::Duration;
 
 use sppy_common::folders;
 use sppy_proto::{
-    Auth, ClientMsg, CloseReason, ErrorCode, FolderAdding, MediaFolder, MediaFolderProblem,
-    ParticipantId, ServerMsg,
+    Auth, ClientMsg, CloseReason, ErrorCode, FolderAdding, LibraryNode, MediaFolder,
+    MediaFolderProblem, ParticipantId, ServerMsg,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::clock::ServerClock;
 use crate::library::Library;
 use crate::media::{SharedMedia, scan_with_fingerprints};
-use crate::room::{Effect, JoinRequest, JoinRole, Joined, Room, RoomConfig};
+use crate::room::{Effect, FileInfo, JoinRequest, JoinRole, Joined, Room, RoomConfig};
 use crate::{rooms, tokens};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -529,15 +529,9 @@ impl Hub {
                 let Some(lib) = library.filter(|_| generation == self.scan_generation) else {
                     return;
                 };
-                let infos = lib.file_infos();
-                let roots = lib.tree();
+                let (infos, tree) = (lib.file_infos(), lib.tree());
                 *self.media.library.write().expect("library lock") = lib;
-                for slot in &mut self.slots {
-                    let effects = slot.room.set_library(now, infos.clone());
-                    slot.apply(effects);
-                    let msg = ServerMsg::Library { roots: roots.clone() };
-                    slot.apply(vec![Effect::Broadcast { msg }]);
-                }
+                self.publish_library(now, infos, tree);
             }
             HubInput::Shutdown { .. } => unreachable!("handled in run"),
         }
@@ -659,11 +653,30 @@ impl Hub {
     fn set_folders(&mut self, roots: Vec<MediaRoot>) {
         tracing::info!("shared folders: {:?}", roots.iter().map(|r| &r.name).collect::<Vec<_>>());
         self.folders.roots = roots;
+        // Before the scan, which can take minutes: a folder no longer shared is not served
+        // meanwhile. The scans running now are out of date, their results dropped.
         self.spawn_scan();
+        let left = {
+            let mut lib = self.media.library.write().expect("library lock");
+            lib.keep_roots(&self.folders.roots).then(|| (lib.file_infos(), lib.tree()))
+        };
+        if let Some((infos, tree)) = left {
+            self.publish_library(self.clock.now_ms(), infos, tree);
+        }
         let msg = self.folders_msg();
         let main = &mut self.slots[MAIN];
         for pid in main.hosts() {
             main.send(pid, msg.clone());
+        }
+    }
+
+    /// Every room learns the library changed.
+    fn publish_library(&mut self, now: u64, infos: Vec<FileInfo>, tree: Vec<LibraryNode>) {
+        for slot in &mut self.slots {
+            let effects = slot.room.set_library(now, infos.clone());
+            slot.apply(effects);
+            let msg = ServerMsg::Library { roots: tree.clone() };
+            slot.apply(vec![Effect::Broadcast { msg }]);
         }
     }
 
@@ -841,6 +854,34 @@ mod tests {
             hub.handle(input);
         }
         assert_eq!(scans, 2, "the first, then one for the two asked for meanwhile");
+    }
+
+    /// A folder no longer shared is not served from the moment it goes, not only once the
+    /// scan of what is left (minutes, with a big library) is done.
+    #[tokio::test]
+    async fn the_files_of_a_folder_no_longer_shared_go_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join(format!("{name}.mkv")), name).unwrap();
+            MediaRoot { name: name.into(), path }
+        };
+        let (a, b) = (root("a"), root("b"));
+        let (mut hub, mut rx) = test_hub(0);
+        hub.data_dir = dir.path().join("data");
+        hub.set_folders(vec![a.clone(), b]);
+        let scanned = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
+        hub.handle(scanned.await.unwrap().unwrap());
+        let id = |name: &str| {
+            crate::library::file_id(name, std::path::Path::new(&format!("{name}.mkv"))).0
+        };
+        assert!(hub.media.resolve(&id("b"), None, false).is_some());
+
+        hub.folders.hash_delay_ms = 60_000;
+        hub.set_folders(vec![a]);
+        assert!(hub.media.resolve(&id("b"), None, false).is_none(), "still served");
+        assert!(hub.media.resolve(&id("a"), None, false).is_some());
     }
 
     /// What a connection left behind when its participant came back on another one (its

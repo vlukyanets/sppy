@@ -71,6 +71,18 @@ impl Library {
         lib
     }
 
+    /// Leaves out the files of the folders not among `roots` (no longer shared, or shared
+    /// from another path under the same name), before a scan of `roots` is done. Returns
+    /// whether it left out anything.
+    pub fn keep_roots(&mut self, roots: &[MediaRoot]) -> bool {
+        let before = (self.roots.len(), self.files.len());
+        self.roots.retain(|name| roots.iter().any(|r| r.name == *name));
+        self.files
+            .retain(|f| roots.iter().any(|r| r.name == f.root && f.abs_path.starts_with(&r.path)));
+        self.index = self.files.iter().enumerate().map(|(i, f)| (f.file_id.clone(), i)).collect();
+        before != (self.roots.len(), self.files.len())
+    }
+
     pub fn files(&self) -> impl Iterator<Item = &LibraryFile> {
         self.files.iter()
     }
