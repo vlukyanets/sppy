@@ -34,7 +34,7 @@ pub struct DownloadJob {
     pub total_hint: Option<u64>,
     /// The fingerprint's hash: the finished file must have it.
     pub hash: Option<String>,
-    /// No single file may be bigger (the cache limit).
+    /// The cache limit: the file and its subtitles together may not take more.
     pub max_bytes: u64,
 }
 
@@ -206,12 +206,8 @@ async fn run_job(
             }
         }
     }
-    for (url, path) in &job.subs {
-        if let Err(e) = fetch_to_file(&client, url, path, job.max_bytes).await {
-            let line = format!("cannot download subtitle {url}: {e}");
-            tracing::warn!("{line}");
-        }
-    }
+    let video = tokio::fs::metadata(&job.dest).await.map_or(job.max_bytes, |m| m.len());
+    fetch_subtitles(&client, &job.subs, job.max_bytes.saturating_sub(video)).await;
     let _ = ev_tx.send(DownloadEvent::Done { file_id: job.file_id });
 }
 
@@ -365,15 +361,32 @@ async fn finish(part: &Path, job: &DownloadJob) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Fetches subtitles in turn, together into at most `budget` bytes: the server decides how
+/// many an item has and how big they are, and they share the cache limit with their video.
+/// Best effort: one that fails or does not fit is left out.
+pub async fn fetch_subtitles(client: &reqwest::Client, files: &[(String, PathBuf)], budget: u64) {
+    let mut left = budget;
+    for (url, path) in files {
+        if left == 0 {
+            tracing::warn!("subtitle {url} left out: the item's files fill the cache limit");
+            continue;
+        }
+        match fetch_to_file(client, url, path, left).await {
+            Ok(bytes) => left = left.saturating_sub(bytes),
+            Err(e) => tracing::warn!("cannot download subtitle {url}: {e}"),
+        }
+    }
+}
+
 /// Download `url` into `path` piece by piece (never the whole body in memory), through
 /// `<path>.part`. More than the announced size or than `max_bytes` is refused and the part
-/// removed.
+/// removed. Returns the size of the file.
 pub async fn fetch_to_file(
     client: &reqwest::Client,
     url: &str,
     path: &Path,
     max_bytes: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
@@ -398,11 +411,15 @@ pub async fn fetch_to_file(
             }
             file.write_all(&chunk).await.map_err(|e| e.to_string())?;
         }
-        file.flush().await.map_err(|e| e.to_string())
+        file.flush().await.map_err(|e| e.to_string())?;
+        Ok(bytes)
     }
     .await;
     match result {
-        Ok(()) => tokio::fs::rename(&part, path).await.map_err(|e| e.to_string()),
+        Ok(bytes) => {
+            tokio::fs::rename(&part, path).await.map_err(|e| e.to_string())?;
+            Ok(bytes)
+        }
         Err(e) => {
             let _ = tokio::fs::remove_file(&part).await;
             Err(e)

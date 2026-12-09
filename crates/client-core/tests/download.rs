@@ -291,3 +291,24 @@ async fn an_endless_subtitle_is_cut_off_and_removed() {
     let left: Vec<_> = files(dir.path()).into_iter().filter(|(n, _)| n.contains(".sub0")).collect();
     assert!(left.is_empty(), "nothing of the subtitle is left: {left:?}");
 }
+
+/// Subtitles share the cache limit with their video: however many the server lists, and
+/// however big, an item's files together never take more than the limit.
+#[tokio::test]
+async fn an_items_subtitles_together_stay_within_the_cache_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, _) = start(dir.path(), &content(600), 0).await;
+    let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
+    let out = dir.path().join("cache");
+    let mut j = job("a", format!("http://{addr}/f"), out.join("a"));
+    j.max_bytes = 1_000;
+    j.subs = (0..5)
+        .map(|i| (format!("http://{addr}/full"), out.join(format!("a.sub{i}.srt"))))
+        .collect();
+    dl.enqueue(j, Priority::Current);
+    let (last, _) = until_final(&mut rx).await;
+    assert_eq!(last, DownloadEvent::Done { file_id: FileId("a".into()) });
+    let on_disk = files(&out);
+    assert!(on_disk.iter().map(|(_, size)| size).sum::<u64>() <= 1_000, "{on_disk:?}");
+    assert!(on_disk.iter().all(|(name, _)| !name.ends_with(".part")), "{on_disk:?}");
+}

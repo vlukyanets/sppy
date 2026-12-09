@@ -1031,11 +1031,7 @@ impl<L: PlayerLauncher> Session<L> {
         let (http, max, done) =
             (self.http.clone(), self.cache_limit_bytes(), self.vobsubs_tx.clone());
         tokio::spawn(async move {
-            for (url, path) in files {
-                if let Err(e) = crate::download::fetch_to_file(&http, &url, &path, max).await {
-                    tracing::warn!("cannot fetch VobSub subtitle: {e}");
-                }
-            }
+            crate::download::fetch_subtitles(&http, &files, max).await;
             let _ = done.send(id);
         });
     }
