@@ -371,3 +371,38 @@ async fn a_burst_of_downloads_from_one_address_is_answered() {
     assert_eq!(answered, 24, "only {answered} of 24 were answered");
     server.shutdown().await;
 }
+
+/// A participant whose address has all the members' places it may stays a newcomer: when
+/// newer ones push it out, its connection closes (it may come back), rather than stay open
+/// and counted nowhere.
+#[tokio::test]
+async fn a_participant_without_a_members_place_makes_way_like_a_newcomer() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = sppy_server::ServerConfig { max_connections_per_ip: 1, ..test_config() };
+    let server = start_server(dir.path(), config).await;
+    let hello = |nickname: &str| ClientMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        room: RoomId::main(),
+        auth: Auth::Invite { token: server.invite_token() },
+        nickname: nickname.into(),
+        client: "test/0".into(),
+    };
+    let mut a = TestClient::connect_raw_from(server.local_addr, 40).await;
+    a.send(hello("a")).await;
+    assert!(matches!(a.recv().await, ServerMsg::Welcome(_)));
+    let mut b = TestClient::connect_raw_from(server.local_addr, 40).await;
+    b.send(hello("b")).await;
+    assert!(matches!(b.recv().await, ServerMsg::Welcome(_)));
+
+    let mut strangers = Vec::new();
+    for n in 0..MAX_NEWCOMERS as u8 {
+        strangers.push(tcp_from(server.local_addr, 100 + n).await);
+    }
+    b.recv_until_closed().await;
+    a.recv_until(|m| {
+        matches!(m, ServerMsg::Room(r)
+            if r.participants.iter().any(|p| p.nickname == "b" && !p.connected))
+    })
+    .await;
+    server.shutdown().await;
+}

@@ -267,8 +267,9 @@ Built-in limits keep one participant from spoiling the room for the others:
   are 128, the oldest of them is closed to let a new one in, so strangers from many
   addresses cannot keep out someone with a link;
 - once a connection has shown a token it is counted apart: one address may have 64 such
-  connections (`max_connections_per_ip`), the server 512 in all; a request's headers must
-  arrive within 10 seconds;
+  connections (`max_connections_per_ip`), the server 512 in all; one past those limits
+  still works, but counts as one that has not shown a token and may be closed like one;
+  a request's headers must arrive within 10 seconds;
 - an IPv6 address counts as its /64 for every per-address limit.
 
 ### As a service (systemd)

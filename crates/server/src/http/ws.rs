@@ -179,6 +179,12 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
                 tracing::info!(room = seat.room, participant = seat.pid.0, "ping timeout");
                 break;
             }
+            // Its address had all the members' places it may, so it stayed a newcomer
+            // (see `Places`): it makes way like one, rather than stay open counted nowhere.
+            () = place.evicted() => {
+                tracing::info!(room = seat.room, participant = seat.pid.0, "made way for a newer connection");
+                break;
+            }
         }
     }
     if !said_bye {
