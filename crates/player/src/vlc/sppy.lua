@@ -83,6 +83,15 @@ local function follow_entries()
   return true
 end
 
+-- Whether VLC found a video or an audio track in the input.
+local function has_tracks(input)
+  for _, name in ipairs({ "video-es", "audio-es" }) do
+    local ok, values = pcall(vlc.var.get_list, input, name)
+    if ok and values and #values > 0 then return true end
+  end
+  return false
+end
+
 local function status()
   local input = vlc.object.input()
   if not input then
@@ -95,10 +104,15 @@ local function status()
   local item = vlc.input.item()
   local title = item and item:name() or ""
   title = string.gsub(title, "%c", " ")
+  local state = int(vlc.var.get(input, "state"))
+  -- A playlist (a playlist file, a page VLC's scripts read) is playing or paused for a
+  -- moment before VLC reads what it lists, and has no track: it is still opening (1).
+  -- A stream (HLS) can be paused before its tracks show: it is still opening too.
+  if (state == 2 or state == 3) and not has_tracks(input) then state = 1 end
   return "status\t" .. string.format("%d\t%d\t%d\t%d\t%d\t",
     int(vlc.var.get(input, "time")),
     int(vlc.var.get(input, "length")),
-    int(vlc.var.get(input, "state")),
+    state,
     int(vlc.var.get(input, "rate") * 1000000),
     int(vlc.var.get(input, "cache") * 1000)) .. title
 end
