@@ -129,6 +129,35 @@ async fn preload_failure_falls_back_to_stream() {
     server.shutdown().await;
 }
 
+/// A copy in the cache under the next item's id that is not its file (the host replaced
+/// the file, or it came from another server) does not stop the prefetch.
+#[tokio::test]
+async fn a_stale_copy_of_the_next_item_is_fetched_again() {
+    let (dir, media, cache) =
+        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(media.path().join("Next.mkv"), b"next file").unwrap();
+    let server = media_server(dir.path(), media.path()).await;
+    let next = server.file_id(media.path(), Path::new("Next.mkv"));
+    let next_path = cache.path().join("media").join(&next.0);
+    std::fs::create_dir_all(next_path.parent().unwrap()).unwrap();
+    std::fs::write(&next_path, b"what it was").unwrap();
+    let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
+    // The item must carry its fingerprint: add once the library has them.
+    eventually("library fingerprinted", 5, || {
+        format!("{:?}", snap(&h.handle).library).matches("Fingerprint").count() == 2
+    })
+    .await;
+    h.send(UiCommand::PlaylistAdd(vec![
+        Source::File { file_id: movie(&server, media.path()) },
+        Source::File { file_id: next },
+    ]));
+    eventually("next item fetched again", 5, || {
+        std::fs::read(&next_path).is_ok_and(|b| b == b"next file")
+    })
+    .await;
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn prefetches_next_item_and_clear_cache_keeps_playlist_files() {
     let (dir, media, cache) =

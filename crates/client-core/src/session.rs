@@ -941,7 +941,7 @@ impl<L: PlayerLauncher> Session<L> {
             return;
         };
         if let Source::File { file_id } = &next.source
-            && self.cache.complete(file_id).is_none()
+            && self.cache.complete_matching(file_id, next.fingerprint.as_ref()).is_none()
             && self.local_copy(&next).is_none()
             && !(next.fingerprint.is_none() && self.snap.local.indexed_files != Some(0))
             && let Some(job) = self.download_job(&next, file_id)
