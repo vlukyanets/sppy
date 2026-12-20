@@ -858,6 +858,27 @@ mod playlist {
                 .any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { .. } }))
         );
     }
+
+    /// After an update that changed how file ids are made, the playlist saved before it
+    /// names ids the library no longer has: the items find their files by fingerprint.
+    #[test]
+    fn an_item_whose_file_id_is_gone_finds_its_file_by_fingerprint() {
+        let (mut r, h) = setup();
+        let fp = |b: u8| Some(Fingerprint { size: 5, hash: format!("{b:02x}").repeat(32) });
+        let with = |id: &str, b: u8| FileInfo { fingerprint: fp(b), ..file_info(id) };
+        r.set_library(0, vec![with("old", 1), with("kept", 2)]);
+        add(&mut r, 0, h, vec![file_src("old"), file_src("kept")], None);
+
+        let effects = r.set_library(0, vec![with("new", 1), with("kept", 2), with("other", 2)]);
+        let sources: Vec<_> = r.playlist().iter().map(|i| i.source.clone()).collect();
+        assert_eq!(sources, vec![file_src("new"), file_src("kept")]);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { .. } }))
+        );
+        assert!(effects.iter().any(|e| matches!(e, Effect::Persist)), "found again next start");
+    }
 }
 
 pub(super) fn ready() -> MediaStatus {

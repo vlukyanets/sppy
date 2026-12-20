@@ -61,3 +61,44 @@ async fn corrupt_state_renamed() {
     assert!(!dir.path().join("state.json").exists());
     server.shutdown().await;
 }
+
+/// A playlist saved by a server that made its file ids another way (an older version,
+/// here: another key) still plays: its items find their files by fingerprint.
+#[tokio::test]
+async fn items_saved_with_ids_made_another_way_find_their_files() {
+    let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(media.path().join("Movie.mkv"), b"movie").unwrap();
+    let cfg = sppy_server::ServerConfig {
+        media: vec![sppy_server::MediaRoot { name: "M".into(), path: media.path().into() }],
+        ..test_config()
+    };
+    let server = start_server(dir.path(), cfg.clone()).await;
+    let old = server.file_id(media.path(), std::path::Path::new("Movie.mkv"));
+    let (mut h, _) =
+        TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
+            .await;
+    // Only an item with a fingerprint can be found again: add once the library has it.
+    h.recv_until(|m| {
+        matches!(m, ServerMsg::Library { roots } if format!("{roots:?}").contains("Fingerprint"))
+    })
+    .await;
+    let sources = vec![Source::File { file_id: old.clone() }];
+    h.send(ClientMsg::PlaylistAdd { req_id: 1, sources, after: None }).await;
+    h.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if !items.is_empty())).await;
+    server.shutdown().await;
+
+    std::fs::remove_file(dir.path().join("library-key")).unwrap();
+    let server = start_server(dir.path(), cfg).await;
+    let new = server.file_id(media.path(), std::path::Path::new("Movie.mkv"));
+    assert_ne!(new, old);
+    let (mut h, w) =
+        TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
+            .await;
+    // Found once the fingerprints are known: before the join, or after it.
+    let found = Source::File { file_id: new };
+    if w.playlist[0].source != found {
+        h.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items[0].source == found))
+            .await;
+    }
+    server.shutdown().await;
+}

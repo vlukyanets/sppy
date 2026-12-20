@@ -38,11 +38,27 @@ impl Room {
     /// Replace the catalog of known library files; refresh metadata of playlist items.
     pub fn set_library(&mut self, _now_ms: u64, files: Vec<FileInfo>) -> Vec<Effect> {
         self.catalog = files.into_iter().map(|f| (f.file_id.clone(), f)).collect();
-        let mut changed = false;
+        // Of the same content in several places, always the same one.
+        let mut by_fingerprint: std::collections::HashMap<&Fingerprint, &FileId> =
+            std::collections::HashMap::new();
+        for (id, fp) in
+            self.catalog.iter().filter_map(|(id, f)| Some((id, f.fingerprint.as_ref()?)))
+        {
+            by_fingerprint.entry(fp).and_modify(|e| *e = (*e).min(id)).or_insert(id);
+        }
+        let (mut changed, mut relinked) = (false, false);
         for item in &mut self.playlist {
-            let Source::File { file_id } = &item.source else {
+            let Source::File { file_id } = &mut item.source else {
                 continue;
             };
+            // Its id is gone (ids made another way since an update, the file moved): the
+            // same content elsewhere in the library is the file.
+            if !self.catalog.contains_key(file_id)
+                && let Some(found) = item.fingerprint.as_ref().and_then(|fp| by_fingerprint.get(fp))
+            {
+                *file_id = (*found).clone();
+                relinked = true;
+            }
             let Some(info) = self.catalog.get(file_id) else {
                 continue;
             };
@@ -57,7 +73,11 @@ impl Room {
                 changed = true;
             }
         }
-        if changed { vec![self.broadcast_playlist()] } else { Vec::new() }
+        match (changed, relinked) {
+            (_, true) => vec![self.broadcast_playlist(), Effect::Persist],
+            (true, false) => vec![self.broadcast_playlist()],
+            (false, false) => Vec::new(),
+        }
     }
 
     pub(super) fn playlist_add(
