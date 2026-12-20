@@ -78,6 +78,9 @@ async fn items_saved_with_ids_made_another_way_find_their_files() {
         TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
             .await;
     // Only an item with a fingerprint can be found again: add once the library has it.
+    // Asked for, as the scan may be over already: the answer has the fingerprints, or
+    // the scan's own Library follows it.
+    h.send(ClientMsg::GetLibrary).await;
     h.recv_until(|m| {
         matches!(m, ServerMsg::Library { roots } if format!("{roots:?}").contains("Fingerprint"))
     })
