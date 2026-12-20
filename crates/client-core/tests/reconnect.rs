@@ -31,7 +31,7 @@ async fn streamed_file_keeps_its_url_after_server_restart() {
     let server = start_server(dir.path(), cfg.clone()).await;
     let addr = server.local_addr;
     let h = host(&server, FakeConfig::default()).await;
-    let movie = sppy_server::library::file_id("Movies", Path::new("Movie.mkv"));
+    let movie = server.file_id(media.path(), Path::new("Movie.mkv"));
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie }]));
     eventually("streaming", 5, || last_url(&h).is_some()).await;
     let first = last_url(&h).unwrap();

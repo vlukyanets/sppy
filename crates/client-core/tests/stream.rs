@@ -90,7 +90,7 @@ async fn preferred_subtitle_language_is_added_first() {
         sppy_client_core::config::ClientConfig { nickname: "host".into(), ..Default::default() };
     client_cfg.player.subtitle_languages = vec!["ru".into()];
     let h = host_with(&server, FakeConfig::default(), client_cfg).await;
-    let movie = sppy_server::library::file_id("Movies", std::path::Path::new("Movie.mkv"));
+    let movie = server.file_id(media.path(), std::path::Path::new("Movie.mkv"));
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie }]));
     eventually("subtitles added", 5, || {
         h.launcher.remote().is_some_and(|r| {
@@ -127,7 +127,7 @@ async fn vobsub_is_given_to_the_player_as_a_local_idx_with_its_sub() {
         ..Default::default()
     };
     let h = host_with(&server, FakeConfig::default(), client_cfg).await;
-    let movie = sppy_server::library::file_id("Movies", std::path::Path::new("Movie.mkv"));
+    let movie = server.file_id(media.path(), std::path::Path::new("Movie.mkv"));
     h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie }]));
     let idx_path = || {
         h.launcher.remote().and_then(|r| {

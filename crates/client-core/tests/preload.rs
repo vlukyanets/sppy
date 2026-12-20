@@ -30,7 +30,7 @@ async fn media_server(dir: &Path, media: &Path) -> ServerHandle {
 async fn cached_only(dir: &Path, media: &Path, cache: &Path) -> ServerHandle {
     let server = media_server(dir, media).await;
     std::fs::create_dir_all(cache.join("media")).unwrap();
-    std::fs::write(cache.join("media").join(&movie().0), data()).unwrap();
+    std::fs::write(cache.join("media").join(&movie(&server, media).0), data()).unwrap();
     server
 }
 
@@ -44,8 +44,8 @@ fn preload_config(cache: &Path) -> ClientConfig {
     }
 }
 
-fn movie() -> FileId {
-    sppy_server::library::file_id("Movies", Path::new("Movie.mkv"))
+fn movie(server: &ServerHandle, media: &Path) -> FileId {
+    server.file_id(media, Path::new("Movie.mkv"))
 }
 
 fn loaded_path(p: &Peer) -> Option<PathBuf> {
@@ -61,10 +61,10 @@ async fn preload_mode_loads_local_file_after_download() {
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let server = media_server(dir.path(), media.path()).await;
     let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     eventually("local file loaded", 5, || loaded_path(&h).is_some()).await;
     let path = loaded_path(&h).unwrap();
-    assert_eq!(path, cache.path().join("media").join(&movie().0));
+    assert_eq!(path, cache.path().join("media").join(&movie(&server, media.path()).0));
     assert_eq!(std::fs::read(&path).unwrap(), data());
     eventually("subtitle added", 5, || {
         h.remote().commands().iter().any(|c| matches!(c, FakeCmd::SubAdd(MediaSource::Path(_))))
@@ -85,7 +85,7 @@ async fn preload_uses_completed_cache_entry() {
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let server = cached_only(dir.path(), media.path(), cache.path()).await;
     let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     eventually("cached file loaded", 5, || loaded_path(&h).is_some()).await;
     assert_eq!(std::fs::read(loaded_path(&h).unwrap()).unwrap(), data());
     server.shutdown().await;
@@ -97,11 +97,13 @@ async fn preload_failure_falls_back_to_stream() {
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let server = media_server(dir.path(), media.path()).await;
     // A directory where the .part file should go makes every attempt fail.
-    std::fs::create_dir_all(cache.path().join("media").join(format!("{}.part", movie().0)))
-        .unwrap();
+    std::fs::create_dir_all(
+        cache.path().join("media").join(format!("{}.part", movie(&server, media.path()).0)),
+    )
+    .unwrap();
     let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
     let mut events = h.handle.subscribe_events();
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     let streamed = || {
         h.launcher.remote().is_some_and(|r| {
             r.commands()
@@ -133,10 +135,10 @@ async fn prefetches_next_item_and_clear_cache_keeps_playlist_files() {
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     std::fs::write(media.path().join("Next.mkv"), b"next file").unwrap();
     let server = media_server(dir.path(), media.path()).await;
-    let next = sppy_server::library::file_id("Movies", Path::new("Next.mkv"));
+    let next = server.file_id(media.path(), Path::new("Next.mkv"));
     let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
     h.send(UiCommand::PlaylistAdd(vec![
-        Source::File { file_id: movie() },
+        Source::File { file_id: movie(&server, media.path()) },
         Source::File { file_id: next.clone() },
     ]));
     let next_path = cache.path().join("media").join(&next.0);
@@ -152,7 +154,7 @@ async fn prefetches_next_item_and_clear_cache_keeps_playlist_files() {
     eventually("item removed", 5, || snap(&h.handle).playlist.len() == 1).await;
     h.send(UiCommand::ClearCache);
     eventually("next deleted", 5, || !next_path.exists()).await;
-    assert!(cache.path().join("media").join(&movie().0).is_file());
+    assert!(cache.path().join("media").join(&movie(&server, media.path()).0).is_file());
     server.shutdown().await;
 }
 
@@ -163,8 +165,11 @@ async fn stream_mode_uses_a_completed_cache_entry() {
     let server = cached_only(dir.path(), media.path(), cache.path()).await;
     let config = ClientConfig { mode: DeliveryMode::Stream, ..preload_config(cache.path()) };
     let h = host_with(&server, FakeConfig::default(), config).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     eventually("cached file loaded", 5, || loaded_path(&h).is_some()).await;
-    assert_eq!(loaded_path(&h).unwrap(), cache.path().join("media").join(&movie().0));
+    assert_eq!(
+        loaded_path(&h).unwrap(),
+        cache.path().join("media").join(&movie(&server, media.path()).0)
+    );
     server.shutdown().await;
 }

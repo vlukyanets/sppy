@@ -77,7 +77,8 @@ Run each instance with its own home so they do not share config and cache:
 9. B: switch to **Preload**, select another item → progress bar in Participants, then
    playback from the cache. Settings shows the cache size; **Clear cache** keeps playlist files.
 10. A: while hosting, add a folder in Settings → My media folders and Save → it appears
-   in B's Library without restarting.
+   in B's Library without restarting. Rename that folder (same path) and Save → B's Library
+   shows the new name at once, and an item from it already in the playlist still plays.
 11. B: Settings → My media folders → add a folder containing a renamed copy of a library
    file, Save → "Video files found" updates and that item plays from the local copy
    (Participants shows `local`). Copy another file there, press **Rescan** → it is found.

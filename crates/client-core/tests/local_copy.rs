@@ -25,8 +25,8 @@ async fn media_server(dir: &Path, media: &Path) -> ServerHandle {
     start_server(dir, cfg).await
 }
 
-fn movie() -> FileId {
-    sppy_server::library::file_id("Movies", Path::new("Movie.mkv"))
+fn movie(server: &ServerHandle, media: &Path) -> FileId {
+    server.file_id(media, Path::new("Movie.mkv"))
 }
 
 fn cfg(cache: &Path, mine: &Path) -> ClientConfig {
@@ -69,13 +69,16 @@ async fn local_copy_used_instead_of_download() {
     std::fs::write(&copy, movie_bytes()).unwrap();
     let server = media_server(dir.path(), media.path()).await;
     let h = host_with(&server, FakeConfig::default(), cfg(cache.path(), mine.path())).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     eventually("local copy loaded", 5, || loaded_paths(&h).contains(&copy)).await;
     eventually("delivery local", 5, || {
         snap(&h.handle).progress.values().any(|p| p.delivery == Delivery::Local)
     })
     .await;
-    assert!(!cache.path().join("media").join(&movie().0).exists(), "nothing was downloaded");
+    assert!(
+        !cache.path().join("media").join(&movie(&server, media.path()).0).exists(),
+        "nothing was downloaded"
+    );
     server.shutdown().await;
 }
 
@@ -94,7 +97,7 @@ async fn chosen_file_that_does_not_match_warns_but_plays() {
         ClientConfig { mode: DeliveryMode::Stream, ..cfg(cache.path(), Path::new("/nonexistent")) };
     let h = host_with(&server, FakeConfig::default(), config).await;
     let mut events = h.handle.subscribe_events();
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     eventually("fingerprint known", 5, || {
         snap(&h.handle).playlist.first().is_some_and(|i| i.fingerprint.is_some())
     })
@@ -119,10 +122,13 @@ async fn host_library_folders_count_as_local_copies() {
     config.host.media = vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }];
     let h = host_with(&server, FakeConfig::default(), config).await;
     eventually("folders indexed", 5, || snap(&h.handle).local.indexed_files == Some(1)).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     let original = media.path().join("Movie.mkv");
     eventually("library file loaded", 5, || loaded_paths(&h).contains(&original)).await;
-    assert!(!cache.path().join("media").join(&movie().0).exists(), "nothing was downloaded");
+    assert!(
+        !cache.path().join("media").join(&movie(&server, media.path()).0).exists(),
+        "nothing was downloaded"
+    );
     server.shutdown().await;
 }
 
@@ -143,9 +149,12 @@ async fn media_folders_changed_at_runtime_are_used() {
     eventually("nothing indexed", 5, || snap(&h.handle).local.indexed_files == Some(0)).await;
     h.send(UiCommand::SetMediaFolders(vec![mine.path().to_path_buf()]));
     eventually("new folder indexed", 5, || snap(&h.handle).local.indexed_files == Some(1)).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     eventually("local copy loaded", 5, || loaded_paths(&h).contains(&copy)).await;
-    assert!(!cache.path().join("media").join(&movie().0).exists(), "nothing was downloaded");
+    assert!(
+        !cache.path().join("media").join(&movie(&server, media.path()).0).exists(),
+        "nothing was downloaded"
+    );
     server.shutdown().await;
 }
 
@@ -162,9 +171,9 @@ async fn next_item_with_a_local_copy_is_not_prefetched() {
     config.host.media = vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }];
     let h = host_with(&server, FakeConfig::default(), config).await;
     eventually("folders indexed", 5, || snap(&h.handle).local.indexed_files == Some(2)).await;
-    let second_id = sppy_server::library::file_id("Movies", Path::new("Second.mkv"));
+    let second_id = server.file_id(media.path(), Path::new("Second.mkv"));
     h.send(UiCommand::PlaylistAdd(vec![
-        Source::File { file_id: movie() },
+        Source::File { file_id: movie(&server, media.path()) },
         Source::File { file_id: second_id.clone() },
     ]));
     let original = media.path().join("Movie.mkv");
@@ -213,9 +222,12 @@ async fn waits_for_the_fingerprint_before_downloading() {
     let server = start_server(dir.path(), server_cfg).await;
     let h = host_with(&server, FakeConfig::default(), cfg(cache.path(), mine.path())).await;
     eventually("folder indexed", 5, || snap(&h.handle).local.indexed_files == Some(1)).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     eventually("local copy loaded", 5, || loaded_paths(&h).contains(&copy)).await;
-    assert!(!cache.path().join("media").join(&movie().0).exists(), "nothing was downloaded");
+    assert!(
+        !cache.path().join("media").join(&movie(&server, media.path()).0).exists(),
+        "nothing was downloaded"
+    );
     server.shutdown().await;
 }
 
@@ -242,7 +254,7 @@ async fn gives_up_waiting_for_the_fingerprint_and_streams() {
     };
     let h = host_with(&server, FakeConfig::default(), config).await;
     eventually("folder indexed", 5, || snap(&h.handle).local.indexed_files == Some(1)).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie() }]));
+    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
     let streamed = || {
         h.launcher.remote().is_some_and(|r| {
             r.commands()

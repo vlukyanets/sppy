@@ -152,13 +152,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.mkv"), b"abc").unwrap();
         let roots = [sppy_common::config::MediaRoot { name: "M".into(), path: dir.path().into() }];
-        let mut lib = crate::library::Library::scan(&roots);
+        let mut lib = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
         let mut cache = FingerprintCache::default();
         assert_eq!(lib.fill_metadata(&mut cache), 1);
         assert_eq!(cache.len(), 1);
         let f = lib.files().next().unwrap();
         assert_eq!(f.fingerprint.as_ref().unwrap().size, 3);
-        let mut lib2 = crate::library::Library::scan(&roots);
+        let mut lib2 = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
         assert_eq!(lib2.fill_metadata(&mut cache), 0, "served from cache");
         assert!(lib2.files().next().unwrap().fingerprint.is_some());
     }
@@ -181,7 +181,7 @@ mod tests {
         std::fs::write(dir.path().join("a.mkv"), tiny_mkv()).unwrap();
         std::fs::write(dir.path().join("b.avi"), b"RIFF....AVI ").unwrap();
         let roots = [sppy_common::config::MediaRoot { name: "M".into(), path: dir.path().into() }];
-        let mut lib = crate::library::Library::scan(&roots);
+        let mut lib = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
         let mut cache = FingerprintCache::default();
         assert_eq!(lib.fill_metadata(&mut cache), 2);
         let duration = |lib: &crate::library::Library, name: &str| {
@@ -197,7 +197,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         cache.save(data.path()).unwrap();
         let mut cache = FingerprintCache::load(data.path());
-        let mut lib2 = crate::library::Library::scan(&roots);
+        let mut lib2 = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
         assert_eq!(lib2.fill_metadata(&mut cache), 0, "nothing read again");
         assert_eq!(duration(&lib2, "a"), Some(1_500));
     }
@@ -221,7 +221,7 @@ mod tests {
         std::fs::write(data.path().join("library-cache.json"), old).unwrap();
         let mut cache = FingerprintCache::load(data.path());
         let roots = [sppy_common::config::MediaRoot { name: "M".into(), path: dir.path().into() }];
-        let mut lib = crate::library::Library::scan(&roots);
+        let mut lib = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
         assert_eq!(lib.fill_metadata(&mut cache), 1, "only the duration is read");
         assert_eq!(lib.files().next().unwrap().duration_ms, Some(1_500));
         assert_eq!(lib.files().next().unwrap().fingerprint.as_ref(), Some(&fp));
@@ -250,7 +250,8 @@ mod tests {
         let fill = |json: String| {
             std::fs::write(data.path().join("library-cache.json"), json).unwrap();
             let mut cache = FingerprintCache::load(data.path());
-            let mut lib = crate::library::Library::scan(&roots);
+            let mut lib =
+                crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
             let read = lib.fill_metadata(&mut cache);
             (read, lib.files().next().unwrap().duration_ms)
         };

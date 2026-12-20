@@ -10,7 +10,8 @@ pub struct ParticipantId(pub u64);
 #[serde(transparent)]
 pub struct ItemId(pub u64);
 
-/// Library file id: the first 16 hex characters of `blake3(root_name + "/" + relative_path)`.
+/// Library file id: 16 hex characters the server derives from the path of the file in its
+/// shared folder (the folder's path, not its name) and a secret of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FileId(pub String);

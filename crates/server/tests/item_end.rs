@@ -35,7 +35,7 @@ async fn the_room_moves_on_when_the_file_ends_with_nobody_watching() {
     let (mut h, _) =
         TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
             .await;
-    let id = |name: &str| sppy_server::library::file_id("M", std::path::Path::new(name));
+    let id = |name: &str| server.file_id(media.path(), std::path::Path::new(name));
     let sources =
         vec![Source::File { file_id: id("1.mkv") }, Source::File { file_id: id("2.mkv") }];
     // Durations arrive with the background fingerprint pass: add once they are known.

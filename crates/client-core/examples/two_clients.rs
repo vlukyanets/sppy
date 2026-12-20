@@ -54,7 +54,7 @@ async fn main() -> anyhow::Result<()> {
     let file_id = std::fs::read_dir(&media_dir)?
         .flatten()
         .next()
-        .map(|e| sppy_server::library::file_id("Media", std::path::Path::new(&e.file_name())))
+        .map(|e| server.file_id(&media_dir, std::path::Path::new(&e.file_name())))
         .ok_or_else(|| anyhow::anyhow!("no media file"))?;
     let launcher = MpvLauncher::new(MpvConfig::default());
     let cfg = |nick: &str| ClientConfig { nickname: nick.into(), ..ClientConfig::default() };

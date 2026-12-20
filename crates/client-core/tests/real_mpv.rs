@@ -55,7 +55,7 @@ async fn two_real_mpv_clients_stay_in_sync() {
         ..test_config()
     };
     let server = start_server(&dir.path().join("server"), cfg).await;
-    let file_id = sppy_server::library::file_id("Clips", Path::new("clip.mkv"));
+    let file_id = server.file_id(dir.path(), Path::new("clip.mkv"));
     let _ = &clip;
     let launcher = MpvLauncher::new(MpvConfig { headless: true, ..MpvConfig::default() });
     let cfg = |nick: &str| ClientConfig { nickname: nick.into(), ..ClientConfig::default() };
@@ -129,7 +129,7 @@ end)
         ..test_config()
     };
     let server = start_server(&dir.path().join("server"), cfg).await;
-    let file_id = sppy_server::library::file_id("Clips", Path::new("clip.mkv"));
+    let file_id = server.file_id(dir.path(), Path::new("clip.mkv"));
     let launcher = MpvLauncher::new(MpvConfig {
         headless: true,
         extra_args: vec![format!("--script={}", script.display())],
@@ -174,7 +174,7 @@ async fn real_mpv_keeps_its_offset() {
         ..test_config()
     };
     let server = start_server(&dir.path().join("server"), cfg).await;
-    let file_id = sppy_server::library::file_id("Clips", Path::new("clip.mkv"));
+    let file_id = server.file_id(dir.path(), Path::new("clip.mkv"));
     let launcher = MpvLauncher::new(MpvConfig { headless: true, ..MpvConfig::default() });
     let mut config = ClientConfig { nickname: "a".into(), ..ClientConfig::default() };
     config.player.offset_ms = 2_000;

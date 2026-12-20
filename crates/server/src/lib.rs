@@ -42,6 +42,7 @@ pub struct ServerHandle {
     /// What links pin of the server's TLS certificate (`sppys://…/<token>#<pin>`).
     pub cert_pin: String,
     invite: Arc<RwLock<String>>,
+    library_key: library::LibraryKey,
     hub: mpsc::UnboundedSender<HubInput>,
     stop_http: oneshot::Sender<()>,
     http_task: JoinHandle<()>,
@@ -50,6 +51,15 @@ pub struct ServerHandle {
 impl ServerHandle {
     pub fn invite_token(&self) -> String {
         self.invite.read().expect("invite lock").clone()
+    }
+
+    /// The id this server gives the file at `rel_path` in the shared folder at `root_path`.
+    pub fn file_id(
+        &self,
+        root_path: &std::path::Path,
+        rel_path: &std::path::Path,
+    ) -> sppy_proto::FileId {
+        library::file_id(&self.library_key, root_path, rel_path)
     }
 
     /// Replace the shared folders (the embedding app saves them itself) and rescan.
@@ -107,6 +117,7 @@ pub async fn start_with(
     }
     let main_tokens = slots[0].tokens.clone();
     let tls = tls::load_or_create(&data_dir)?;
+    let key = library::LibraryKey::load_or_create(&data_dir)?;
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|source| ServerError::Bind { addr: config.listen, source })?;
@@ -114,8 +125,8 @@ pub async fn start_with(
 
     let clock = ServerClock::new();
     // Quick scan now (no hashing); fingerprints follow in the background.
-    let roots = config.media.clone();
-    let library = tokio::task::spawn_blocking(move || library::Library::scan(&roots))
+    let (roots, scan_key) = (config.media.clone(), key.clone());
+    let library = tokio::task::spawn_blocking(move || library::Library::scan(&scan_key, &roots))
         .await
         .map_err(|e| ServerError::State(format!("library scan failed: {e}")))?;
     for slot in &mut slots {
@@ -141,6 +152,7 @@ pub async fn start_with(
             },
             config_file: options.config_file,
             hash_delay_ms: config.hash_delay_ms,
+            key: key.clone(),
         },
         hub_tx.clone(),
     );
@@ -165,6 +177,7 @@ pub async fn start_with(
         host_token: main_tokens.host,
         cert_pin: tls.pin,
         invite: main_tokens.invite,
+        library_key: key,
         hub: hub_tx,
         stop_http: stop_tx,
         http_task,

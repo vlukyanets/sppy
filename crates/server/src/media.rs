@@ -6,7 +6,7 @@ use std::sync::RwLock;
 
 use sppy_common::config::MediaRoot;
 
-use crate::library::{FingerprintCache, Library};
+use crate::library::{FingerprintCache, Library, LibraryKey};
 
 #[derive(Default)]
 pub struct SharedMedia {
@@ -40,8 +40,8 @@ impl SharedMedia {
 }
 
 /// Full scan plus fingerprints (blocking; run in `spawn_blocking`).
-pub fn scan_with_fingerprints(roots: &[MediaRoot], data_dir: &Path) -> Library {
-    let mut lib = Library::scan(roots);
+pub fn scan_with_fingerprints(key: &LibraryKey, roots: &[MediaRoot], data_dir: &Path) -> Library {
+    let mut lib = Library::scan(key, roots);
     let mut cache = FingerprintCache::load(data_dir);
     if lib.fill_metadata(&mut cache) > 0
         && let Err(e) = cache.save(data_dir)

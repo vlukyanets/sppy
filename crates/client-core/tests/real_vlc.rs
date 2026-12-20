@@ -62,7 +62,7 @@ async fn real_mpv_and_vlc_clients_stay_in_sync() {
         ..test_config()
     };
     let server = start_server(&dir.path().join("server"), cfg).await;
-    let file_id = sppy_server::library::file_id("Clips", Path::new("clip.mkv"));
+    let file_id = server.file_id(dir.path(), Path::new("clip.mkv"));
     let mpv = MpvLauncher::new(MpvConfig { headless: true, ..MpvConfig::default() });
     let vlc = VlcLauncher::new(VlcConfig {
         headless: true,

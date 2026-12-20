@@ -94,6 +94,8 @@ pub struct Folders {
     pub config_file: Option<PathBuf>,
     /// Tests: wait this long before hashing.
     pub hash_delay_ms: u64,
+    /// What the ids of their files are derived with.
+    pub key: crate::library::LibraryKey,
 }
 
 /// Which folders of this machine the host may add over the protocol.
@@ -340,13 +342,15 @@ impl Hub {
         self.scanning = true;
         let generation = self.scan_generation;
         let roots = self.folders.roots.clone();
+        let key = self.folders.key.clone();
         let data_dir = self.data_dir.clone();
         let tx = self.self_tx.clone();
         let delay = Duration::from_millis(self.folders.hash_delay_ms);
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            let scan =
-                tokio::task::spawn_blocking(move || scan_with_fingerprints(&roots, &data_dir));
+            let scan = tokio::task::spawn_blocking(move || {
+                scan_with_fingerprints(&key, &roots, &data_dir)
+            });
             let library =
                 scan.await.inspect_err(|e| tracing::error!("library scan failed: {e}")).ok();
             let _ = tx.send(HubInput::LibraryUpdated { generation, library });
@@ -654,7 +658,8 @@ impl Hub {
         tracing::info!("shared folders: {:?}", roots.iter().map(|r| &r.name).collect::<Vec<_>>());
         self.folders.roots = roots;
         // Before the scan, which can take minutes: a folder no longer shared is not served
-        // meanwhile. The scans running now are out of date, their results dropped.
+        // meanwhile, and one renamed shows its new name. The scans running now are out of
+        // date, their results dropped.
         self.spawn_scan();
         let left = {
             let mut lib = self.media.library.write().expect("library lock");
@@ -822,6 +827,7 @@ mod tests {
             adding: Adding::NoMediaRoot,
             config_file: None,
             hash_delay_ms,
+            key: crate::library::LibraryKey::fixed(),
         };
         let (self_tx, self_rx) = mpsc::unbounded_channel();
         let hub = Hub::new(
@@ -873,8 +879,10 @@ mod tests {
         hub.set_folders(vec![a.clone(), b]);
         let scanned = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
         hub.handle(scanned.await.unwrap().unwrap());
+        let key = hub.folders.key.clone();
         let id = |name: &str| {
-            crate::library::file_id(name, std::path::Path::new(&format!("{name}.mkv"))).0
+            let (root, rel) = (dir.path().join(name), format!("{name}.mkv"));
+            crate::library::file_id(&key, &root, std::path::Path::new(&rel)).0
         };
         assert!(hub.media.resolve(&id("b"), None, false).is_some());
 
@@ -882,6 +890,32 @@ mod tests {
         hub.set_folders(vec![a]);
         assert!(hub.media.resolve(&id("b"), None, false).is_none(), "still served");
         assert!(hub.media.resolve(&id("a"), None, false).is_some());
+    }
+
+    /// A folder renamed (the same path, another name) keeps its files: the playlists and
+    /// the guests' copies know them by their ids.
+    #[tokio::test]
+    async fn the_files_of_a_renamed_folder_keep_their_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("media");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("x.mkv"), "x").unwrap();
+        let (mut hub, mut rx) = test_hub(0);
+        hub.data_dir = dir.path().join("data");
+        let scanned = async |hub: &mut Hub, rx: &mut mpsc::UnboundedReceiver<HubInput>| {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
+            hub.handle(next.await.unwrap().unwrap());
+        };
+        hub.set_folders(vec![MediaRoot { name: "Old".into(), path: path.clone() }]);
+        scanned(&mut hub, &mut rx).await;
+        let id = hub.media.library.read().unwrap().files().next().unwrap().file_id.0.clone();
+
+        hub.set_folders(vec![MediaRoot { name: "New".into(), path }]);
+        assert!(hub.media.resolve(&id, None, false).is_some(), "gone until the rescan");
+        let tree = hub.media.library.read().unwrap().tree();
+        assert!(matches!(&tree[..], [LibraryNode::Dir { name, .. }] if name == "New"));
+        scanned(&mut hub, &mut rx).await;
+        assert!(hub.media.resolve(&id, None, false).is_some(), "another id after the rescan");
     }
 
     /// What a connection left behind when its participant came back on another one (its

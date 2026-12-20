@@ -10,7 +10,7 @@ use sppy_common::media::{is_subtitle, is_video};
 use sppy_common::natural::natural_cmp;
 use sppy_proto::{FileId, Fingerprint, LibraryNode, Subtitle};
 
-use super::FingerprintCache;
+use super::{FingerprintCache, LibraryKey};
 use crate::room::FileInfo;
 
 const MAX_DEPTH: usize = 32;
@@ -18,7 +18,8 @@ const MAX_DEPTH: usize = 32;
 #[derive(Debug, Clone)]
 pub struct LibraryFile {
     pub file_id: FileId,
-    pub root: String,
+    /// The path of the shared folder it was found in.
+    pub root: PathBuf,
     pub rel_path: PathBuf,
     pub abs_path: PathBuf,
     pub size: u64,
@@ -36,15 +37,17 @@ pub struct LibraryFile {
 /// All media files of the configured roots.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
-    roots: Vec<String>,
+    roots: Vec<MediaRoot>,
     files: Vec<LibraryFile>,
     index: HashMap<FileId, usize>,
 }
 
-/// First 16 hex chars of `blake3(root_name + "/" + relative_path)`, with `/` separators.
-pub fn file_id(root_name: &str, rel_path: &Path) -> FileId {
+/// First 16 hex chars of `blake3` keyed with `key` of `root_path + "\0" + relative_path`,
+/// with `/` separators. The folder's path, not its name: a folder renamed keeps its ids.
+pub fn file_id(key: &LibraryKey, root_path: &Path, rel_path: &Path) -> FileId {
     let rel = rel_path.to_string_lossy().replace('\\', "/");
-    let hash = blake3::hash(format!("{root_name}/{rel}").as_bytes());
+    let input = format!("{}\0{rel}", root_path.to_string_lossy());
+    let hash = blake3::keyed_hash(&key.0, input.as_bytes());
     FileId(hash.to_hex()[..16].to_owned())
 }
 
@@ -53,9 +56,8 @@ fn hidden(name: &str) -> bool {
 }
 
 impl Library {
-    pub fn scan(roots: &[MediaRoot]) -> Library {
-        let mut lib =
-            Library { roots: roots.iter().map(|r| r.name.clone()).collect(), ..Library::default() };
+    pub fn scan(key: &LibraryKey, roots: &[MediaRoot]) -> Library {
+        let mut lib = Library { roots: roots.to_vec(), ..Library::default() };
         for root in roots {
             if !root.path.is_dir() {
                 tracing::warn!("media folder {} is not a directory, skipping", root.path.display());
@@ -63,7 +65,7 @@ impl Library {
             }
             let mut found = Vec::new();
             let mut visited = std::collections::HashSet::new();
-            walk(root, &root.path, Path::new(""), 0, &mut visited, &mut found);
+            walk(key, root, &root.path, Path::new(""), 0, &mut visited, &mut found);
             found.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
             lib.files.extend(found);
         }
@@ -71,16 +73,18 @@ impl Library {
         lib
     }
 
-    /// Leaves out the files of the folders not among `roots` (no longer shared, or shared
-    /// from another path under the same name), before a scan of `roots` is done. Returns
-    /// whether it left out anything.
+    /// Before a scan of `roots` is done: leaves out the files of the folders no longer
+    /// among them, and gives the folders still there their new names. Returns whether
+    /// anything changed.
     pub fn keep_roots(&mut self, roots: &[MediaRoot]) -> bool {
-        let before = (self.roots.len(), self.files.len());
-        self.roots.retain(|name| roots.iter().any(|r| r.name == *name));
-        self.files
-            .retain(|f| roots.iter().any(|r| r.name == f.root && f.abs_path.starts_with(&r.path)));
+        let kept: Vec<MediaRoot> =
+            roots.iter().filter(|n| self.roots.iter().any(|r| r.path == n.path)).cloned().collect();
+        let files = self.files.len();
+        self.files.retain(|f| kept.iter().any(|r| r.path == f.root));
         self.index = self.files.iter().enumerate().map(|(i, f)| (f.file_id.clone(), i)).collect();
-        before != (self.roots.len(), self.files.len())
+        let changed = kept != self.roots || files != self.files.len();
+        self.roots = kept;
+        changed
     }
 
     pub fn files(&self) -> impl Iterator<Item = &LibraryFile> {
@@ -186,7 +190,7 @@ impl Library {
             .iter()
             .map(|root| {
                 let mut top = Dir::default();
-                for f in self.files.iter().filter(|f| &f.root == root) {
+                for f in self.files.iter().filter(|f| f.root == root.path) {
                     let comps: Vec<String> = f
                         .rel_path
                         .components()
@@ -194,7 +198,7 @@ impl Library {
                         .collect();
                     insert(&mut top, &comps, f);
                 }
-                build(root.clone(), top)
+                build(root.name.clone(), top)
             })
             .collect()
     }
@@ -274,6 +278,7 @@ fn collect_subs_dir(subs_dir: &Path, out: &mut Vec<SubCandidate>) {
 }
 
 fn walk(
+    key: &LibraryKey,
     root: &MediaRoot,
     dir: &Path,
     rel: &Path,
@@ -306,7 +311,7 @@ fn walk(
                 collect_subs_dir(&path, &mut subs);
             }
             if depth < MAX_DEPTH {
-                walk(root, &path, &rel.join(&name), depth + 1, visited, out);
+                walk(key, root, &path, &rel.join(&name), depth + 1, visited, out);
             }
         } else if is_video(&path) {
             videos.push((name, path, meta));
@@ -375,8 +380,8 @@ fn walk(
             .collect();
         let rel_path = rel.join(&name);
         out.push(LibraryFile {
-            file_id: file_id(&root.name, &rel_path),
-            root: root.name.clone(),
+            file_id: file_id(key, &root.path, &rel_path),
+            root: root.path.clone(),
             abs_path: path,
             size: meta.len(),
             mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
@@ -422,22 +427,55 @@ mod tests {
         touch(dir.path(), "notes.txt");
         touch(dir.path(), ".hidden.mkv");
         touch(dir.path(), ".cache/c.mkv");
-        let lib = Library::scan(&roots(dir.path()));
+        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
         assert_eq!(files(&lib), vec!["a.mkv", "deep/er/b.MP4"]);
     }
 
     #[test]
     fn file_id_stable_and_16_hex() {
-        let id = file_id("Movies", Path::new("a/b.mkv"));
-        assert_eq!(id, file_id("Movies", Path::new("a/b.mkv")));
+        let key = LibraryKey::fixed();
+        let id = file_id(&key, Path::new("/m"), Path::new("a/b.mkv"));
+        assert_eq!(id, file_id(&key, Path::new("/m"), Path::new("a/b.mkv")));
         assert_eq!(id.0.len(), 16);
         assert!(id.0.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
-        assert_ne!(id, file_id("Series", Path::new("a/b.mkv")));
+        assert_ne!(id, file_id(&key, Path::new("/s"), Path::new("a/b.mkv")));
+        assert_ne!(id, file_id(&LibraryKey([8; 32]), Path::new("/m"), Path::new("a/b.mkv")));
+        // The same file in two folders, one inside the other, has an id in each.
+        assert_ne!(id, file_id(&key, Path::new("/m/a"), Path::new("b.mkv")));
     }
 
     #[test]
     fn file_id_separator_independent() {
-        assert_eq!(file_id("M", Path::new("a\\b.mkv")), file_id("M", Path::new("a/b.mkv")));
+        let (key, root) = (LibraryKey::fixed(), Path::new("/m"));
+        assert_eq!(
+            file_id(&key, root, Path::new("a\\b.mkv")),
+            file_id(&key, root, Path::new("a/b.mkv"))
+        );
+    }
+
+    #[test]
+    fn a_renamed_folder_keeps_its_files_and_one_no_longer_shared_does_not() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        touch(a.path(), "a.mkv");
+        touch(b.path(), "b.mkv");
+        let root = |name: &str, dir: &tempfile::TempDir| MediaRoot {
+            name: name.into(),
+            path: dir.path().to_path_buf(),
+        };
+        let mut lib = Library::scan(&LibraryKey::fixed(), &[root("A", &a), root("B", &b)]);
+        let id = lib.files().find(|f| f.title == "a").unwrap().file_id.clone();
+        assert!(lib.keep_roots(&[root("Renamed", &a)]));
+        assert!(lib.get(&id).is_some());
+        assert_eq!(files(&lib), vec!["a.mkv"]);
+        let names: Vec<_> = lib
+            .tree()
+            .into_iter()
+            .map(|n| match n {
+                LibraryNode::Dir { name, .. } | LibraryNode::File { name, .. } => name,
+            })
+            .collect();
+        assert_eq!(names, vec!["Renamed"]);
+        assert!(!lib.keep_roots(&[root("Renamed", &a)]), "nothing changed");
     }
 
     #[test]
@@ -446,7 +484,7 @@ mod tests {
         for f in ["Movie.mkv", "Movie.srt", "Movie.en.ass", "Other.srt", "Movie2.srt"] {
             touch(dir.path(), f);
         }
-        let lib = Library::scan(&roots(dir.path()));
+        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
         let f = lib.files().next().unwrap();
         let subs: Vec<_> =
             f.subtitles.iter().map(|(s, _)| (s.label.clone(), s.ext.clone())).collect();
@@ -460,12 +498,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         touch(dir.path(), "Фильм (2019)/Серия 1.mkv");
         touch(dir.path(), "Фильм (2019)/Серия 1.ru.srt");
-        let lib = Library::scan(&roots(dir.path()));
+        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
         let f = lib.files().next().unwrap();
         assert_eq!(f.title, "Серия 1");
         assert_eq!(f.subtitles.len(), 1);
         assert_eq!(f.subtitles[0].0.label.as_deref(), Some("ru"));
-        assert_eq!(f.file_id, file_id("Movies", Path::new("Фильм (2019)/Серия 1.mkv")));
+        let rel = Path::new("Фильм (2019)/Серия 1.mkv");
+        assert_eq!(f.file_id, file_id(&LibraryKey::fixed(), dir.path(), rel));
         assert!(lib.get(&f.file_id).is_some());
     }
 
@@ -475,7 +514,7 @@ mod tests {
         touch(dir.path(), "b.mkv");
         touch(dir.path(), "Season 1/e1.mkv");
         touch(dir.path(), "empty/readme.txt");
-        let lib = Library::scan(&roots(dir.path()));
+        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
         let tree = lib.tree();
         assert_eq!(tree.len(), 1);
         let LibraryNode::Dir { name, children } = &tree[0] else { panic!() };
@@ -491,8 +530,10 @@ mod tests {
 
     #[test]
     fn missing_root_is_skipped() {
-        let lib =
-            Library::scan(&[MediaRoot { name: "X".into(), path: "/nonexistent/sppy".into() }]);
+        let lib = Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "X".into(), path: "/nonexistent/sppy".into() }],
+        );
         assert_eq!(lib.files().count(), 0);
     }
 
@@ -501,7 +542,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         touch(dir.path(), "Movie.mkv");
         touch(dir.path(), "Movie.srt");
-        let lib = Library::scan(&roots(dir.path()));
+        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
         let infos = lib.file_infos();
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].title, "Movie");
@@ -519,7 +560,10 @@ mod symlink_tests {
         std::fs::create_dir_all(dir.path().join("a")).unwrap();
         std::fs::write(dir.path().join("a/movie.mkv"), b"x").unwrap();
         std::os::unix::fs::symlink(dir.path(), dir.path().join("a/loop")).unwrap();
-        let lib = Library::scan(&[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }]);
+        let lib = Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
+        );
         assert_eq!(lib.files().count(), 1);
     }
 }
@@ -541,7 +585,10 @@ mod subtitle_match_tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Серия 1.mkv"), b"v").unwrap();
         std::fs::write(dir.path().join("серия 1.RU.SRT"), b"s").unwrap();
-        let lib = Library::scan(&[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }]);
+        let lib = Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
+        );
         assert_eq!(subs_of(&lib, "Серия 1"), vec![(Some("ru".into()), "серия 1.RU.SRT".into())]);
     }
 
@@ -551,7 +598,10 @@ mod subtitle_match_tests {
         for f in ["Movie.mkv", "Movie.2019.mkv", "Movie.2019.srt", "Movie.en.srt"] {
             std::fs::write(dir.path().join(f), b"x").unwrap();
         }
-        let lib = Library::scan(&[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }]);
+        let lib = Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
+        );
         assert_eq!(subs_of(&lib, "Movie.2019"), vec![(None, "Movie.2019.srt".into())]);
         assert_eq!(subs_of(&lib, "Movie"), vec![(Some("en".into()), "Movie.en.srt".into())]);
     }
@@ -568,7 +618,10 @@ mod subtitle_layout_tests {
     }
 
     fn scan(root: &Path) -> Library {
-        Library::scan(&[MediaRoot { name: "M".into(), path: root.to_path_buf() }])
+        Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "M".into(), path: root.to_path_buf() }],
+        )
     }
 
     fn subs_of(lib: &Library, title: &str) -> Vec<(Option<String>, String)> {
@@ -651,7 +704,10 @@ mod vobsub_tests {
         for f in ["Movie.mkv", "Movie.idx", "Movie.sub", "Movie.en.srt", "Other.sub"] {
             std::fs::write(dir.path().join(f), b"x").unwrap();
         }
-        let lib = Library::scan(&[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }]);
+        let lib = Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
+        );
         let f = lib.files().next().unwrap();
         let mut exts: Vec<_> = f.subtitles.iter().map(|(s, _)| s.ext.clone()).collect();
         exts.sort();
@@ -666,7 +722,10 @@ mod vobsub_tests {
         for f in ["Movie.mkv", "Movie.sub"] {
             std::fs::write(dir.path().join(f), b"x").unwrap();
         }
-        let lib = Library::scan(&[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }]);
+        let lib = Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
+        );
         let f = lib.files().next().unwrap();
         assert_eq!(f.subtitles.len(), 1);
         assert_eq!(f.subtitles[0].0.ext, "sub");
@@ -686,8 +745,10 @@ mod tree_order_tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b"x").unwrap();
         }
-        let lib =
-            Library::scan(&[MediaRoot { name: "Show".into(), path: dir.path().to_path_buf() }]);
+        let lib = Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "Show".into(), path: dir.path().to_path_buf() }],
+        );
         let LibraryNode::Dir { children, .. } = &lib.tree()[0] else { panic!() };
         let names = |nodes: &[LibraryNode]| -> Vec<String> {
             nodes

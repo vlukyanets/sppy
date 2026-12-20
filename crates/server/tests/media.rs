@@ -23,18 +23,18 @@ async fn media_server(dir: &Path) -> (ServerHandle, tempfile::TempDir) {
     (start_server(dir, cfg).await, media)
 }
 
-fn movie_id() -> FileId {
-    sppy_server::library::file_id("Movies", Path::new("Movie.mkv"))
+fn movie_id(server: &ServerHandle, media: &tempfile::TempDir) -> FileId {
+    server.file_id(media.path(), Path::new("Movie.mkv"))
 }
 
 #[tokio::test]
 async fn media_requires_valid_token() {
     let dir = tempfile::tempdir().unwrap();
-    let (server, _media) = media_server(dir.path()).await;
+    let (server, media) = media_server(dir.path()).await;
     let (_c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    let base = format!("https://{}/media/{}", server.local_addr, movie_id().0);
+    let base = format!("https://{}/media/{}", server.local_addr, movie_id(&server, &media).0);
     let http = https();
     assert_eq!(http.get(&base).send().await.unwrap().status(), 401);
     assert_eq!(http.get(&base).bearer_auth("wrong").send().await.unwrap().status(), 401);
@@ -50,11 +50,11 @@ async fn media_requires_valid_token() {
 #[tokio::test]
 async fn media_range_206() {
     let dir = tempfile::tempdir().unwrap();
-    let (server, _media) = media_server(dir.path()).await;
+    let (server, media) = media_server(dir.path()).await;
     let (_c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    let url = format!("https://{}/media/{}", server.local_addr, movie_id().0);
+    let url = format!("https://{}/media/{}", server.local_addr, movie_id(&server, &media).0);
     let res = https()
         .get(url)
         .header("Range", "bytes=10-19")
@@ -71,7 +71,7 @@ async fn media_range_206() {
 #[tokio::test]
 async fn subtitle_served() {
     let dir = tempfile::tempdir().unwrap();
-    let (server, _media) = media_server(dir.path()).await;
+    let (server, media) = media_server(dir.path()).await;
     let (mut c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
@@ -85,12 +85,17 @@ async fn subtitle_served() {
     let LibraryNode::File { subtitles, .. } = &children[0] else { panic!() };
     let index = subtitles[0].index;
     let http = https();
-    let sub = format!("https://{}/media/{}/sub/{index}", server.local_addr, movie_id().0,);
+    let sub =
+        format!("https://{}/media/{}/sub/{index}", server.local_addr, movie_id(&server, &media).0,);
     let res = http.get(sub).bearer_auth(&w.session_token).send().await.unwrap();
     assert_eq!(res.status(), 200);
     assert!(res.text().await.unwrap().contains("hi"));
-    let missing =
-        format!("https://{}/media/{}/sub/{}", server.local_addr, movie_id().0, index ^ 1,);
+    let missing = format!(
+        "https://{}/media/{}/sub/{}",
+        server.local_addr,
+        movie_id(&server, &media).0,
+        index ^ 1,
+    );
     assert_eq!(http.get(missing).bearer_auth(&w.session_token).send().await.unwrap().status(), 404);
     server.shutdown().await;
 }
@@ -110,12 +115,12 @@ async fn unknown_file_404() {
 #[tokio::test]
 async fn token_invalid_after_leave() {
     let dir = tempfile::tempdir().unwrap();
-    let (server, _media) = media_server(dir.path()).await;
+    let (server, media) = media_server(dir.path()).await;
     let (mut c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
     c.send(ClientMsg::Bye).await;
-    let url = format!("https://{}/media/{}", server.local_addr, movie_id().0);
+    let url = format!("https://{}/media/{}", server.local_addr, movie_id(&server, &media).0);
     let mut status = 0;
     for _ in 0..20 {
         status =
@@ -132,7 +137,7 @@ async fn token_invalid_after_leave() {
 #[tokio::test]
 async fn get_library_returns_tree_and_items_get_metadata() {
     let dir = tempfile::tempdir().unwrap();
-    let (server, _media) = media_server(dir.path()).await;
+    let (server, media) = media_server(dir.path()).await;
     let (mut h, _) =
         TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
             .await;
@@ -149,7 +154,7 @@ async fn get_library_returns_tree_and_items_get_metadata() {
     );
     h.send(ClientMsg::PlaylistAdd {
         req_id: 1,
-        sources: vec![Source::File { file_id: movie_id() }],
+        sources: vec![Source::File { file_id: movie_id(&server, &media) }],
         after: None,
     })
     .await;
@@ -204,7 +209,7 @@ async fn shutdown_does_not_hang_on_an_open_stream() {
     let (_c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    let id = sppy_server::library::file_id("Movies", Path::new("Big.mkv"));
+    let id = server.file_id(media.path(), Path::new("Big.mkv"));
     let url = format!("https://{}/media/{}", server.local_addr, id.0);
     // Like mpv: an open-ended range request whose body is not being read.
     let _stalled = https()
@@ -242,8 +247,12 @@ async fn vobsub_companion_is_served() {
     let LibraryNode::Dir { children, .. } = &roots[0] else { panic!() };
     let LibraryNode::File { subtitles, .. } = &children[0] else { panic!() };
     assert_eq!(subtitles.len(), 1);
-    let base =
-        format!("https://{}/media/{}/sub/{}", server.local_addr, movie_id().0, subtitles[0].index);
+    let base = format!(
+        "https://{}/media/{}/sub/{}",
+        server.local_addr,
+        movie_id(&server, &media).0,
+        subtitles[0].index
+    );
     let idx = https().get(&base).bearer_auth(&w.session_token).send().await.unwrap();
     assert_eq!(idx.bytes().await.unwrap().as_ref(), b"index file");
     let data = https()

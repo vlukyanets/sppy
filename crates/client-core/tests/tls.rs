@@ -33,7 +33,7 @@ async fn a_pinned_link_connects_and_media_reach_the_player() {
     h.commands.send(UiCommand::Connect { address, nickname: "guest".into() }).unwrap();
     eventually("connected over TLS", 5, || snap(&h).connection == ConnState::Connected).await;
 
-    let file_id = sppy_server::library::file_id("Movies", std::path::Path::new("Movie.mkv"));
+    let file_id = server.file_id(media.path(), std::path::Path::new("Movie.mkv"));
     h.commands.send(UiCommand::PlaylistAdd(vec![Source::File { file_id }])).unwrap();
     let loaded = || {
         launcher.remote().and_then(|r| {
