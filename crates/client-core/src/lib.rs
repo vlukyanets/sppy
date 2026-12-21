@@ -1,4 +1,5 @@
-//! sppy client without UI: connection, media delivery, sync loop, player supervision.
+//! sppy client without UI: the drivers that run the client machine (connection, relay,
+//! player task, downloads, local index, cache).
 
 pub mod api;
 pub mod cache;

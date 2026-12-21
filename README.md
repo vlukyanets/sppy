@@ -94,6 +94,9 @@ opens and the video starts. If not:
   `yt-dlp <the link>` in a terminal to see more.
 - *VLC could not open the media in 30 s*: VLC was still opening it (a server that takes
   the connection and never answers). Check that the link or the host's server works.
+- The player crashed, or stopped answering for 5 s: sppy closes it, starts it again and
+  opens the item where the room is. If that happens again within a minute, the player
+  stays closed: **Open player** starts it.
 
 **Updates.** Installed with the Windows installer, sppy updates itself: ⚙ Settings →
 *Updates* → **Check now** asks GitHub whether a newer sppy is out; tick *Check for updates

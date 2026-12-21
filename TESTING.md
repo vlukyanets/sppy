@@ -49,6 +49,9 @@ cargo test -p sppy-client-core --test real_vlc -- --ignored --nocapture
 5. Change speed in a window (`[` / `]`) → it snaps back (speed is controlled by the room).
 6. Close one mpv window (`q`) → the other keeps playing; the example prints the notice.
 7. Kill one mpv process (`kill -9`) → it is restarted once and catches up.
+   Freeze one instead (Linux: `kill -STOP <pid>`) and pause in the other window → within
+   about 5 s the frozen mpv is closed, a new one opens at the room's position, and the
+   room goes on; the client never stops responding meanwhile.
 8. Press Ctrl-C → both clients get "The server is shutting down".
 
 ## Manual: the app (two instances on one machine)
