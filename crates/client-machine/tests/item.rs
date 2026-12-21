@@ -18,7 +18,7 @@ fn locates(effects: &[Effect]) -> Vec<(ItemId, Purpose, LocateRequest)> {
     effects
         .iter()
         .filter_map(|e| match e {
-            Effect::Locate { item_id, purpose, request } => {
+            Effect::Locate { item_id, purpose, request, .. } => {
                 Some((*item_id, *purpose, request.clone()))
             }
             _ => None,
@@ -67,7 +67,12 @@ fn progress(effects: &[Effect]) -> Vec<Delivery> {
 }
 
 fn found(h: &mut Harness, id: u64, located: Located) -> Vec<Effect> {
-    h.input(Input::Located { item_id: ItemId(id), purpose: Purpose::Current, found: located })
+    h.input(Input::Located {
+        item_id: ItemId(id),
+        purpose: Purpose::Current,
+        found: located,
+        epoch: h.m.epoch(),
+    })
 }
 
 /// Connected with a player, the local folders scanned (with files in them), `items` in the
@@ -354,7 +359,7 @@ fn vobsub_pairs_are_fetched_before_load_once() {
         effects
             .iter()
             .filter_map(|e| match e {
-                Effect::FetchSubtitles { item_id, files } => Some((*item_id, files.clone())),
+                Effect::FetchSubtitles { item_id, files, .. } => Some((*item_id, files.clone())),
                 _ => None,
             })
             .collect::<Vec<_>>(),
@@ -367,7 +372,7 @@ fn vobsub_pairs_are_fetched_before_load_once() {
         )]
     );
     assert_eq!(loads(&effects), []);
-    let effects = h.input(Input::SubtitlesFetched { item_id: ItemId(1) });
+    let effects = h.input(Input::SubtitlesFetched { item_id: ItemId(1), epoch: h.m.epoch() });
     assert_eq!(locates(&effects).len(), 1);
     // They could not be fetched: the item plays without them, and does not ask again.
     let effects = found(
@@ -424,9 +429,16 @@ fn choose_local_file_fingerprints_then_plays_it() {
     found(&mut h, 1, Located::default());
     let path = PathBuf::from("/home/movie.mkv");
     let effects = h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: path.clone() });
-    assert_eq!(effects, [Effect::Fingerprint { item_id: ItemId(1), path: path.clone() }]);
-    let effects =
-        h.input(Input::Fingerprinted { item_id: ItemId(1), path: path.clone(), result: Ok(fp(1)) });
+    assert_eq!(
+        effects,
+        [Effect::Fingerprint { item_id: ItemId(1), path: path.clone(), epoch: h.m.epoch() }]
+    );
+    let effects = h.input(Input::Fingerprinted {
+        item_id: ItemId(1),
+        path: path.clone(),
+        result: Ok(fp(1)),
+        epoch: h.m.epoch(),
+    });
     assert_eq!(cancels(&effects), [file_id(&item)]);
     assert_eq!(emitted(&effects), []);
     let effects = found(&mut h, 1, Located::default());
@@ -439,8 +451,12 @@ fn a_chosen_file_that_differs_still_plays_with_a_warning() {
     playing(&mut h, vec![file_item(1, Some(fp(1)))]);
     let path = PathBuf::from("/home/other.mkv");
     h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: path.clone() });
-    let effects =
-        h.input(Input::Fingerprinted { item_id: ItemId(1), path: path.clone(), result: Ok(fp(9)) });
+    let effects = h.input(Input::Fingerprinted {
+        item_id: ItemId(1),
+        path: path.clone(),
+        result: Ok(fp(9)),
+        epoch: h.m.epoch(),
+    });
     assert_eq!(
         emitted(&effects),
         [UiEvent::Error(
@@ -456,8 +472,12 @@ fn a_chosen_file_that_cannot_be_read_is_not_used() {
     playing(&mut h, vec![file_item(1, Some(fp(1)))]);
     let path = PathBuf::from("/home/gone.mkv");
     h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: path.clone() });
-    let effects =
-        h.input(Input::Fingerprinted { item_id: ItemId(1), path, result: Err("gone".into()) });
+    let effects = h.input(Input::Fingerprinted {
+        item_id: ItemId(1),
+        path,
+        result: Err("gone".into()),
+        epoch: h.m.epoch(),
+    });
     assert_eq!(emitted(&effects), [UiEvent::Error("Cannot read /home/gone.mkv".into())]);
     assert_eq!(locates(&effects), []);
 }
@@ -484,7 +504,10 @@ fn a_removed_current_item_ignores_its_late_results() {
         loads(&found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() })),
         []
     );
-    assert_eq!(loads(&h.input(Input::SubtitlesFetched { item_id: ItemId(1) })), []);
+    assert_eq!(
+        loads(&h.input(Input::SubtitlesFetched { item_id: ItemId(1), epoch: h.m.epoch() })),
+        []
+    );
     let done = h.input(Input::Download(DownloadInput::Done { file_id: file_id(&first) }));
     assert_eq!((loads(&done), locates(&done)), (vec![], vec![]));
 }
@@ -548,6 +571,7 @@ fn disconnect_forgets_chosen_files_and_allowed_links() {
         item_id: ItemId(2),
         path: "/home/a.mkv".into(),
         result: Ok(fp(2)),
+        epoch: h.m.epoch(),
     });
     h.ui(UiCommand::Disconnect);
     // The same ids on another server are other items.
@@ -558,4 +582,35 @@ fn disconnect_forgets_chosen_files_and_allowed_links() {
     assert!(h.snap().link_question.is_some(), "{effects:?}");
     h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
     assert_eq!(loads(&found(&mut h, 2, Located::default())), [], "downloads, not the chosen file");
+}
+
+/// Item ids are numbers each server counts from 1: what a disk task finds for an item of
+/// the server I left is not about the new server's item with the same id.
+#[test]
+fn results_for_the_previous_server_are_not_applied_on_the_next() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    let path = PathBuf::from("/home/chosen-on-a.mkv");
+    h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: path.clone() });
+    let on_a = h.m.epoch();
+    // The fingerprint is still being read when I move to another server.
+    h.ui(UiCommand::Disconnect);
+    playing(&mut h, vec![file_item(1, Some(fp(7)))]);
+    let late = h.input(Input::Fingerprinted {
+        item_id: ItemId(1),
+        path: path.clone(),
+        result: Ok(fp(1)),
+        epoch: on_a,
+    });
+    assert_eq!((emitted(&late), cancels(&late)), (vec![], vec![]));
+    let late_lookup = h.input(Input::Located {
+        item_id: ItemId(1),
+        purpose: Purpose::Current,
+        found: Located { local: Some(path.clone()), ..Located::default() },
+        epoch: on_a,
+    });
+    assert_eq!(loads(&late_lookup), []);
+    // The new server's own lookup still counts.
+    let effects = found(&mut h, 1, Located::default());
+    assert!(!loads(&effects).iter().any(|(m, _)| *m == MediaSource::Path(path.clone())));
 }

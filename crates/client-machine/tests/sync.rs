@@ -28,7 +28,12 @@ fn loaded(settings: MachineSettings) -> Harness {
         playback(Some(1), 0, 1_000, false),
     ));
     let located = Located { cached: Some("/cache/x".into()), ..Located::default() };
-    h.input(Input::Located { item_id: ItemId(1), purpose: Purpose::Current, found: located });
+    h.input(Input::Located {
+        item_id: ItemId(1),
+        purpose: Purpose::Current,
+        found: located,
+        epoch: h.m.epoch(),
+    });
     h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
     h
 }

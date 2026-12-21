@@ -14,7 +14,7 @@ use sppy_proto::*;
 use support::*;
 
 fn found(h: &mut Harness, id: u64, purpose: Purpose, located: Located) -> Vec<Effect> {
-    h.input(Input::Located { item_id: ItemId(id), purpose, found: located })
+    h.input(Input::Located { item_id: ItemId(id), purpose, found: located, epoch: h.m.epoch() })
 }
 
 fn cached() -> Located {

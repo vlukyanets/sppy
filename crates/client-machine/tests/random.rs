@@ -199,8 +199,9 @@ fn noise(rng: &mut Rng, h: &mut Harness) -> Input {
             item_id: some_item(rng),
             purpose: if rng.chance() { Purpose::Current } else { Purpose::Next },
             found: some_located(rng),
+            epoch: h.m.epoch(),
         },
-        35 => Input::SubtitlesFetched { item_id: some_item(rng) },
+        35 => Input::SubtitlesFetched { item_id: some_item(rng), epoch: h.m.epoch() },
         36 => Input::LocalScanned { files: rng.below(3) as usize },
         37 => Input::Ui(match rng.below(3) {
             0 => UiCommand::OpenPlayer,
@@ -265,11 +266,12 @@ fn answers(rng: &mut Rng, h: &Harness, w: &mut World, effects: &[Effect]) {
                 };
                 vec![Input::Player(PlayerInput::Event(ev))]
             }
-            Effect::Locate { item_id, purpose, .. } => {
+            Effect::Locate { item_id, purpose, epoch, .. } => {
                 vec![Input::Located {
                     item_id: *item_id,
                     purpose: *purpose,
                     found: some_located(rng),
+                    epoch: *epoch,
                 }]
             }
             Effect::Download { job, .. } => {
@@ -282,7 +284,8 @@ fn answers(rng: &mut Rng, h: &Harness, w: &mut World, effects: &[Effect]) {
                 w.slow.push(Input::Download(end));
                 vec![Input::Download(DownloadInput::Progress { file_id, bytes: 10, total: 100 })]
             }
-            Effect::Fingerprint { item_id, path } => vec![Input::Fingerprinted {
+            Effect::Fingerprint { item_id, path, epoch } => vec![Input::Fingerprinted {
+                epoch: *epoch,
                 item_id: *item_id,
                 path: path.clone(),
                 result: match rng.below(3) {
@@ -291,8 +294,8 @@ fn answers(rng: &mut Rng, h: &Harness, w: &mut World, effects: &[Effect]) {
                     _ => Err("x".into()),
                 },
             }],
-            Effect::FetchSubtitles { item_id, .. } => {
-                vec![Input::SubtitlesFetched { item_id: *item_id }]
+            Effect::FetchSubtitles { item_id, epoch, .. } => {
+                vec![Input::SubtitlesFetched { item_id: *item_id, epoch: *epoch }]
             }
             Effect::ScanLocal(_) => vec![Input::LocalScanned { files: rng.below(3) as usize }],
             _ => vec![],

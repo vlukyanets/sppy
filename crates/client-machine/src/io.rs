@@ -42,14 +42,18 @@ pub enum Input {
         item_id: ItemId,
         purpose: Purpose,
         found: Located,
+        /// The `epoch` of the effect it answers.
+        epoch: u64,
     },
     Fingerprinted {
         item_id: ItemId,
         path: PathBuf,
         result: Result<Fingerprint, String>,
+        epoch: u64,
     },
     SubtitlesFetched {
         item_id: ItemId,
+        epoch: u64,
     },
     /// The local folders were scanned: this many media files.
     LocalScanned {
@@ -171,18 +175,45 @@ pub enum Priority {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Send(ClientMsg),
-    Connect { addr: ServerAddress, auth: AuthToken, nickname: String },
+    Connect {
+        addr: ServerAddress,
+        auth: AuthToken,
+        nickname: String,
+    },
     Disconnect,
     LaunchPlayer,
     KillPlayer,
     Player(PlayerCmd),
-    Locate { item_id: ItemId, purpose: Purpose, request: LocateRequest },
-    Download { job: DownloadJob, priority: Priority },
+    /// Work for an item of the current server: `epoch` ([`crate::ClientMachine::epoch`])
+    /// comes back with the result, which is dropped once the machine is on another server
+    /// (item ids are numbers each server counts on its own).
+    Locate {
+        item_id: ItemId,
+        purpose: Purpose,
+        request: LocateRequest,
+        epoch: u64,
+    },
+    Download {
+        job: DownloadJob,
+        priority: Priority,
+    },
     CancelDownload(FileId),
-    FetchSubtitles { item_id: ItemId, files: Vec<(String, PathBuf)> },
-    Fingerprint { item_id: ItemId, path: PathBuf },
+    FetchSubtitles {
+        item_id: ItemId,
+        files: Vec<(String, PathBuf)>,
+        epoch: u64,
+    },
+    Fingerprint {
+        item_id: ItemId,
+        path: PathBuf,
+        epoch: u64,
+    },
     ScanLocal(Vec<PathBuf>),
-    EvictCache { protected: HashSet<FileId> },
-    ClearCache { protected: HashSet<FileId> },
+    EvictCache {
+        protected: HashSet<FileId>,
+    },
+    ClearCache {
+        protected: HashSet<FileId>,
+    },
     Emit(UiEvent),
 }

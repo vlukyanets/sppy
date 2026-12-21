@@ -244,6 +244,7 @@ impl ClientMachine {
                         item_id: id,
                         purpose: Purpose::Current,
                         request,
+                        epoch: self.epoch,
                     });
                 }
             }
@@ -293,7 +294,12 @@ impl ClientMachine {
                     return;
                 }
                 let request = self.locate_request(&item);
-                self.out.push(Effect::Locate { item_id: id, purpose: Purpose::Current, request });
+                self.out.push(Effect::Locate {
+                    item_id: id,
+                    purpose: Purpose::Current,
+                    request,
+                    epoch: self.epoch,
+                });
             }
             Source::Url { url } => {
                 if is_allowed_url(url)
@@ -405,7 +411,11 @@ impl ClientMachine {
             if !missing.is_empty() {
                 // The item starts when they are here (or could not be fetched).
                 self.set_phase(Phase::FetchingSubtitles);
-                self.out.push(Effect::FetchSubtitles { item_id: c.id, files: missing });
+                self.out.push(Effect::FetchSubtitles {
+                    item_id: c.id,
+                    files: missing,
+                    epoch: self.epoch,
+                });
                 return;
             }
         }
@@ -579,7 +589,7 @@ impl ClientMachine {
 
     pub(crate) fn choose_local_file(&mut self, item_id: ItemId, path: PathBuf) {
         if self.conn.item(item_id).is_some() {
-            self.out.push(Effect::Fingerprint { item_id, path });
+            self.out.push(Effect::Fingerprint { item_id, path, epoch: self.epoch });
         }
     }
 

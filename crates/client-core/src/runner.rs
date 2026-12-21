@@ -284,30 +284,30 @@ impl<L: PlayerLauncher> Runner<L> {
                     p.send(cmd);
                 }
             }
-            Effect::Locate { item_id, purpose, request } => {
+            Effect::Locate { item_id, purpose, request, epoch } => {
                 let (index, cache, back) =
                     (self.index.index.clone(), self.cache.clone(), self.give_back());
                 tokio::task::spawn_blocking(move || {
                     let touch = purpose == Purpose::Current;
                     let found = crate::locate::locate(&index, &cache, &request, touch);
-                    let _ = back.send(Input::Located { item_id, purpose, found });
+                    let _ = back.send(Input::Located { item_id, purpose, found, epoch });
                 });
             }
             Effect::Download { job, priority } => self.downloader.enqueue(job, priority),
             Effect::CancelDownload(file_id) => self.downloader.cancel(&file_id),
-            Effect::FetchSubtitles { item_id, files } => {
+            Effect::FetchSubtitles { item_id, files, epoch } => {
                 let (http, max, back) =
                     (self.http.clone(), self.cache_limit_bytes, self.give_back());
                 tokio::spawn(async move {
                     crate::download::fetch_subtitles(&http, &files, max).await;
-                    let _ = back.send(Input::SubtitlesFetched { item_id });
+                    let _ = back.send(Input::SubtitlesFetched { item_id, epoch });
                 });
             }
-            Effect::Fingerprint { item_id, path } => {
+            Effect::Fingerprint { item_id, path, epoch } => {
                 let back = self.give_back();
                 tokio::task::spawn_blocking(move || {
                     let result = sppy_common::media::fingerprint(&path).map_err(|e| e.to_string());
-                    let _ = back.send(Input::Fingerprinted { item_id, path, result });
+                    let _ = back.send(Input::Fingerprinted { item_id, path, result, epoch });
                 });
             }
             Effect::ScanLocal(roots) => self.index.scan(roots),

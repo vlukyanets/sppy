@@ -154,6 +154,7 @@ impl ClientMachine {
                 item_id: next.item_id,
                 purpose: Purpose::Next,
                 request,
+                epoch: self.epoch,
             });
         }
     }

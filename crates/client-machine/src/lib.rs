@@ -31,6 +31,8 @@ pub struct ClientMachine {
     items: item::Items,
     follow: sync::Follow,
     local: LocalStatus,
+    /// Counts the servers this machine was on: see [`ClientMachine::epoch`].
+    epoch: u64,
 }
 
 impl ClientMachine {
@@ -45,7 +47,14 @@ impl ClientMachine {
             player: player::Player::default(),
             items: item::Items::default(),
             local,
+            epoch: 0,
         }
+    }
+
+    /// Which server's state the machine holds: it changes whenever the machine leaves a
+    /// server. Work started for one server carries it, and its result counts only on it.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     pub fn handle(&mut self, now_ms: u64, input: Input) -> Vec<Effect> {
@@ -57,11 +66,17 @@ impl ClientMachine {
             Input::Clock(offset) => self.conn.clock_offset = offset,
             Input::Player(p) => self.on_player(p),
             Input::Download(ev) => self.on_download(ev),
-            Input::Located { item_id, purpose, found } => self.on_located(item_id, purpose, found),
-            Input::Fingerprinted { item_id, path, result } => {
+            Input::Located { epoch, .. }
+            | Input::Fingerprinted { epoch, .. }
+            | Input::SubtitlesFetched { epoch, .. }
+                if epoch != self.epoch => {}
+            Input::Located { item_id, purpose, found, .. } => {
+                self.on_located(item_id, purpose, found)
+            }
+            Input::Fingerprinted { item_id, path, result, .. } => {
                 self.on_fingerprinted(item_id, path, result)
             }
-            Input::SubtitlesFetched { item_id } => self.on_subtitles_fetched(item_id),
+            Input::SubtitlesFetched { item_id, .. } => self.on_subtitles_fetched(item_id),
             Input::LocalScanned { files } => self.on_local_scanned(files),
             Input::CacheUsed { bytes } => self.local.cache_used_bytes = bytes,
             Input::Tick => self.on_tick(),

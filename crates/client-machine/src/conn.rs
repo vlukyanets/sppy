@@ -197,6 +197,7 @@ impl ClientMachine {
             self.out.push(Effect::Disconnect);
         }
         self.conn = Conn::default();
+        self.epoch += 1;
         self.leave_server_media();
         self.follow_forget_server();
     }
