@@ -110,7 +110,7 @@ pub(crate) struct Items {
 
 /// Cache paths of a library file and of each of its subtitles; `None` if the server sent an
 /// id or extension that is not a plain file name.
-pub(crate) fn cache_paths(
+pub fn cache_paths(
     cache_dir: &Path,
     file_id: &FileId,
     subtitles: &[Subtitle],

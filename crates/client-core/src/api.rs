@@ -61,8 +61,7 @@ pub fn spawn_client<L: PlayerLauncher>(config: ClientConfig, launcher: L) -> Cli
     let (state_tx, state) = watch::channel(initial);
     let (events_tx, events) = broadcast::channel(256);
     let epoch = Instant::now();
-    let session =
-        crate::session::Session::new(config, launcher, epoch, state_tx, events_tx.clone());
-    tokio::spawn(session.run(cmd_rx));
+    let runner = crate::runner::Runner::new(config, launcher, epoch, state_tx, events_tx.clone());
+    tokio::spawn(runner.run(cmd_rx));
     ClientHandle { commands, state, events, events_tx, epoch }
 }

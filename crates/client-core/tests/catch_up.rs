@@ -6,6 +6,7 @@ mod support;
 use std::time::Duration;
 
 use common::*;
+use sppy_client_core::api::UiCommand;
 use sppy_client_core::config::ClientConfig;
 use sppy_player::fake::{FakeCmd, FakeConfig};
 use sppy_sync::CatchUp;
@@ -125,8 +126,8 @@ async fn speed_mode_catches_up_with_speed() {
     server.shutdown().await;
 }
 
-/// The stall comes right after b's own start seek, before the controller looked at the
-/// seek's result: it must not take the stall for a slow seek.
+/// The stall comes right after b's own seek to the room, before the controller looked at
+/// the seek's result: it must not take the stall for a slow seek.
 #[tokio::test]
 async fn a_stall_right_after_our_seek_is_closed_by_speed() {
     let dir = tempfile::tempdir().unwrap();
@@ -134,6 +135,9 @@ async fn a_stall_right_after_our_seek_is_closed_by_speed() {
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
+    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
+    // The room jumps: b's player seeks to it.
+    a.send(UiCommand::Seek(60_000));
     eventually("b seeked to the room", 8, || seeks(&b) > 0).await;
     let before = seeks(&b);
     b.remote().set_buffering(true);

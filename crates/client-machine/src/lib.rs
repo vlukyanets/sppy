@@ -15,6 +15,7 @@ mod sync;
 use api::{LocalStatus, Snapshot, UiCommand};
 pub use conn::local_connect_addr;
 use io::{Effect, Input, MachineSettings};
+pub use item::cache_paths;
 
 /// The reason a connection gives when the server's certificate is not the one the invite
 /// link was made for.
