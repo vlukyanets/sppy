@@ -18,6 +18,7 @@ sppy-server = { path = "crates/server" }
 sppy-player = { path = "crates/player" }
 sppy-player-types = { path = "crates/player-types" }
 sppy-client-core = { path = "crates/client-core" }
+sppy-client-machine = { path = "crates/client-machine" }
 sppy-licenses = { path = "crates/licenses" }
 
 # async

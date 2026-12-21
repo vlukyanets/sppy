@@ -11,13 +11,7 @@ pub use sppy_sync::{
     Problem, SyncParams,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DeliveryMode {
-    #[default]
-    Stream,
-    Preload,
-}
+pub use sppy_client_machine::api::DeliveryMode;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedServer {

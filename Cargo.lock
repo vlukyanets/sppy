@@ -4374,6 +4374,7 @@ dependencies = [
  "serde",
  "serde_ignored",
  "serde_json",
+ "sppy-client-machine",
  "sppy-common",
  "sppy-player",
  "sppy-proto",
@@ -4386,6 +4387,18 @@ dependencies = [
  "toml",
  "tower",
  "tower-http 0.7.1",
+ "tracing",
+]
+
+[[package]]
+name = "sppy-client-machine"
+version = "0.8.0"
+dependencies = [
+ "serde",
+ "sppy-common",
+ "sppy-player-types",
+ "sppy-proto",
+ "sppy-sync",
  "tracing",
 ]
 

@@ -25,11 +25,7 @@ const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a taken nickname is retried (default resume grace is 60 s).
 const NICKNAME_RETRY: Duration = Duration::from_secs(90);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthToken {
-    Host(String),
-    Invite(String),
-}
+pub use sppy_client_machine::api::AuthToken;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnEvent {

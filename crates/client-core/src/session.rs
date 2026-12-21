@@ -42,7 +42,6 @@ const UNDO_WINDOW_MS: u64 = 30_000;
 /// A seek key held down moves the player many times a second: the room gets the latest of
 /// those seeks at most this often, as the server refuses more than a few a second.
 const SEEK_EVERY_MS: u64 = 250;
-pub(crate) const NO_PERMISSION: &str = "No permission to control playback";
 
 /// What the player currently has and reports.
 #[derive(Debug, Clone)]

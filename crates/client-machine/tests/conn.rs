@@ -1,0 +1,270 @@
+//! The connection and the room as the server tells it.
+
+mod support;
+
+use sppy_client_machine::api::{AuthToken, ConnState, UiCommand, UiEvent};
+use sppy_client_machine::io::{ConnInput, Effect, Input};
+use sppy_proto::*;
+use support::*;
+
+#[test]
+fn connect_with_an_invite_starts_a_connection() {
+    let mut h = Harness::new();
+    let effects = h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "ann".into() });
+    assert!(
+        matches!(&effects[..], [Effect::Connect { auth: AuthToken::Invite(t), nickname, addr }]
+            if t == "invitetoken" && nickname == "ann" && addr.host == "example.invalid"
+                && addr.pin.as_deref() == Some("pin")),
+        "{effects:?}"
+    );
+    assert_eq!(h.snap().connection, ConnState::Connecting);
+}
+
+#[test]
+fn an_invite_without_a_token_is_an_error() {
+    let mut h = Harness::new();
+    let effects = h.ui(UiCommand::Connect {
+        address: "sppys://example.invalid:4433".into(),
+        nickname: "a".into(),
+    });
+    assert_eq!(effects, [Effect::Emit(UiEvent::Error("The invite link has no token".into()))]);
+    assert_eq!(h.snap().connection, ConnState::Idle);
+}
+
+#[test]
+fn become_host_connects_to_the_local_listen_address() {
+    let mut h = Harness::new();
+    let effects = h.ui(UiCommand::BecomeHostConnect {
+        listen: "0.0.0.0:4433".parse().unwrap(),
+        host_token: "hosttoken".into(),
+        nickname: "ann".into(),
+        pin: "pin".into(),
+    });
+    assert!(
+        matches!(&effects[..], [Effect::Connect { auth: AuthToken::Host(t), addr, .. }]
+            if t == "hosttoken" && addr.host == "127.0.0.1" && addr.port == 4433
+                && addr.pin.as_deref() == Some("pin") && addr.token.is_none()),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn the_welcome_fills_the_snapshot() {
+    let mut h = Harness::new();
+    let mut w = welcome(vec![file_item(1, None)], playback(Some(1), 0, 0, true));
+    w.chat_history = vec![ChatMessage {
+        from: OTHER,
+        nickname: "bob".into(),
+        text: "hi".into(),
+        at_server_ms: 0,
+    }];
+    h.connected(w);
+    let s = h.snap();
+    assert_eq!(s.connection, ConnState::Connected);
+    assert_eq!(s.me, Some(ME));
+    assert!(!s.is_host);
+    assert_eq!(s.room, Some(room()));
+    assert_eq!(s.playlist.len(), 1);
+    assert_eq!(s.playback.and_then(|p| p.item_id), Some(ItemId(1)));
+    assert_eq!(s.chat_history.len(), 1);
+}
+
+#[test]
+fn motd_is_shown_once_not_on_resume() {
+    let mut h = Harness::new();
+    let mut w = empty_welcome();
+    w.motd = Some("Hello".into());
+    let effects = h.connected(w.clone());
+    assert!(emitted(&effects).contains(&UiEvent::Motd("Hello".into())));
+    let again = h.conn(ConnInput::Connected { welcome: w, resumed: true });
+    assert!(!emitted(&again).iter().any(|e| matches!(e, UiEvent::Motd(_))));
+}
+
+#[test]
+fn requests_carry_increasing_req_ids() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let mut msgs = Vec::new();
+    msgs.extend(sent(&h.ui(UiCommand::Play)));
+    msgs.extend(sent(&h.ui(UiCommand::Pause)));
+    msgs.extend(sent(&h.ui(UiCommand::SetSpeed(1.5))));
+    msgs.extend(sent(&h.ui(UiCommand::PlaylistAdd(vec![]))));
+    assert_eq!(
+        msgs,
+        [
+            ClientMsg::Play { req_id: 1, position_ms: None },
+            ClientMsg::Pause { req_id: 2, position_ms: None },
+            ClientMsg::SetSpeed { req_id: 3, speed: 1.5 },
+            ClientMsg::PlaylistAdd { req_id: 4, sources: vec![], after: None },
+        ]
+    );
+}
+
+#[test]
+fn nothing_is_sent_without_a_connection() {
+    let mut h = Harness::new();
+    assert!(sent(&h.ui(UiCommand::Play)).is_empty());
+    assert!(sent(&h.ui(UiCommand::Chat("hi".into()))).is_empty());
+}
+
+#[test]
+fn chat_is_kept_to_fifty_lines() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    for i in 0..60 {
+        let c = ChatMessage {
+            from: OTHER,
+            nickname: "bob".into(),
+            text: format!("{i}"),
+            at_server_ms: 0,
+        };
+        let effects = h.msg(ServerMsg::Event(Event::Chat(c.clone())));
+        assert!(emitted(&effects).contains(&UiEvent::Chat(c)));
+    }
+    let history = h.snap().chat_history;
+    assert_eq!(history.len(), 50);
+    assert_eq!(history[0].text, "10");
+}
+
+#[test]
+fn a_denied_request_is_shown() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let effects = h.msg(ServerMsg::Denied { req_id: 1, code: ErrorCode::NotPermitted });
+    assert!(
+        emitted(&effects).contains(&UiEvent::Error("No permission to control playback".into()))
+    );
+}
+
+#[test]
+fn kicked_goes_idle_with_an_error() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let effects = h.msg(ServerMsg::Closing { reason: CloseReason::Kicked });
+    assert_eq!(emitted(&effects), [UiEvent::Error("You were removed from the room".into())]);
+    assert_eq!(h.snap().connection, ConnState::Idle);
+}
+
+#[test]
+fn a_rejection_is_explained_and_stays_after_the_connection_ends() {
+    let mut h = Harness::new();
+    h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
+    let effects = h.conn(ConnInput::Rejected { code: ErrorCode::BadToken, message: "m".into() });
+    let text = sppy_client_machine::notice::reject_text(&ErrorCode::BadToken, "m");
+    assert_eq!(emitted(&effects), [UiEvent::Error(text)]);
+    h.conn(ConnInput::Ended);
+    assert_eq!(h.snap().connection, ConnState::Rejected(ErrorCode::BadToken));
+}
+
+#[test]
+fn the_end_of_a_connection_goes_idle() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    h.conn(ConnInput::Ended);
+    assert_eq!(h.snap().connection, ConnState::Idle);
+    assert!(sent(&h.ui(UiCommand::Play)).is_empty());
+}
+
+#[test]
+fn a_lost_connection_reconnects() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    h.conn(ConnInput::Disconnected { reason: "reset".into() });
+    assert_eq!(h.snap().connection, ConnState::Reconnecting { attempt: 0 });
+    h.conn(ConnInput::Reconnecting { attempt: 2, reason: "refused".into() });
+    assert_eq!(h.snap().connection, ConnState::Reconnecting { attempt: 2 });
+}
+
+#[test]
+fn pin_mismatch_warns_once() {
+    let mut h = Harness::new();
+    h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
+    let reason = format!("tls: {}", sppy_client_machine::PIN_MISMATCH);
+    let first = h.conn(ConnInput::Reconnecting { attempt: 1, reason: reason.clone() });
+    assert_eq!(emitted(&first).len(), 1, "{first:?}");
+    let second = h.conn(ConnInput::Reconnecting { attempt: 2, reason });
+    assert!(emitted(&second).is_empty());
+}
+
+#[test]
+fn a_relay_that_cannot_start_is_an_error() {
+    let mut h = Harness::new();
+    h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
+    let effects = h.input(Input::Relay(Err("busy".into())));
+    assert_eq!(emitted(&effects), [UiEvent::Error("Cannot relay the media: busy".into())]);
+}
+
+#[test]
+fn the_library_folders_and_invite_arrive_without_asking() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let roots = vec![LibraryNode::Dir { name: "Movies".into(), children: vec![] }];
+    h.msg(ServerMsg::Library { roots: roots.clone() });
+    h.msg(ServerMsg::InviteToken { token: "new".into() });
+    h.msg(ServerMsg::MediaFolders {
+        folders: vec![],
+        editable: true,
+        adding: FolderAdding::Anywhere,
+    });
+    let s = h.snap();
+    assert_eq!(s.library, Some(roots));
+    assert_eq!(s.invite_token.as_deref(), Some("new"));
+    assert!(s.server_folders.is_some_and(|f| f.editable));
+}
+
+#[test]
+fn the_room_and_progress_follow_the_server() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let mut r = room();
+    r.participants[0].is_host = true;
+    h.msg(ServerMsg::Room(r.clone()));
+    assert!(h.snap().is_host);
+    let entry = ProgressEntry {
+        participant_id: OTHER,
+        item_id: ItemId(1),
+        delivery: Delivery::Local,
+        drift_ms: Some(5),
+    };
+    h.msg(ServerMsg::ProgressBatch { entries: vec![entry.clone()] });
+    assert_eq!(h.snap().progress.get(&OTHER), Some(&entry));
+}
+
+#[test]
+fn an_item_change_replaces_the_item() {
+    let mut h = Harness::new();
+    h.connected(welcome(vec![file_item(1, None)], playback(None, 0, 0, true)));
+    let mut item = file_item(1, Some(fp(1)));
+    item.title = "Renamed".into();
+    h.msg(ServerMsg::ItemChanged { item: item.clone() });
+    assert_eq!(h.snap().playlist, [item]);
+}
+
+#[test]
+fn disconnect_forgets_the_server() {
+    let mut h = Harness::new();
+    h.connected(welcome(vec![file_item(1, None)], playback(Some(1), 0, 0, true)));
+    h.msg(ServerMsg::Library { roots: vec![] });
+    h.msg(ServerMsg::InviteToken { token: "t".into() });
+    h.input(Input::Clock(Some(250)));
+    let effects = h.ui(UiCommand::Disconnect);
+    assert_eq!(effects, [Effect::Disconnect]);
+    let s = h.snap();
+    assert_eq!(s.connection, ConnState::Idle);
+    assert_eq!(
+        (s.me, s.room, s.playback, s.library, s.invite_token, s.server_offset_ms),
+        (None, None, None, None, None, None)
+    );
+    assert!(s.playlist.is_empty() && s.chat_history.is_empty() && s.progress.is_empty());
+    // Another server: nothing of the first one goes with the new connection.
+    h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
+    assert_eq!(h.snap().playlist, []);
+}
+
+#[test]
+fn the_snapshot_offset_follows_the_clock_input() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    h.input(Input::Clock(Some(250)));
+    assert_eq!(h.snap().server_offset_ms, Some(250));
+}
