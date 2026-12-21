@@ -64,6 +64,8 @@ struct State {
     base_pos: f64,
     base_at: Instant,
     commands: Vec<FakeCmd>,
+    /// A hung player: commands do not answer until it is let go.
+    hung: bool,
 }
 
 impl State {
@@ -131,6 +133,7 @@ impl FakePlayer {
             base_pos: 0.0,
             base_at: Instant::now(),
             commands: Vec::new(),
+            hung: false,
         }));
         let ticker = state.clone();
         tokio::spawn(async move {
@@ -170,6 +173,9 @@ impl FakePlayer {
             s.commands.push(cmd.clone());
             s.cfg.cmd_latency_ms
         };
+        while lock(&self.state).hung {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         tokio::time::sleep(Duration::from_millis(latency)).await;
         match cmd {
             FakeCmd::Load(_) => {
@@ -339,6 +345,11 @@ impl FakeRemote {
         let mut s = lock(&self.state);
         s.emit(PlayerEvent::Exited { code });
         s.events = None;
+    }
+
+    /// Hang the player (`true`): its commands do not answer until it is let go.
+    pub fn hang(&self, yes: bool) {
+        lock(&self.state).hung = yes;
     }
 
     pub fn position_ms(&self) -> u64 {
