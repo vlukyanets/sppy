@@ -154,6 +154,7 @@ impl ClientMachine {
     pub(crate) fn on_playback_changed(&mut self) {
         self.follow_on_playback();
         self.apply_playback();
+        self.follow_room();
     }
 
     pub(crate) fn on_playlist_changed(&mut self) {

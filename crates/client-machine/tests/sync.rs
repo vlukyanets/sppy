@@ -96,8 +96,7 @@ fn a_far_player_jumps() {
     let mut h = in_step();
     report(&mut h, 1_500, 0);
     // Someone took the room a minute ahead.
-    h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
-    let effects = h.later(250).input(Input::Tick);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
     assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
 }
 
@@ -123,8 +122,7 @@ fn a_user_pause_goes_to_the_room_with_the_room_position() {
 fn our_own_seek_is_not_sent_back() {
     let mut h = in_step();
     report(&mut h, 1_500, 0);
-    h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
-    let effects = h.later(250).input(Input::Tick);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
     let target = seeks(&effects)[0];
     assert_eq!(room_requests(&h.event(PlayerEvent::Seeked { position_ms: target })), []);
 }
@@ -190,8 +188,7 @@ fn the_player_is_left_alone_until_the_room_answers() {
     // player follows the room again.
     let mut answer = playback(Some(1), 30_000, h.now, true);
     answer.cause = Some(Cause { participant_id: ME, req_id: 1 });
-    h.msg(ServerMsg::Playback(answer));
-    assert_eq!(seeks(&h.later(250).input(Input::Tick)), [30_000]);
+    assert_eq!(seeks(&h.msg(ServerMsg::Playback(answer))), [30_000]);
 }
 
 #[test]
@@ -264,8 +261,7 @@ fn a_failed_command_does_not_swallow_the_users_own_action() {
     let mut h = in_step();
     report(&mut h, 1_500, 0);
     // The room pauses; my player is told to, but the command fails.
-    h.msg(ServerMsg::Playback(playback(Some(1), 1_500, h.now, true)));
-    let effects = h.later(250).input(Input::Tick);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 1_500, h.now, true)));
     assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
     h.player(PlayerInput::CommandFailed {
         cmd: PlayerCmd::Pause,
@@ -323,4 +319,15 @@ fn leaving_the_server_forgets_the_undo() {
     }));
     h.ui(UiCommand::Disconnect);
     assert_eq!(h.snap().undo_seek, None);
+}
+
+#[test]
+fn the_player_follows_the_room_at_once_not_on_the_next_tick() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    // The room pauses: the player pauses with it right away (a tick may be 250 ms off,
+    // and every start or stop that late is a lag the player then has to catch up).
+    h.later(10);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 1_510, h.now, true)));
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
 }

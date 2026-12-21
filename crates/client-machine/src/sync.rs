@@ -307,6 +307,13 @@ impl ClientMachine {
         if self.follow.awaiting.is_some_and(|(_, deadline)| now > deadline) {
             self.follow.awaiting = None;
         }
+        self.follow_room();
+    }
+
+    /// Bring the player to where the room is: on every tick, and at once when the room
+    /// starts, stops or jumps, as a start that waits for the next tick is up to a tick late.
+    pub(crate) fn follow_room(&mut self) {
+        let now = self.now;
         if self.follow.awaiting.is_some()
             // The player is where the user took it, not yet where the room is.
             || self.follow.held_seek.is_some()
