@@ -106,7 +106,6 @@ pub enum ClientMsg {
     SetReady {
         ready: bool,
     },
-    GetLibrary,
     SetControlMode {
         req_id: ReqId,
         mode: ControlMode,
@@ -188,8 +187,7 @@ impl ClientMsg {
             | Progress { .. }
             | ItemEnded { .. }
             | Chat { .. }
-            | SetReady { .. }
-            | GetLibrary => None,
+            | SetReady { .. } => None,
         }
     }
 }

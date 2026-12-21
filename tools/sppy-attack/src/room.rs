@@ -492,7 +492,6 @@ async fn library_file(ws: &mut net::Ws) -> Result<Option<ItemId>> {
             sppy_proto::LibraryNode::Dir { children, .. } => first(children),
         })
     }
-    send(ws, &ClientMsg::GetLibrary).await?;
     let Some(ServerMsg::Library { roots }) =
         until(ws, |m| matches!(m, ServerMsg::Library { .. })).await
     else {

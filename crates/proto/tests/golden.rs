@@ -114,7 +114,6 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
         ),
         ("ItemEnded", ClientMsg::ItemEnded { item_id: ItemId(3) }),
         ("Chat", ClientMsg::Chat { text: "hi".into() }),
-        ("GetLibrary", ClientMsg::GetLibrary),
         ("SetControlMode", ClientMsg::SetControlMode { req_id: 9, mode: ControlMode::HostOnly }),
         ("SetLagPolicy", ClientMsg::SetLagPolicy { req_id: 11, policy: LagPolicy::FollowSlowest }),
         ("SetReadyCheck", ClientMsg::SetReadyCheck { req_id: 12, on: true }),

@@ -65,7 +65,7 @@ async fn a_flooding_client_is_disconnected() {
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "f")
             .await;
     for _ in 0..MAX_MESSAGE_BURST * 2 {
-        if !flood.try_send(ClientMsg::GetLibrary).await {
+        if !flood.try_send(ClientMsg::SetReady { ready: false }).await {
             break;
         }
     }

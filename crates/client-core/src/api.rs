@@ -47,7 +47,6 @@ pub enum UiCommand {
     SetWatched(ItemId, bool),
     SetRepeat(sppy_proto::Repeat),
     Chat(String),
-    GetLibrary,
     SetControlMode(ControlMode),
     /// Host: what the room does about participants who fall behind.
     SetLagPolicy(sppy_proto::LagPolicy),

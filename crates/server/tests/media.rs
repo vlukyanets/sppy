@@ -75,7 +75,6 @@ async fn subtitle_served() {
     let (mut c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    c.send(ClientMsg::GetLibrary).await;
     let ServerMsg::Library { roots } =
         c.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await
     else {
@@ -135,13 +134,12 @@ async fn token_invalid_after_leave() {
 }
 
 #[tokio::test]
-async fn get_library_returns_tree_and_items_get_metadata() {
+async fn the_join_brings_the_library_tree_and_items_get_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let (server, media) = media_server(dir.path()).await;
     let (mut h, _) =
         TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
             .await;
-    h.send(ClientMsg::GetLibrary).await;
     let ServerMsg::Library { roots } =
         h.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await
     else {
@@ -238,7 +236,6 @@ async fn vobsub_companion_is_served() {
     let (mut c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    c.send(ClientMsg::GetLibrary).await;
     let ServerMsg::Library { roots } =
         c.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await
     else {

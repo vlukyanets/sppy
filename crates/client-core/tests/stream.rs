@@ -21,7 +21,6 @@ async fn file_item_streams_from_server() {
     };
     let server = start_server(dir.path(), cfg).await;
     let h = host(&server, FakeConfig::default()).await;
-    h.send(UiCommand::GetLibrary);
     eventually("library", 5, || snap(&h.handle).library.is_some()).await;
     let lib = snap(&h.handle).library.unwrap();
     let LibraryNode::Dir { children, .. } = &lib[0] else { panic!() };

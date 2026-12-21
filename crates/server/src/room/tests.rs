@@ -451,7 +451,6 @@ mod permissions {
         let h = host(&mut r);
         let effects = r.command(0, h, ClientMsg::RotateInvite { req_id: 6 });
         assert_denied(&effects, h, 6, ErrorCode::InvalidRequest);
-        assert!(r.command(0, h, ClientMsg::GetLibrary).is_empty());
     }
 }
 
@@ -2557,14 +2556,6 @@ mod amplification {
         assert!(moved(&r.command(0, g, seek(100))), "everyone has their own");
         assert!(moved(&r.command(PLAYBACK_REFILL_MS, h, seek(101))), "a few a second go through");
         assert!(!moved(&r.command(PLAYBACK_REFILL_MS, h, seek(102))));
-    }
-
-    #[test]
-    fn the_library_is_sent_at_most_once_a_second() {
-        let (mut r, _, g) = with_item();
-        let granted = (0..10).filter(|_| r.library_request(0, g)).count();
-        assert_eq!(granted, LIBRARY_BURST as usize);
-        assert!(r.library_request(1_000, g));
     }
 }
 

@@ -104,10 +104,6 @@ fn node(app: &mut SppyApp, ui: &mut egui::Ui, n: &LibraryNode, can_add: bool, de
 }
 
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    if !app.ui.library_requested {
-        app.ui.library_requested = true;
-        app.send(UiCommand::GetLibrary);
-    }
     let can_add = snap.can_control();
     ui.horizontal(|ui| {
         ui.add(

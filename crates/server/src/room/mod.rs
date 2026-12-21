@@ -41,9 +41,6 @@ const CHANGE_REFILL_MS: u64 = 300;
 /// one per [`PLAYBACK_REFILL_MS`]. Each moves every player in the room.
 pub(crate) const PLAYBACK_BURST: u32 = 10;
 pub(crate) const PLAYBACK_REFILL_MS: u64 = 200;
-/// Library trees a participant may ask for at once; after that one a second.
-pub(crate) const LIBRARY_BURST: u32 = 3;
-const LIBRARY_REFILL_MS: u64 = 1000;
 /// Texts players report (a failure, a link's title) are cut to this many characters.
 pub(crate) const MAX_REPORTED_CHARS: usize = 200;
 /// Messages the server cannot read that cost a participant its place: this many...
@@ -86,7 +83,6 @@ struct Member {
     chat_rate: TokenBucket,
     change_rate: TokenBucket,
     playback_rate: TokenBucket,
-    library_rate: TokenBucket,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
     /// The item whose length this participant's player raised since it opened it (once
@@ -216,11 +212,6 @@ impl Room {
         effects.extend(self.flush_progress(now_ms));
         effects.extend(self.check_item_end(now_ms));
         effects
-    }
-
-    /// Whether `pid` may have the library tree now (it can be large).
-    pub fn library_request(&mut self, now_ms: u64, pid: ParticipantId) -> bool {
-        self.member_mut(pid).is_some_and(|m| m.library_rate.try_take(now_ms))
     }
 
     /// One of `pid`'s connections sent something the server could not read (that connection

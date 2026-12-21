@@ -238,7 +238,7 @@ pub async fn flood(t: &Target) -> Result<Report> {
     let start = Instant::now();
     let mut sent = 0;
     for _ in 0..10_000 {
-        if send(&mut ws, &ClientMsg::GetLibrary).await.is_err() {
+        if send(&mut ws, &ClientMsg::SetReady { ready: false }).await.is_err() {
             break;
         }
         sent += 1;
@@ -389,7 +389,6 @@ async fn add_library_file(
             sppy_proto::LibraryNode::Dir { children, .. } => first(children),
         })
     }
-    send(ws, &ClientMsg::GetLibrary).await?;
     let file = loop {
         match recv(ws).await? {
             Some(ServerMsg::Library { roots }) => break first(&roots),

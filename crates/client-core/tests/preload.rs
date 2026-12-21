@@ -142,9 +142,8 @@ async fn a_stale_copy_of_the_next_item_is_fetched_again() {
     std::fs::create_dir_all(next_path.parent().unwrap()).unwrap();
     std::fs::write(&next_path, b"what it was").unwrap();
     let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
-    // The item must carry its fingerprint: add once the library has them. Asked for, as
-    // the scan may be over already: the answer has them, or the scan's own Library follows.
-    h.send(UiCommand::GetLibrary);
+    // The item must carry its fingerprint: add once the library has them. The join brings
+    // the library; if the scan was not over yet, its own Library follows.
     eventually("library fingerprinted", 5, || {
         format!("{:?}", snap(&h.handle).library).matches("Fingerprint").count() == 2
     })

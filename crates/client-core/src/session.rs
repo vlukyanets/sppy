@@ -383,7 +383,6 @@ impl<L: PlayerLauncher> Session<L> {
                 self.request(|req_id| ClientMsg::SetRepeat { req_id, repeat });
             }
             UiCommand::Chat(text) => self.send(ClientMsg::Chat { text }),
-            UiCommand::GetLibrary => self.send(ClientMsg::GetLibrary),
             UiCommand::SetLagPolicy(policy) => {
                 self.request(|req_id| ClientMsg::SetLagPolicy { req_id, policy });
             }

@@ -421,6 +421,9 @@ impl Hub {
                                 self.slots[MAIN].send(participant_id, msg);
                             }
                         }
+                        // The server sends all state first: nobody asks for it.
+                        let roots = self.media.library.read().expect("library lock").tree();
+                        self.slots[room].send(participant_id, ServerMsg::Library { roots });
                     }
                     Err(code) => {
                         let message = reject_message(&code);
@@ -436,12 +439,6 @@ impl Hub {
                 let pid = seat.pid;
                 match msg {
                     ClientMsg::RotateInvite { req_id } => self.rotate_invite(seat, req_id),
-                    ClientMsg::GetLibrary => {
-                        if slot.room.library_request(now, pid) {
-                            let roots = self.media.library.read().expect("library lock").tree();
-                            slot.send(pid, ServerMsg::Library { roots });
-                        }
-                    }
                     ClientMsg::AddMediaFolder { req_id, path, name } => {
                         let result = self.check_change(seat).and_then(|()| {
                             let path = std::path::Path::new(&path);

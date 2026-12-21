@@ -4,7 +4,7 @@ expression: msg
 ---
 {
   "type": "Hello",
-  "protocol": 9,
+  "protocol": 10,
   "room": "main",
   "auth": {
     "kind": "Invite",
