@@ -41,7 +41,8 @@ A quick Windows check for crates without TLS:
 | `crates/sync` (`sppy-sync`) | Clock estimate, drift controller, echo filter. Pure | — |
 | `crates/common` (`sppy-common`) | Server config, shared folders, links, media extensions, fingerprint, natural sort | proto |
 | `crates/server` (`sppy-server`) | Room state machine, hub, HTTP (`/ws`, `/media`), library | proto, common |
-| `crates/player` (`sppy-player`) | `trait Player`, mpv over JSON IPC, `FakePlayer` (feature `fake`) | — |
+| `crates/player-types` (`sppy-player-types`) | Plain player types: what to open, what a player reports, the commands it takes | — |
+| `crates/player` (`sppy-player`) | `trait Player`, mpv over JSON IPC, `FakePlayer` (feature `fake`) | player-types |
 | `crates/client-core` | Session: connection, sync, delivery, local copies, cache | proto, sync, common, player |
 | `crates/licenses` (`sppy-licenses`) | License texts of the libraries in each program, collected by its build script | — |
 | `bins/app` (`sppy`) | egui desktop app; embeds the server for "Become host" | all |

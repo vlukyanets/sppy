@@ -10,59 +10,8 @@ pub mod ytdl;
 pub mod fake;
 
 use std::future::Future;
-use std::path::PathBuf;
 
-/// What to open.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MediaSource {
-    Path(PathBuf),
-    /// A media URL to open as it is (the server's files and subtitles).
-    Url(String),
-    /// A link someone added: often a page that yt-dlp turns into the media URLs.
-    Link(String),
-}
-
-/// Optional features a backend supports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Capabilities {
-    pub speed: bool,
-    pub sub_add: bool,
-    pub osd: bool,
-    /// The player reports how much is buffered ahead (`CacheAhead`). Without it a streamed
-    /// item counts as ready once it is open and not buffering.
-    pub cache_ahead: bool,
-}
-
-/// Raw events from the player. Classifying them as "ours" vs "user" happens in client-core.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PlayerEvent {
-    TimePos(u64),
-    /// Paused (`true`) or playing. A pause comes right after a `TimePos` with the position
-    /// the player stopped at, as well as it knows it: the session takes that position to
-    /// the room, so it must not be carried on from an older report.
-    Pause(bool),
-    Seeked {
-        position_ms: u64,
-    },
-    Speed(f64),
-    FileLoaded {
-        duration_ms: Option<u64>,
-        title: Option<String>,
-    },
-    Buffering(bool),
-    CacheAhead {
-        ms: u64,
-        eof: bool,
-    },
-    Eof,
-    /// The player could not open the media (e.g. yt-dlp failure, missing file).
-    LoadFailed {
-        message: String,
-    },
-    Exited {
-        code: Option<i32>,
-    },
-}
+pub use sppy_player_types::*;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum PlayerError {
@@ -78,13 +27,6 @@ pub enum PlayerError {
 }
 
 pub type PlayerResult<T = ()> = Result<T, PlayerError>;
-
-/// Preferred track languages, most wanted first (e.g. `["ru", "en"]`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TrackLanguages {
-    pub audio: Vec<String>,
-    pub subtitles: Vec<String>,
-}
 
 /// A running player instance controlled by sppy.
 pub trait Player: Send + 'static {

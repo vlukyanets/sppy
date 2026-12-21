@@ -4417,11 +4417,16 @@ name = "sppy-player"
 version = "0.8.0"
 dependencies = [
  "serde_json",
+ "sppy-player-types",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "sppy-player-types"
+version = "0.8.0"
 
 [[package]]
 name = "sppy-proto"

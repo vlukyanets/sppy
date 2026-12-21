@@ -16,6 +16,7 @@ sppy-sync = { path = "crates/sync" }
 sppy-common = { path = "crates/common" }
 sppy-server = { path = "crates/server" }
 sppy-player = { path = "crates/player" }
+sppy-player-types = { path = "crates/player-types" }
 sppy-client-core = { path = "crates/client-core" }
 sppy-licenses = { path = "crates/licenses" }
 
