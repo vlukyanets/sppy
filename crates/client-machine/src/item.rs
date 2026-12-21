@@ -34,10 +34,38 @@ pub(crate) enum Phase {
     FetchingSubtitles,
     Downloading,
     /// The player was told to open it.
-    Loading {
-        delivery: Delivery,
-    },
+    Loading(Media),
+    /// The player has it open.
+    Loaded(Media),
     Failed,
+}
+
+/// What the player has and reports.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Media {
+    pub delivery: Delivery,
+    pub buffering: bool,
+    pub cache_ms: u64,
+    pub cache_eof: bool,
+    pub duration_ms: Option<u64>,
+    pub title: Option<String>,
+}
+
+impl Media {
+    fn new(delivery: Delivery) -> Media {
+        Media {
+            delivery,
+            buffering: false,
+            cache_ms: 0,
+            cache_eof: false,
+            duration_ms: None,
+            title: None,
+        }
+    }
+
+    pub fn local(&self) -> bool {
+        self.delivery == Delivery::Local
+    }
 }
 
 /// The item the room plays, as far as my player is concerned.
@@ -85,6 +113,12 @@ pub(crate) fn cache_paths(
     Some((cache_dir.join(&file_id.0), subs))
 }
 
+impl Items {
+    pub fn has_override(&self, id: ItemId) -> bool {
+        self.overrides.contains_key(&id)
+    }
+}
+
 impl ClientMachine {
     fn current_is(&self, id: ItemId) -> bool {
         self.items.current.as_ref().is_some_and(|c| c.id == id)
@@ -97,7 +131,7 @@ impl ClientMachine {
         }
     }
 
-    fn set_status(&mut self, status: MediaStatus) {
+    pub(crate) fn set_status(&mut self, status: MediaStatus) {
         if let Some(c) = &mut self.items.current {
             c.status = status;
         }
@@ -271,7 +305,7 @@ impl ClientMachine {
         self.conn.relay_base.clone().filter(|_| self.conn.joined)
     }
 
-    fn set_phase(&mut self, phase: Phase) {
+    pub(crate) fn set_phase(&mut self, phase: Phase) {
         if let Some(c) = &mut self.items.current {
             c.phase = phase;
         }
@@ -290,7 +324,7 @@ impl ClientMachine {
         (unknown && have_files && waited < self.settings.identify_wait_ms).then_some(since_ms)
     }
 
-    fn locate_request(&self, item: &Item) -> LocateRequest {
+    pub(crate) fn locate_request(&self, item: &Item) -> LocateRequest {
         let file_id = match &item.source {
             Source::File { file_id } => Some(file_id.clone()),
             Source::Url { .. } => None,
@@ -459,7 +493,7 @@ impl ClientMachine {
     fn load(&mut self, media: MediaSource, subtitles: Vec<MediaSource>, delivery: Delivery) {
         let Some(id) = self.loaded_item() else { return };
         let local = delivery == Delivery::Local;
-        self.set_phase(Phase::Loading { delivery: delivery.clone() });
+        self.set_phase(Phase::Loading(Media::new(delivery.clone())));
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
         self.player_cmd(PlayerCmd::Load { media, subtitles });
@@ -470,7 +504,7 @@ impl ClientMachine {
         }
     }
 
-    fn fail(&mut self, message: String) {
+    pub(crate) fn fail(&mut self, message: String) {
         self.set_phase(Phase::Failed);
         self.set_status(MediaStatus::Failed { message });
     }

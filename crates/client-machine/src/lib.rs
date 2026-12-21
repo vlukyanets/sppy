@@ -9,6 +9,7 @@ mod item;
 pub mod media;
 pub mod notice;
 mod player;
+mod status;
 
 use api::{LocalStatus, Snapshot, UiCommand};
 pub use conn::local_connect_addr;
@@ -123,6 +124,9 @@ impl ClientMachine {
             UiCommand::AllowLink(id) => self.allow_link(id),
             UiCommand::SkipLink(id) => self.skip_link(id),
             UiCommand::SetTrustedSites(sites) => self.set_trusted_sites(sites),
+            UiCommand::ClearCache => self.clear_cache(),
+            UiCommand::SetMediaFolders(folders) => self.set_media_folders(folders),
+            UiCommand::SetMode(mode) => self.set_mode(mode),
             _ => {}
         }
     }
@@ -152,12 +156,13 @@ impl ClientMachine {
 
     pub(crate) fn on_item_left(&mut self) {}
     pub(crate) fn on_load_issued(&mut self) {}
-    pub(crate) fn maybe_prefetch(&mut self) {}
-    pub(crate) fn on_next_located(&mut self, _id: sppy_proto::ItemId, _found: io::Located) {}
-    pub(crate) fn download_done(&mut self) {}
-    pub(crate) fn on_player_event(&mut self, _ev: sppy_player_types::PlayerEvent) {}
+    pub(crate) fn on_player_event(&mut self, ev: sppy_player_types::PlayerEvent) {
+        self.on_media_event(&ev);
+    }
     pub(crate) fn player_command_failed(&mut self, _cmd: &sppy_player_types::PlayerCmd) {}
-    pub(crate) fn on_room_changed(&mut self) {}
+    pub(crate) fn on_room_changed(&mut self) {
+        self.reassert_status();
+    }
     pub(crate) fn on_denied(&mut self, _req: sppy_proto::ReqId) {}
     pub(crate) fn offer_undo(
         &mut self,
