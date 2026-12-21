@@ -58,6 +58,11 @@ impl Conn {
     pub fn item(&self, id: sppy_proto::ItemId) -> Option<&Item> {
         self.playlist.iter().find(|i| i.item_id == id)
     }
+
+    /// The server's clock at local time `now_ms`, once the clock is estimated.
+    pub fn server_ms(&self, now_ms: u64) -> Option<u64> {
+        self.clock_offset.map(|o| now_ms.saturating_add_signed(o))
+    }
 }
 
 impl ClientMachine {
@@ -193,6 +198,7 @@ impl ClientMachine {
         }
         self.conn = Conn::default();
         self.leave_server_media();
+        self.follow_forget_server();
     }
 
     pub(crate) fn on_relay(&mut self, relay: Result<String, String>) {

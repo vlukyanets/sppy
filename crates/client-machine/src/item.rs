@@ -49,6 +49,15 @@ pub(crate) struct Media {
     pub cache_eof: bool,
     pub duration_ms: Option<u64>,
     pub title: Option<String>,
+    /// The position the player last reported, and when (local time).
+    pub pos_ms: u64,
+    pub pos_at_ms: u64,
+    pub paused: bool,
+    pub speed: f64,
+    /// When the drift was last sent with the delivery.
+    pub last_drift_report_ms: u64,
+    /// A jump we did not cause (probably its user seeking): corrections wait until then.
+    pub foreign_jump_until: u64,
 }
 
 impl Media {
@@ -60,6 +69,12 @@ impl Media {
             cache_eof: false,
             duration_ms: None,
             title: None,
+            pos_ms: 0,
+            pos_at_ms: 0,
+            paused: true,
+            speed: 1.0,
+            last_drift_report_ms: 0,
+            foreign_jump_until: 0,
         }
     }
 
@@ -180,6 +195,7 @@ impl ClientMachine {
 
     pub(crate) fn on_player_opened(&mut self) {
         self.items.current = None;
+        self.follow_on_player_opened();
         self.apply_playback();
     }
 

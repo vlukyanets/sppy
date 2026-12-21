@@ -138,3 +138,25 @@ fn superseded_own_seeks_are_dropped_when_a_later_one_lands() {
         Classified::User(UserAction::Seek { position_ms: 10_200 })
     );
 }
+
+#[test]
+fn withdraw_forgets_a_pending_op() {
+    let mut f = filter();
+    f.issued(0, PendingOp::Pause(true));
+    f.issued(0, PendingOp::Pause(true));
+    // One of the two pauses never reached the player.
+    f.withdraw(PendingOp::Pause(true));
+    assert_eq!(f.observe(10, RawEvent::Pause(true), 5000), Classified::Ours);
+    assert_eq!(
+        f.observe(20, RawEvent::Pause(true), 5000),
+        Classified::User(UserAction::Pause { position_ms: 5000 })
+    );
+}
+
+#[test]
+fn a_withdrawn_load_stops_the_loading() {
+    let mut f = filter();
+    f.issued(0, PendingOp::Load);
+    f.withdraw(PendingOp::Load);
+    assert!(!f.is_loading());
+}

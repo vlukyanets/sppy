@@ -10,6 +10,7 @@ pub mod media;
 pub mod notice;
 mod player;
 mod status;
+mod sync;
 
 use api::{LocalStatus, Snapshot, UiCommand};
 pub use conn::local_connect_addr;
@@ -27,6 +28,7 @@ pub struct ClientMachine {
     conn: conn::Conn,
     player: player::Player,
     items: item::Items,
+    follow: sync::Follow,
     local: LocalStatus,
 }
 
@@ -34,6 +36,7 @@ impl ClientMachine {
     pub fn new(settings: MachineSettings) -> Self {
         let local = LocalStatus { mode: settings.mode, ..LocalStatus::default() };
         ClientMachine {
+            follow: sync::Follow::new(&settings.sync),
             settings,
             now: 0,
             out: Vec::new(),
@@ -67,7 +70,6 @@ impl ClientMachine {
 
     /// Everything the UI needs to draw, at local time `now_ms`.
     pub fn snapshot(&self, now_ms: u64) -> Snapshot {
-        let _ = now_ms;
         let c = &self.conn;
         Snapshot {
             connection: c.state.clone(),
@@ -85,7 +87,8 @@ impl ClientMachine {
             link_question: self.link_question(),
             local: self.local.clone(),
             server_offset_ms: c.clock_offset,
-            ..Snapshot::default()
+            player_position_ms: self.loaded_media().map(|m| m.position(now_ms)),
+            undo_seek: self.follow.undo.clone(),
         }
     }
 
@@ -127,7 +130,13 @@ impl ClientMachine {
             UiCommand::ClearCache => self.clear_cache(),
             UiCommand::SetMediaFolders(folders) => self.set_media_folders(folders),
             UiCommand::SetMode(mode) => self.set_mode(mode),
-            _ => {}
+            UiCommand::Seek(position_ms) => {
+                self.seek_room(position_ms);
+            }
+            UiCommand::SetCatchUp(catch_up) => self.settings.catch_up = catch_up,
+            UiCommand::SetOffset(offset_ms) => self.settings.offset_ms = offset_ms,
+            UiCommand::UndoSeek => self.undo_seek(),
+            UiCommand::SetTrackLanguages(languages) => self.settings.languages = languages,
         }
     }
 
@@ -143,6 +152,7 @@ impl ClientMachine {
     }
 
     pub(crate) fn on_playback_changed(&mut self) {
+        self.follow_on_playback();
         self.apply_playback();
     }
 
@@ -152,23 +162,35 @@ impl ClientMachine {
 
     fn on_tick(&mut self) {
         self.items_on_tick();
+        self.follow_on_tick();
     }
 
-    pub(crate) fn on_item_left(&mut self) {}
-    pub(crate) fn on_load_issued(&mut self) {}
-    pub(crate) fn on_player_event(&mut self, ev: sppy_player_types::PlayerEvent) {
-        self.on_media_event(&ev);
+    pub(crate) fn on_item_left(&mut self) {
+        self.follow_on_item_left();
     }
-    pub(crate) fn player_command_failed(&mut self, _cmd: &sppy_player_types::PlayerCmd) {}
+    pub(crate) fn on_load_issued(&mut self) {
+        self.follow_on_load_issued();
+    }
+    pub(crate) fn on_player_event(&mut self, ev: sppy_player_types::PlayerEvent) {
+        self.follow_before_event(&ev);
+        self.on_media_event(&ev);
+        self.follow_event(&ev);
+    }
+    pub(crate) fn player_command_failed(&mut self, cmd: &sppy_player_types::PlayerCmd) {
+        self.follow_command_failed(cmd);
+    }
     pub(crate) fn on_room_changed(&mut self) {
         self.reassert_status();
     }
-    pub(crate) fn on_denied(&mut self, _req: sppy_proto::ReqId) {}
+    pub(crate) fn on_denied(&mut self, req: sppy_proto::ReqId) {
+        self.follow_on_denied(req);
+    }
     pub(crate) fn offer_undo(
         &mut self,
-        _actor: Option<sppy_proto::ParticipantId>,
-        _from_ms: u64,
-        _to_ms: u64,
+        actor: Option<sppy_proto::ParticipantId>,
+        from_ms: u64,
+        to_ms: u64,
     ) {
+        self.follow_offer_undo(actor, from_ms, to_ms);
     }
 }

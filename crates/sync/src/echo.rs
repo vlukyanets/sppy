@@ -68,6 +68,16 @@ impl EchoFilter {
         }
     }
 
+    /// A command that never reached the player: its echo will not come, and the event a
+    /// user makes that looks the same must not be taken for it.
+    pub fn withdraw(&mut self, op: PendingOp) {
+        if op == PendingOp::Load {
+            self.loading = false;
+        } else if let Some(i) = self.pending.iter().rposition(|(_, p)| *p == op) {
+            self.pending.remove(i);
+        }
+    }
+
     pub fn load_finished(&mut self) {
         self.loading = false;
     }
