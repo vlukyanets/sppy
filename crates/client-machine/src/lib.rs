@@ -7,6 +7,7 @@ mod conn;
 pub mod io;
 pub mod media;
 pub mod notice;
+mod player;
 
 use api::{LocalStatus, Snapshot, UiCommand};
 pub use conn::local_connect_addr;
@@ -22,13 +23,21 @@ pub struct ClientMachine {
     now: u64,
     out: Vec<Effect>,
     conn: conn::Conn,
+    player: player::Player,
     local: LocalStatus,
 }
 
 impl ClientMachine {
     pub fn new(settings: MachineSettings) -> Self {
         let local = LocalStatus { mode: settings.mode, ..LocalStatus::default() };
-        ClientMachine { settings, now: 0, out: Vec::new(), conn: conn::Conn::default(), local }
+        ClientMachine {
+            settings,
+            now: 0,
+            out: Vec::new(),
+            conn: conn::Conn::default(),
+            player: player::Player::default(),
+            local,
+        }
     }
 
     pub fn handle(&mut self, now_ms: u64, input: Input) -> Vec<Effect> {
@@ -38,6 +47,7 @@ impl ClientMachine {
             Input::Conn(ev) => self.on_conn(ev),
             Input::Relay(relay) => self.on_relay(relay),
             Input::Clock(offset) => self.conn.clock_offset = offset,
+            Input::Player(p) => self.on_player(p),
             _ => {}
         }
         std::mem::take(&mut self.out)
@@ -59,6 +69,7 @@ impl ClientMachine {
             invite_token: c.invite_token.clone(),
             server_folders: c.server_folders.clone(),
             chat_history: c.chat_history.clone(),
+            player_open: self.player.is_open(),
             local: self.local.clone(),
             server_offset_ms: c.clock_offset,
             ..Snapshot::default()
@@ -94,19 +105,38 @@ impl ClientMachine {
             | UiCommand::RemoveServerFolder { .. }
             | UiCommand::RescanLibrary
             | UiCommand::StartWithoutWaiting => self.on_request_command(cmd),
+            UiCommand::OpenPlayer => self.open_player(),
+            UiCommand::RestartPlayer => self.restart_player(),
             _ => {}
         }
     }
 
     // Hooks the player, item and sync parts fill in.
 
-    pub(crate) fn on_joined(&mut self) {}
-    pub(crate) fn on_playback_changed(&mut self) {}
+    fn current_item_id(&self) -> Option<sppy_proto::ItemId> {
+        self.conn.playback.as_ref().and_then(|p| p.item_id)
+    }
+
+    pub(crate) fn on_joined(&mut self) {
+        self.player_on_joined();
+    }
+
+    pub(crate) fn on_playback_changed(&mut self) {
+        self.tell_no_player();
+    }
+
+    /// The item the player has (or is getting).
+    pub(crate) fn loaded_item(&self) -> Option<sppy_proto::ItemId> {
+        None
+    }
+    pub(crate) fn on_player_opened(&mut self) {}
+    pub(crate) fn player_lost(&mut self) {}
+    pub(crate) fn on_player_event(&mut self, _ev: sppy_player_types::PlayerEvent) {}
+    pub(crate) fn player_command_failed(&mut self, _cmd: &sppy_player_types::PlayerCmd) {}
     pub(crate) fn on_room_changed(&mut self) {}
     pub(crate) fn on_playlist_changed(&mut self) {}
     pub(crate) fn on_denied(&mut self, _req: sppy_proto::ReqId) {}
     pub(crate) fn leave_server_media(&mut self) {}
-    pub(crate) fn osd(&mut self, _text: &str) {}
     pub(crate) fn offer_undo(
         &mut self,
         _actor: Option<sppy_proto::ParticipantId>,
