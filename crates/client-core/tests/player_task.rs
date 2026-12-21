@@ -117,3 +117,18 @@ async fn messages_on_screen_wait_for_the_commands_that_keep_it_in_step() {
         "a message was shown before the player was started: {cmds:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn dropping_the_handle_of_a_hung_player_kills_it_at_once() {
+    let (player, remote) = FakePlayer::new(FakeConfig::default());
+    let (task, rx) = spawn_player_task(player, COMMAND_TIMEOUT);
+    remote.hang(true);
+    task.send(PlayerCmd::Pause);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    task.send(PlayerCmd::Play);
+    task.send(PlayerCmd::Osd { text: "x".into(), duration_ms: 3_000 });
+    drop(task);
+    drop(rx);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!remote.alive(), "the hung player outlived its handle");
+}

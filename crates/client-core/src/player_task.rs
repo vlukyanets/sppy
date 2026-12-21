@@ -27,10 +27,18 @@ pub enum PlayerTaskEvent {
     },
 }
 
-/// Sends commands to the player task. Dropping it ends the task, which drops the player.
+/// Sends commands to the player task. Dropping it ends the task at once, even in the
+/// middle of a command the player does not answer, and so drops (kills) the player.
 pub struct PlayerTaskHandle {
     tx: mpsc::UnboundedSender<PlayerCmd>,
     capabilities: Capabilities,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for PlayerTaskHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl PlayerTaskHandle {
@@ -50,8 +58,8 @@ pub fn spawn_player_task<P: Player>(
     let (tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
     let capabilities = player.capabilities();
-    tokio::spawn(run(player, timeout, cmd_rx, ev_tx));
-    (PlayerTaskHandle { tx, capabilities }, ev_rx)
+    let task = tokio::spawn(run(player, timeout, cmd_rx, ev_tx)).abort_handle();
+    (PlayerTaskHandle { tx, capabilities, task }, ev_rx)
 }
 
 /// Queue a command; a newer seek or speed change replaces one still waiting, as only the
