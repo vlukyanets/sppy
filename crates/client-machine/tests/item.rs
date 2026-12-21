@@ -1,0 +1,561 @@
+//! The current item's way to the player: local copy, cache, download, stream, links,
+//! subtitles, each step an explicit state.
+
+mod support;
+
+use std::path::PathBuf;
+
+use sppy_client_machine::api::{DeliveryMode, LinkQuestion, UiCommand, UiEvent};
+use sppy_client_machine::io::{
+    ConnInput, DownloadInput, Effect, Input, LocateRequest, Located, PlayerInput, Priority, Purpose,
+};
+use sppy_client_machine::media::{companion_url, file_url, subtitle_url};
+use sppy_player_types::{MediaSource, PlayerCmd};
+use sppy_proto::*;
+use support::*;
+
+fn locates(effects: &[Effect]) -> Vec<(ItemId, Purpose, LocateRequest)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Locate { item_id, purpose, request } => {
+                Some((*item_id, *purpose, request.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn loads(effects: &[Effect]) -> Vec<(MediaSource, Vec<MediaSource>)> {
+    player_cmds(effects)
+        .into_iter()
+        .filter_map(|c| match c {
+            PlayerCmd::Load { media, subtitles } => Some((media, subtitles)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn downloads(effects: &[Effect]) -> Vec<(FileId, Priority)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Download { job, priority } => Some((job.file_id.clone(), *priority)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn cancels(effects: &[Effect]) -> Vec<FileId> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::CancelDownload(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn progress(effects: &[Effect]) -> Vec<Delivery> {
+    sent(effects)
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::Progress { delivery, .. } => Some(delivery),
+            _ => None,
+        })
+        .collect()
+}
+
+fn found(h: &mut Harness, id: u64, located: Located) -> Vec<Effect> {
+    h.input(Input::Located { item_id: ItemId(id), purpose: Purpose::Current, found: located })
+}
+
+/// Connected with a player, the local folders scanned (with files in them), `items` in the
+/// playlist and the first one current.
+fn playing(h: &mut Harness, items: Vec<Item>) -> Vec<Effect> {
+    h.input(Input::LocalScanned { files: 5 });
+    let first = items[0].item_id.0;
+    h.joined_with_player(welcome(items, playback(Some(first), 0, 0, true)))
+}
+
+fn preload() -> Harness {
+    Harness::new()
+}
+
+fn streaming() -> Harness {
+    Harness::with(sppy_client_machine::io::MachineSettings {
+        mode: DeliveryMode::Stream,
+        ..settings()
+    })
+}
+
+#[test]
+fn a_library_item_is_looked_for_on_this_machine_first() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    let effects = playing(&mut h, vec![item.clone()]);
+    assert_eq!(
+        locates(&effects),
+        [(
+            ItemId(1),
+            Purpose::Current,
+            LocateRequest {
+                fingerprint: Some(fp(1)),
+                file_id: Some(file_id(&item)),
+                subtitle_paths: vec![]
+            }
+        )]
+    );
+    assert_eq!(loads(&effects), []);
+}
+
+#[test]
+fn a_cached_copy_is_played_locally() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    let effects =
+        found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() });
+    assert_eq!(loads(&effects), [(MediaSource::Path("/cache/x".into()), vec![])]);
+    assert_eq!(statuses(&effects), [MediaStatus::Loading]);
+    assert_eq!(progress(&effects), [Delivery::Local]);
+}
+
+#[test]
+fn a_local_copy_found_by_fingerprint_wins_over_the_cache() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    let effects = found(
+        &mut h,
+        1,
+        Located {
+            local: Some("/movies/a.mkv".into()),
+            cached: Some("/cache/x".into()),
+            ..Located::default()
+        },
+    );
+    assert_eq!(loads(&effects), [(MediaSource::Path("/movies/a.mkv".into()), vec![])]);
+}
+
+#[test]
+fn preload_downloads_then_plays_the_file() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    let effects = found(&mut h, 1, Located::default());
+    let job = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Download { job, priority: Priority::Current } => Some(job.clone()),
+            _ => None,
+        })
+        .expect("a download");
+    assert_eq!(job.url, file_url(RELAY, &file_id(&item).0));
+    assert_eq!(job.dest, PathBuf::from("/cache").join(&file_id(&item).0));
+    assert_eq!((job.total_hint, job.hash.as_deref()), (Some(1_001), Some("hash1")));
+    assert_eq!(progress(&effects), [Delivery::Download { bytes: 0, total: 1_001 }]);
+    assert_eq!(
+        player_cmds(&effects),
+        [PlayerCmd::Osd { text: "Downloading…".into(), duration_ms: 3_000 }]
+    );
+    assert_eq!(loads(&effects), []);
+
+    let p = h.input(Input::Download(DownloadInput::Progress {
+        file_id: file_id(&item),
+        bytes: 500,
+        total: 1_001,
+    }));
+    assert_eq!(progress(&p), [Delivery::Download { bytes: 500, total: 1_001 }]);
+    let done = h.input(Input::Download(DownloadInput::Done { file_id: file_id(&item) }));
+    assert!(
+        player_cmds(&done)
+            .contains(&PlayerCmd::Osd { text: "Download complete".into(), duration_ms: 3_000 })
+    );
+    assert_eq!(locates(&done).len(), 1);
+    let effects =
+        found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() });
+    assert_eq!(loads(&effects), [(MediaSource::Path("/cache/x".into()), vec![])]);
+}
+
+#[test]
+fn a_failed_download_falls_back_to_streaming() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    found(&mut h, 1, Located::default());
+    let failed =
+        h.input(Input::Download(DownloadInput::Failed { file_id: file_id(&item), attempts: 3 }));
+    assert_eq!(locates(&failed).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), []);
+    assert_eq!(loads(&effects), [(MediaSource::Url(file_url(RELAY, &file_id(&item).0)), vec![])]);
+    assert_eq!(progress(&effects), [Delivery::Stream]);
+}
+
+#[test]
+fn stream_mode_streams() {
+    let mut h = streaming();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(loads(&effects), [(MediaSource::Url(file_url(RELAY, &file_id(&item).0)), vec![])]);
+}
+
+#[test]
+fn an_unknown_fingerprint_waits_then_gives_up() {
+    let mut h = preload();
+    let effects = playing(&mut h, vec![file_item(1, None)]);
+    assert_eq!(locates(&effects), []);
+    assert_eq!(statuses(&effects), [MediaStatus::Loading]);
+    assert_eq!(locates(&h.later(2_000).input(Input::Tick)), []);
+    assert_eq!(locates(&h.later(1_001).input(Input::Tick)).len(), 1);
+}
+
+#[test]
+fn an_unscanned_folder_is_waited_for() {
+    let mut h = preload();
+    let effects = h.joined_with_player(welcome(
+        vec![file_item(1, Some(fp(1)))],
+        playback(Some(1), 0, 0, true),
+    ));
+    assert_eq!(locates(&effects), []);
+    assert_eq!(locates(&h.input(Input::LocalScanned { files: 3 })).len(), 1);
+}
+
+#[test]
+fn without_local_files_nothing_is_waited_for() {
+    let mut h = preload();
+    h.input(Input::LocalScanned { files: 0 });
+    let effects =
+        h.joined_with_player(welcome(vec![file_item(1, None)], playback(Some(1), 0, 0, true)));
+    assert_eq!(locates(&effects).len(), 1);
+}
+
+#[test]
+fn a_fingerprint_arriving_while_identifying_looks_again() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, None)]);
+    let effects = h.msg(ServerMsg::Playlist { items: vec![file_item(1, Some(fp(1)))] });
+    assert_eq!(locates(&effects).len(), 1);
+}
+
+#[test]
+fn a_fingerprint_arriving_while_downloading_switches_to_the_local_copy() {
+    let mut h = preload();
+    let item = file_item(1, None);
+    playing(&mut h, vec![item.clone()]);
+    h.later(3_001).input(Input::Tick);
+    assert_eq!(downloads(&found(&mut h, 1, Located::default())).len(), 1);
+    let effects = h.msg(ServerMsg::Playlist { items: vec![file_item(1, Some(fp(1)))] });
+    assert_eq!(locates(&effects).len(), 1);
+    let effects =
+        found(&mut h, 1, Located { local: Some("/movies/a.mkv".into()), ..Located::default() });
+    assert_eq!(cancels(&effects), [file_id(&item)]);
+    assert_eq!(loads(&effects), [(MediaSource::Path("/movies/a.mkv".into()), vec![])]);
+}
+
+#[test]
+fn a_download_goes_on_when_no_local_copy_turns_up() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, None)]);
+    h.later(3_001).input(Input::Tick);
+    found(&mut h, 1, Located::default());
+    h.msg(ServerMsg::Playlist { items: vec![file_item(1, Some(fp(1)))] });
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!((cancels(&effects), loads(&effects), downloads(&effects)), (vec![], vec![], vec![]));
+}
+
+#[test]
+fn a_link_from_someone_else_asks_first() {
+    let mut h = preload();
+    let effects = playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
+    assert_eq!(locates(&effects), []);
+    assert_eq!(loads(&effects), []);
+    assert_eq!(statuses(&effects), [MediaStatus::Loading]);
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Osd {
+        text: "A link to video.test: open it from the sppy window".into(),
+        duration_ms: 3_000
+    }));
+    assert_eq!(
+        h.snap().link_question,
+        Some(LinkQuestion {
+            item_id: ItemId(1),
+            site: "video.test".into(),
+            added_by: "bob".into()
+        })
+    );
+}
+
+#[test]
+fn allowing_a_link_loads_it() {
+    let mut h = preload();
+    playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
+    let effects = h.ui(UiCommand::AllowLink(ItemId(1)));
+    assert_eq!(
+        loads(&effects),
+        [(MediaSource::Link("https://video.test/watch?v=1".into()), vec![])]
+    );
+    assert_eq!(h.snap().link_question, None);
+}
+
+#[test]
+fn skipping_a_link_fails_it() {
+    let mut h = preload();
+    playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
+    let effects = h.ui(UiCommand::SkipLink(ItemId(1)));
+    assert_eq!(
+        statuses(&effects),
+        [MediaStatus::Failed { message: "Skipped the link to video.test".into() }]
+    );
+    assert_eq!(h.snap().link_question, None);
+}
+
+#[test]
+fn trusting_the_site_loads_the_asked_link() {
+    let mut h = preload();
+    playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
+    let effects = h.ui(UiCommand::SetTrustedSites(vec!["video.test".into()]));
+    assert_eq!(loads(&effects).len(), 1);
+}
+
+#[test]
+fn my_own_link_plays_without_asking() {
+    let mut h = preload();
+    let effects = playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", ME)]);
+    assert_eq!(loads(&effects).len(), 1);
+}
+
+#[test]
+fn a_link_that_is_not_plain_http_is_refused() {
+    let mut h = preload();
+    let effects = playing(&mut h, vec![url_item(1, "file:///etc/passwd", ME)]);
+    assert_eq!(loads(&effects), []);
+    assert!(matches!(&statuses(&effects)[..], [MediaStatus::Failed { .. }]), "{effects:?}");
+}
+
+#[test]
+fn vobsub_pairs_are_fetched_before_load_once() {
+    let mut h = preload();
+    let mut item = file_item(1, Some(fp(1)));
+    item.subtitles = vec![Subtitle { index: 0, label: None, ext: "idx".into() }];
+    let id = file_id(&item).0;
+    let effects = playing(&mut h, vec![item]);
+    let idx = PathBuf::from("/cache").join(format!("{id}.sub0.idx"));
+    assert_eq!(locates(&effects)[0].2.subtitle_paths, std::slice::from_ref(&idx));
+    let effects = found(
+        &mut h,
+        1,
+        Located {
+            cached: Some("/cache/x".into()),
+            subtitles_present: vec![false],
+            ..Located::default()
+        },
+    );
+    assert_eq!(
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::FetchSubtitles { item_id, files } => Some((*item_id, files.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [(
+            ItemId(1),
+            vec![
+                (subtitle_url(RELAY, &id, 0), idx.clone()),
+                (companion_url(RELAY, &id, 0), idx.with_extension("sub")),
+            ]
+        )]
+    );
+    assert_eq!(loads(&effects), []);
+    let effects = h.input(Input::SubtitlesFetched { item_id: ItemId(1) });
+    assert_eq!(locates(&effects).len(), 1);
+    // They could not be fetched: the item plays without them, and does not ask again.
+    let effects = found(
+        &mut h,
+        1,
+        Located {
+            cached: Some("/cache/x".into()),
+            subtitles_present: vec![false],
+            ..Located::default()
+        },
+    );
+    assert_eq!(loads(&effects), [(MediaSource::Path("/cache/x".into()), vec![])]);
+}
+
+#[test]
+fn subtitles_go_with_the_media() {
+    let mut h = streaming();
+    let mut item = file_item(1, Some(fp(1)));
+    item.subtitles = vec![
+        Subtitle { index: 0, label: None, ext: "srt".into() },
+        Subtitle { index: 1, label: None, ext: "idx".into() },
+    ];
+    let id = file_id(&item).0;
+    playing(&mut h, vec![item]);
+    let idx = PathBuf::from("/cache").join(format!("{id}.sub1.idx"));
+    let effects =
+        found(&mut h, 1, Located { subtitles_present: vec![false, true], ..Located::default() });
+    assert_eq!(
+        loads(&effects),
+        [(
+            MediaSource::Url(file_url(RELAY, &id)),
+            vec![MediaSource::Url(subtitle_url(RELAY, &id, 0)), MediaSource::Path(idx)]
+        )]
+    );
+}
+
+#[test]
+fn a_malformed_file_id_is_refused() {
+    let mut h = preload();
+    let mut item = file_item(1, Some(fp(1)));
+    item.source = Source::File { file_id: FileId("../../etc".into()) };
+    let effects = playing(&mut h, vec![item]);
+    let text = "The server sent a malformed file id: not playing it".to_owned();
+    assert!(emitted(&effects).contains(&UiEvent::Error(text.clone())));
+    assert_eq!(statuses(&effects), [MediaStatus::Failed { message: text }]);
+    assert_eq!(locates(&effects), []);
+}
+
+#[test]
+fn choose_local_file_fingerprints_then_plays_it() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    found(&mut h, 1, Located::default());
+    let path = PathBuf::from("/home/movie.mkv");
+    let effects = h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: path.clone() });
+    assert_eq!(effects, [Effect::Fingerprint { item_id: ItemId(1), path: path.clone() }]);
+    let effects =
+        h.input(Input::Fingerprinted { item_id: ItemId(1), path: path.clone(), result: Ok(fp(1)) });
+    assert_eq!(cancels(&effects), [file_id(&item)]);
+    assert_eq!(emitted(&effects), []);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(loads(&effects), [(MediaSource::Path(path), vec![])]);
+}
+
+#[test]
+fn a_chosen_file_that_differs_still_plays_with_a_warning() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    let path = PathBuf::from("/home/other.mkv");
+    h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: path.clone() });
+    let effects =
+        h.input(Input::Fingerprinted { item_id: ItemId(1), path: path.clone(), result: Ok(fp(9)) });
+    assert_eq!(
+        emitted(&effects),
+        [UiEvent::Error(
+            "The file does not match the server's copy; sync will rely on the position only".into()
+        )]
+    );
+    assert_eq!(loads(&found(&mut h, 1, Located::default())), [(MediaSource::Path(path), vec![])]);
+}
+
+#[test]
+fn a_chosen_file_that_cannot_be_read_is_not_used() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    let path = PathBuf::from("/home/gone.mkv");
+    h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: path.clone() });
+    let effects =
+        h.input(Input::Fingerprinted { item_id: ItemId(1), path, result: Err("gone".into()) });
+    assert_eq!(emitted(&effects), [UiEvent::Error("Cannot read /home/gone.mkv".into())]);
+    assert_eq!(locates(&effects), []);
+}
+
+#[test]
+fn a_new_item_cancels_the_old_download() {
+    let mut h = preload();
+    let first = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![first.clone(), file_item(2, Some(fp(2)))]);
+    found(&mut h, 1, Located::default());
+    let effects = h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
+    assert_eq!(cancels(&effects), [file_id(&first)]);
+    assert_eq!(locates(&effects)[0].0, ItemId(2));
+}
+
+#[test]
+fn a_removed_current_item_ignores_its_late_results() {
+    let mut h = preload();
+    let first = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![first.clone(), file_item(2, Some(fp(2)))]);
+    h.msg(ServerMsg::Playlist { items: vec![file_item(2, Some(fp(2)))] });
+    h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
+    assert_eq!(
+        loads(&found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() })),
+        []
+    );
+    assert_eq!(loads(&h.input(Input::SubtitlesFetched { item_id: ItemId(1) })), []);
+    let done = h.input(Input::Download(DownloadInput::Done { file_id: file_id(&first) }));
+    assert_eq!((loads(&done), locates(&done)), (vec![], vec![]));
+}
+
+#[test]
+fn a_resume_keeps_a_running_download() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    found(&mut h, 1, Located::default());
+    h.conn(ConnInput::Disconnected { reason: "reset".into() });
+    let effects = h.conn(ConnInput::Connected {
+        welcome: welcome(vec![item.clone()], playback(Some(1), 0, 0, true)),
+        resumed: true,
+    });
+    assert_eq!(
+        (cancels(&effects), downloads(&effects), locates(&effects)),
+        (vec![], vec![], vec![])
+    );
+    assert_eq!(statuses(&effects), [MediaStatus::Loading], "the new participant learns where I am");
+}
+
+#[test]
+fn a_hung_load_relaunches_and_loads_the_item_again() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() });
+    let cmd = PlayerCmd::Load { media: MediaSource::Path("/cache/x".into()), subtitles: vec![] };
+    let effects =
+        h.player(PlayerInput::CommandFailed { cmd, timed_out: true, message: "no answer".into() });
+    assert!(effects.contains(&Effect::KillPlayer) && effects.contains(&Effect::LaunchPlayer));
+    let effects = h.player(PlayerInput::Launched { capabilities: caps() });
+    assert_eq!(locates(&effects).len(), 1);
+    let effects =
+        found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() });
+    assert_eq!(loads(&effects).len(), 1);
+    assert_eq!(statuses(&effects), [MediaStatus::Loading]);
+}
+
+#[test]
+fn nothing_is_resolved_before_the_relay_is_up() {
+    let mut h = preload();
+    h.input(Input::LocalScanned { files: 0 });
+    h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
+    h.conn(ConnInput::Connected {
+        welcome: welcome(vec![file_item(1, Some(fp(1)))], playback(Some(1), 0, 0, true)),
+        resumed: false,
+    });
+    let effects = h.player(PlayerInput::Launched { capabilities: caps() });
+    assert_eq!(locates(&effects), []);
+    assert_eq!(locates(&h.input(Input::Relay(Ok(RELAY.into())))).len(), 1);
+}
+
+#[test]
+fn disconnect_forgets_chosen_files_and_allowed_links() {
+    let mut h = preload();
+    playing(&mut h, vec![url_item(1, "https://video.test/1", OTHER), file_item(2, Some(fp(2)))]);
+    h.ui(UiCommand::AllowLink(ItemId(1)));
+    h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(2), path: "/home/a.mkv".into() });
+    h.input(Input::Fingerprinted {
+        item_id: ItemId(2),
+        path: "/home/a.mkv".into(),
+        result: Ok(fp(2)),
+    });
+    h.ui(UiCommand::Disconnect);
+    // The same ids on another server are other items.
+    let effects = playing(
+        &mut h,
+        vec![url_item(1, "https://video.test/1", OTHER), file_item(2, Some(fp(2)))],
+    );
+    assert!(h.snap().link_question.is_some(), "{effects:?}");
+    h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
+    assert_eq!(loads(&found(&mut h, 2, Located::default())), [], "downloads, not the chosen file");
+}

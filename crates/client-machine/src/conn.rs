@@ -54,6 +54,12 @@ pub(crate) struct Conn {
     pub chat_history: Vec<ChatMessage>,
 }
 
+impl Conn {
+    pub fn item(&self, id: sppy_proto::ItemId) -> Option<&Item> {
+        self.playlist.iter().find(|i| i.item_id == id)
+    }
+}
+
 impl ClientMachine {
     pub(crate) fn emit(&mut self, ev: UiEvent) {
         self.out.push(Effect::Emit(ev));
@@ -194,7 +200,12 @@ impl ClientMachine {
             return;
         }
         match relay {
-            Ok(base) => self.conn.relay_base = Some(base),
+            Ok(base) => {
+                self.conn.relay_base = Some(base);
+                if self.conn.joined {
+                    self.apply_playback();
+                }
+            }
             Err(e) => self.emit(UiEvent::Error(format!("Cannot relay the media: {e}"))),
         }
     }

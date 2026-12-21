@@ -5,6 +5,7 @@
 pub mod api;
 mod conn;
 pub mod io;
+mod item;
 pub mod media;
 pub mod notice;
 mod player;
@@ -24,6 +25,7 @@ pub struct ClientMachine {
     out: Vec<Effect>,
     conn: conn::Conn,
     player: player::Player,
+    items: item::Items,
     local: LocalStatus,
 }
 
@@ -36,6 +38,7 @@ impl ClientMachine {
             out: Vec::new(),
             conn: conn::Conn::default(),
             player: player::Player::default(),
+            items: item::Items::default(),
             local,
         }
     }
@@ -48,7 +51,15 @@ impl ClientMachine {
             Input::Relay(relay) => self.on_relay(relay),
             Input::Clock(offset) => self.conn.clock_offset = offset,
             Input::Player(p) => self.on_player(p),
-            _ => {}
+            Input::Download(ev) => self.on_download(ev),
+            Input::Located { item_id, purpose, found } => self.on_located(item_id, purpose, found),
+            Input::Fingerprinted { item_id, path, result } => {
+                self.on_fingerprinted(item_id, path, result)
+            }
+            Input::SubtitlesFetched { item_id } => self.on_subtitles_fetched(item_id),
+            Input::LocalScanned { files } => self.on_local_scanned(files),
+            Input::CacheUsed { bytes } => self.local.cache_used_bytes = bytes,
+            Input::Tick => self.on_tick(),
         }
         std::mem::take(&mut self.out)
     }
@@ -70,6 +81,7 @@ impl ClientMachine {
             server_folders: c.server_folders.clone(),
             chat_history: c.chat_history.clone(),
             player_open: self.player.is_open(),
+            link_question: self.link_question(),
             local: self.local.clone(),
             server_offset_ms: c.clock_offset,
             ..Snapshot::default()
@@ -107,6 +119,10 @@ impl ClientMachine {
             | UiCommand::StartWithoutWaiting => self.on_request_command(cmd),
             UiCommand::OpenPlayer => self.open_player(),
             UiCommand::RestartPlayer => self.restart_player(),
+            UiCommand::ChooseLocalFile { item_id, path } => self.choose_local_file(item_id, path),
+            UiCommand::AllowLink(id) => self.allow_link(id),
+            UiCommand::SkipLink(id) => self.skip_link(id),
+            UiCommand::SetTrustedSites(sites) => self.set_trusted_sites(sites),
             _ => {}
         }
     }
@@ -119,24 +135,30 @@ impl ClientMachine {
 
     pub(crate) fn on_joined(&mut self) {
         self.player_on_joined();
+        self.items_on_joined();
     }
 
     pub(crate) fn on_playback_changed(&mut self) {
-        self.tell_no_player();
+        self.apply_playback();
     }
 
-    /// The item the player has (or is getting).
-    pub(crate) fn loaded_item(&self) -> Option<sppy_proto::ItemId> {
-        None
+    pub(crate) fn on_playlist_changed(&mut self) {
+        self.items_on_playlist_changed();
     }
-    pub(crate) fn on_player_opened(&mut self) {}
-    pub(crate) fn player_lost(&mut self) {}
+
+    fn on_tick(&mut self) {
+        self.items_on_tick();
+    }
+
+    pub(crate) fn on_item_left(&mut self) {}
+    pub(crate) fn on_load_issued(&mut self) {}
+    pub(crate) fn maybe_prefetch(&mut self) {}
+    pub(crate) fn on_next_located(&mut self, _id: sppy_proto::ItemId, _found: io::Located) {}
+    pub(crate) fn download_done(&mut self) {}
     pub(crate) fn on_player_event(&mut self, _ev: sppy_player_types::PlayerEvent) {}
     pub(crate) fn player_command_failed(&mut self, _cmd: &sppy_player_types::PlayerCmd) {}
     pub(crate) fn on_room_changed(&mut self) {}
-    pub(crate) fn on_playlist_changed(&mut self) {}
     pub(crate) fn on_denied(&mut self, _req: sppy_proto::ReqId) {}
-    pub(crate) fn leave_server_media(&mut self) {}
     pub(crate) fn offer_undo(
         &mut self,
         _actor: Option<sppy_proto::ParticipantId>,
