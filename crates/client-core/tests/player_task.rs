@@ -94,3 +94,26 @@ async fn the_end_of_the_player_is_reported_once_with_its_exit_code() {
     let rest = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await;
     assert!(matches!(rest, Ok(None)), "the channel closes after Gone: {rest:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn messages_on_screen_wait_for_the_commands_that_keep_it_in_step() {
+    let (player, remote) = FakePlayer::new(FakeConfig::default());
+    let (task, mut rx) = spawn_player_task(player, COMMAND_TIMEOUT);
+    remote.hang(true);
+    task.send(PlayerCmd::Pause);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    task.send(PlayerCmd::Osd { text: "Everyone is ready".into(), duration_ms: 3_000 });
+    task.send(PlayerCmd::Osd { text: "host resumed".into(), duration_ms: 3_000 });
+    task.send(PlayerCmd::Play);
+    remote.hang(false);
+    assert_eq!(
+        next_but_positions(&mut rx).await,
+        PlayerTaskEvent::Event(PlayerEvent::Pause(false))
+    );
+    let cmds = remote.commands();
+    let play = cmds.iter().position(|c| *c == FakeCmd::Play).expect("played");
+    assert!(
+        !cmds[..play].iter().any(|c| matches!(c, FakeCmd::Osd(_))),
+        "a message was shown before the player was started: {cmds:?}"
+    );
+}

@@ -68,6 +68,13 @@ fn push(queue: &mut VecDeque<PlayerCmd>, cmd: PlayerCmd) {
     queue.push_back(cmd);
 }
 
+/// The next command to run: a message on screen waits for the commands that keep the
+/// player in step, since a slow player would start or stop that much later behind it.
+fn next_command(queue: &mut VecDeque<PlayerCmd>) -> Option<PlayerCmd> {
+    let i = queue.iter().position(|c| !matches!(c, PlayerCmd::Osd { .. })).unwrap_or(0);
+    queue.remove(i)
+}
+
 async fn execute<P: Player>(player: &mut P, cmd: &PlayerCmd) -> sppy_player::PlayerResult {
     match cmd {
         PlayerCmd::Load { media, subtitles } => player.load(media.clone(), subtitles.clone()).await,
@@ -121,7 +128,7 @@ async fn run<P: Player>(
                 return;
             }
         }
-        if let Some(cmd) = queue.pop_front() {
+        if let Some(cmd) = next_command(&mut queue) {
             let failure = match tokio::time::timeout(timeout, execute(&mut player, &cmd)).await {
                 Ok(Ok(())) => None,
                 Ok(Err(e)) => Some((false, e.to_string())),
