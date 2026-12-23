@@ -20,14 +20,14 @@ impl ClientMachine {
     /// The media the player has, loaded or still loading.
     pub(crate) fn media_mut(&mut self) -> Option<&mut Media> {
         match &mut self.items.current.as_mut()?.phase {
-            Phase::Loading(m) | Phase::Loaded(m) => Some(m),
+            Phase::Opening(m) | Phase::Following(m) => Some(m),
             _ => None,
         }
     }
 
     pub(crate) fn loaded_media(&self) -> Option<&Media> {
         match &self.items.current.as_ref()?.phase {
-            Phase::Loaded(m) => Some(m),
+            Phase::Following(m) => Some(m),
             _ => None,
         }
     }
@@ -37,11 +37,11 @@ impl ClientMachine {
         match ev {
             PlayerEvent::FileLoaded { duration_ms, title } => {
                 let Some(c) = &mut self.items.current else { return };
-                let Phase::Loading(m) = &c.phase else { return };
+                let Phase::Opening(m) = &c.phase else { return };
                 let mut m = m.clone();
                 m.duration_ms = *duration_ms;
                 m.title = title.clone();
-                c.phase = Phase::Loaded(m);
+                c.phase = Phase::Following(m);
                 self.update_reserve();
             }
             PlayerEvent::Buffering(buffering) => {
@@ -61,7 +61,8 @@ impl ClientMachine {
             }
             PlayerEvent::Eof => {
                 // A late EOF of the previous file must not end the item loading now.
-                if let Some(Phase::Loaded(m)) = self.items.current.as_mut().map(|c| &mut c.phase) {
+                if let Some(Phase::Following(m)) = self.items.current.as_mut().map(|c| &mut c.phase)
+                {
                     m.ended_at = Some(m.pos_ms);
                 }
             }
@@ -95,7 +96,7 @@ impl ClientMachine {
             .map_or(DEFAULT_RESERVE_MS, |r| u64::from(r.settings.resume_buffer_secs) * 1000);
         // A player that cannot tell its cache ahead (VLC) is trusted once it is not buffering.
         let blind = self.player.capabilities().is_some_and(|c| !c.cache_ahead);
-        let Some(Phase::Loaded(m)) = self.items.current.as_mut().map(|c| &mut c.phase) else {
+        let Some(Phase::Following(m)) = self.items.current.as_mut().map(|c| &mut c.phase) else {
             return;
         };
         if !m.buffering && (m.local() || m.cache_eof || blind || m.cache_ms >= reserve_ms) {

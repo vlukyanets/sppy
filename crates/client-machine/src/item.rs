@@ -16,8 +16,22 @@ use crate::media::{
     order_subtitles, stream_source, subtitle_url,
 };
 
+/// How far my player is with the current item.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Phase {
+    /// Not in the player's hands yet.
+    Preparing(Step),
+    /// The player was told to open it.
+    Opening(Media),
+    /// The player has it open and goes where the room is.
+    Following(Media),
+    /// It will not play here.
+    Unable { message: String },
+}
+
+/// What has to happen before the player can open an item.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Step {
     /// Asked the drivers what this machine has of it.
     Locating,
     /// Its fingerprint or the scan of my folders is still missing: it may be here.
@@ -33,13 +47,6 @@ pub(crate) enum Phase {
     Downloading {
         bytes: u64,
         total: u64,
-    },
-    /// The player was told to open it.
-    Loading(Media),
-    /// The player has it open.
-    Loaded(Media),
-    Failed {
-        message: String,
     },
 }
 
@@ -177,7 +184,7 @@ impl ClientMachine {
     /// The current item is left: what was under way for it stops.
     fn leave_current(&mut self) {
         if let Some(c) = self.items.current.take()
-            && matches!(c.phase, Phase::Downloading { .. })
+            && matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
             && let Some(file_id) = c.file_id
         {
             // The `.part` stays for later.
@@ -233,8 +240,8 @@ impl ClientMachine {
         let Some(c) = &self.items.current else { return };
         let id = c.id;
         match c.phase {
-            Phase::Identifying { .. } => self.resolve(id),
-            Phase::Downloading { .. } => {
+            Phase::Preparing(Step::Identifying { .. }) => self.resolve(id),
+            Phase::Preparing(Step::Downloading { .. }) => {
                 let Some(item) = self.conn.item(id).cloned() else { return };
                 if item.fingerprint.is_some() {
                     let request = self.locate_request(&item);
@@ -266,8 +273,12 @@ impl ClientMachine {
             Source::Url { .. } => None,
         };
         let subtitles = order_subtitles(&item.subtitles, &self.settings.languages.subtitles);
-        self.items.current =
-            Some(Current { id, phase: Phase::Locating, file_id: file_id.clone(), subtitles });
+        self.items.current = Some(Current {
+            id,
+            phase: Phase::Preparing(Step::Locating),
+            file_id: file_id.clone(),
+            subtitles,
+        });
         match &item.source {
             Source::File { file_id } if !file_id.is_well_formed() => {
                 let reason = "The server sent a malformed file id: not playing it".to_owned();
@@ -278,7 +289,7 @@ impl ClientMachine {
                 if !self.items.overrides.contains_key(&id)
                     && let Some(since_ms) = self.identifying_since(&item, previous.as_ref())
                 {
-                    self.set_phase(Phase::Identifying { since_ms });
+                    self.set_phase(Phase::Preparing(Step::Identifying { since_ms }));
                     return;
                 }
                 let request = self.locate_request(&item);
@@ -327,7 +338,7 @@ impl ClientMachine {
         let unknown = item.fingerprint.is_none() || self.local.indexed_files.is_none();
         let have_files = self.local.indexed_files != Some(0);
         let since_ms = match previous.map(|p| &p.phase) {
-            Some(Phase::Identifying { since_ms }) => *since_ms,
+            Some(Phase::Preparing(Step::Identifying { since_ms })) => *since_ms,
             _ => self.now,
         };
         let waited = self.now.saturating_sub(since_ms);
@@ -358,8 +369,8 @@ impl ClientMachine {
             return;
         }
         match c.phase {
-            Phase::Locating => self.located(found),
-            Phase::Downloading { .. } => {
+            Phase::Preparing(Step::Locating) => self.located(found),
+            Phase::Preparing(Step::Downloading { .. }) => {
                 let Some(path) = self.items.overrides.get(&id).cloned().or(found.local.clone())
                 else {
                     return;
@@ -398,7 +409,7 @@ impl ClientMachine {
                 .collect();
             if !missing.is_empty() {
                 // The item starts when they are here (or could not be fetched).
-                self.set_phase(Phase::FetchingSubtitles);
+                self.set_phase(Phase::Preparing(Step::FetchingSubtitles));
                 self.out.push(Effect::FetchSubtitles {
                     item_id: c.id,
                     files: missing,
@@ -493,7 +504,10 @@ impl ClientMachine {
         if self.loaded_item().is_none() {
             return;
         }
-        self.set_phase(Phase::Downloading { bytes: 0, total: job.total_hint.unwrap_or(0) });
+        self.set_phase(Phase::Preparing(Step::Downloading {
+            bytes: 0,
+            total: job.total_hint.unwrap_or(0),
+        }));
         self.osd("Downloading…");
         self.out.push(Effect::Download { job, priority: Priority::Current });
     }
@@ -504,7 +518,7 @@ impl ClientMachine {
             return;
         }
         let local = delivery == Delivery::Local;
-        self.set_phase(Phase::Loading(Media::new(delivery)));
+        self.set_phase(Phase::Opening(Media::new(delivery)));
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
         self.player_cmd(PlayerCmd::Load { media, subtitles });
@@ -514,19 +528,20 @@ impl ClientMachine {
     }
 
     pub(crate) fn fail(&mut self, message: String) {
-        self.set_phase(Phase::Failed { message });
+        self.set_phase(Phase::Unable { message });
     }
 
     pub(crate) fn on_download(&mut self, ev: DownloadInput) {
         let downloading = |c: &Current, f: &FileId| {
-            matches!(c.phase, Phase::Downloading { .. }) && c.file_id.as_ref() == Some(f)
+            matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
+                && c.file_id.as_ref() == Some(f)
         };
         match ev {
             DownloadInput::Progress { file_id, bytes, total } => {
                 if let Some(c) = &mut self.items.current
                     && downloading(c, &file_id)
                 {
-                    c.phase = Phase::Downloading { bytes, total };
+                    c.phase = Phase::Preparing(Step::Downloading { bytes, total });
                 }
             }
             DownloadInput::Done { file_id } => {
@@ -553,11 +568,10 @@ impl ClientMachine {
     }
 
     pub(crate) fn on_subtitles_fetched(&mut self, id: ItemId) {
-        let fetching = self
-            .items
-            .current
-            .as_ref()
-            .is_some_and(|c| c.id == id && c.phase == Phase::FetchingSubtitles);
+        let fetching =
+            self.items.current.as_ref().is_some_and(|c| {
+                c.id == id && c.phase == Phase::Preparing(Step::FetchingSubtitles)
+            });
         if fetching {
             self.items.subtitles_tried.insert(id);
             self.resolve(id);
@@ -607,13 +621,13 @@ impl ClientMachine {
     }
 
     fn ask_link(&mut self, site: String) {
-        self.set_phase(Phase::AskingLink { site: site.clone() });
+        self.set_phase(Phase::Preparing(Step::AskingLink { site: site.clone() }));
         self.osd(&format!("A link to {site}: open it from the sppy window"));
     }
 
     pub(crate) fn link_question(&self) -> Option<LinkQuestion> {
         let c = self.items.current.as_ref()?;
-        let Phase::AskingLink { site } = &c.phase else { return None };
+        let Phase::Preparing(Step::AskingLink { site }) = &c.phase else { return None };
         let added_by = self
             .conn
             .item(c.id)
@@ -625,7 +639,7 @@ impl ClientMachine {
     /// The link asked about may be opened now: resolve the current item again.
     fn reload_asked_link(&mut self) {
         let Some(c) = &self.items.current else { return };
-        if !matches!(c.phase, Phase::AskingLink { .. }) {
+        if !matches!(c.phase, Phase::Preparing(Step::AskingLink { .. })) {
             return;
         }
         let id = c.id;
@@ -651,7 +665,7 @@ impl ClientMachine {
         if c.id != id {
             return;
         }
-        if let Phase::AskingLink { site } = &c.phase {
+        if let Phase::Preparing(Step::AskingLink { site }) = &c.phase {
             let message = format!("Skipped the link to {site}");
             self.fail(message);
         }
@@ -659,7 +673,11 @@ impl ClientMachine {
 
     /// Gives up waiting for a fingerprint once the time is up.
     pub(crate) fn items_on_tick(&mut self) {
-        if self.items.current.as_ref().is_some_and(|c| matches!(c.phase, Phase::Identifying { .. }))
+        if self
+            .items
+            .current
+            .as_ref()
+            .is_some_and(|c| matches!(c.phase, Phase::Preparing(Step::Identifying { .. })))
         {
             self.recheck_local();
         }

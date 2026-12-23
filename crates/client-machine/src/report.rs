@@ -8,7 +8,7 @@ use sppy_proto::{ClientMsg, Delivery, PlayerReport, Report, Right, RunId, Source
 use crate::ClientMachine;
 use crate::api::ConnState;
 use crate::io::Effect;
-use crate::item::{Media, Phase, Reserve};
+use crate::item::{Media, Phase, Reserve, Step};
 use crate::player::PlayerState;
 
 #[derive(Debug, Default)]
@@ -70,8 +70,8 @@ impl ClientMachine {
         let phase = self.items.current.as_ref().filter(|c| c.id == item_id).map(|c| &c.phase);
         let player = match (&self.player.state, phase) {
             (PlayerState::None | PlayerState::ClosedByUser, _) => PlayerReport::Closed,
-            (PlayerState::Open { .. }, Some(Phase::Loaded(m))) => m.report(),
-            (PlayerState::Open { .. }, Some(Phase::Failed { message })) => {
+            (PlayerState::Open { .. }, Some(Phase::Following(m))) => m.report(),
+            (PlayerState::Open { .. }, Some(Phase::Unable { message })) => {
                 PlayerReport::Failed { message: message.clone() }
             }
             (PlayerState::Open { .. } | PlayerState::Launching, _) => PlayerReport::Loading,
@@ -104,10 +104,10 @@ impl ClientMachine {
         let playback = self.conn.playback.as_ref()?;
         let current = self.items.current.as_ref().filter(|c| Some(c.id) == playback.item_id)?;
         let (delivery, drift_ms) = match &current.phase {
-            Phase::Downloading { bytes, total } => {
+            Phase::Preparing(Step::Downloading { bytes, total }) => {
                 (Delivery::Download { bytes: *bytes, total: *total }, None)
             }
-            Phase::Loading(m) | Phase::Loaded(m) => (m.delivery.clone(), m.drift_ms),
+            Phase::Opening(m) | Phase::Following(m) => (m.delivery.clone(), m.drift_ms),
             _ => return None,
         };
         let download_failed =
