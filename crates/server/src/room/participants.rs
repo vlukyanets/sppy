@@ -119,6 +119,10 @@ impl Room {
         m.info.connected = true;
         m.disconnected_at = None;
         let pid = m.info.id;
+        // Still stalled, they report nothing new.
+        if m.info.status == PlayerReport::Stalled {
+            self.stalled_since.insert(pid, now_ms);
+        }
         let waited_for = self.counts(pid) && self.join_item_start(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
@@ -144,6 +148,11 @@ impl Room {
         m.info.connected = false;
         m.disconnected_at = Some(now_ms);
         self.stalled_since.remove(&pid);
+        // Measured against a position the room will have left by the time they are back.
+        if let Some(entry) = self.progress.get_mut(&pid) {
+            entry.drift_ms = None;
+            self.progress_dirty = true;
+        }
         let mut effects = vec![self.broadcast_room()];
         effects.extend(self.reevaluate_wait(now_ms));
         effects

@@ -2891,6 +2891,85 @@ mod protocol_errors {
     }
 }
 
+/// What the room knew of someone before a gap is not what it knows after it.
+mod gaps {
+    use super::*;
+
+    /// Host and guest with links 1 and 2, the first chosen; the host has loaded it.
+    fn starting() -> (Room, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        let links = ["https://a/", "https://b/"].map(|url| Source::Url { url: url.into() });
+        add(&mut r, 0, h, links.to_vec(), None);
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 0, h, 1, ready());
+        (r, h, g)
+    }
+
+    fn playing() -> (Room, ParticipantId, ParticipantId) {
+        let (mut r, h, g) = starting();
+        status(&mut r, 0, g, 1, ready());
+        assert!(r.playback().is_playing());
+        (r, h, g)
+    }
+
+    #[test]
+    fn a_stall_that_outlives_the_connection_still_holds_the_room() {
+        let (mut r, _, g) = playing();
+        status(&mut r, 1_000, g, 1, PlayerReport::Stalled);
+        r.disconnected(2_000, g);
+        r.resume(3_000, "sess-guest", "new".into()).unwrap();
+        status(&mut r, 3_000, g, 1, PlayerReport::Stalled);
+        r.tick(12_000);
+        assert!(r.playback().is_playing(), "counted from when they were back");
+        r.tick(13_000);
+        assert!(r.playback().wait().is_some());
+    }
+
+    #[test]
+    fn a_lag_from_before_the_connection_dropped_does_not_take_the_room_back() {
+        let (mut r, h, g) = playing();
+        let policy = LagPolicy::FollowSlowest;
+        r.command(0, h, ClientMsg::command(7, Action::SetLagPolicy { policy }));
+        let lag = telemetry(&r, Delivery::Stream, Some(-1_500));
+        r.command(12_000, g, lag);
+        r.disconnected(12_100, g);
+        r.resume(30_000, "sess-guest", "new".into()).unwrap();
+        r.tick(30_000);
+        assert_eq!(r.playback().expected_position_ms(30_000), 30_000);
+    }
+
+    /// Whoever is at the end while the item waits to start stays there: nothing more is
+    /// heard of it, and the item must not wait for it once the others are there.
+    #[test]
+    fn an_end_reached_while_the_start_waits_counts() {
+        let (mut r, h, g) = starting();
+        r.command(1_000, h, ClientMsg::command(8, Action::Seek { position_ms: 60_000 }));
+        status(&mut r, 1_200, h, 1, PlayerReport::Ended);
+        status(&mut r, 5_000, g, 1, ready());
+        assert!(r.playback().is_playing());
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+        status(&mut r, 5_500, g, 1, PlayerReport::Ended);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+    }
+
+    /// A report kept for later is out of date once a newer one is in.
+    #[test]
+    fn a_kept_report_does_not_undo_a_newer_one() {
+        let (mut r, _, g) = playing();
+        for i in 0..=REPORT_BURST {
+            let player = if i % 2 == 0 { PlayerReport::Stalled } else { ready() };
+            status(&mut r, 1_000, g, 1, player);
+        }
+        status(&mut r, 1_000, g, 1, PlayerReport::Stalled);
+        status(&mut r, 9_000, g, 1, ready());
+        r.tick(9_250);
+        let guest = r.state().participants.into_iter().find(|p| p.id == g).unwrap();
+        assert_eq!(guest.status, ready());
+    }
+}
+
 /// What one participant can do to the others by being slow, flapping or coming back.
 mod one_against_all {
     use super::*;

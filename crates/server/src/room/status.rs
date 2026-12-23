@@ -95,9 +95,11 @@ impl Room {
     }
 
     fn set_player(&mut self, now_ms: u64, pid: ParticipantId, player: PlayerReport) -> Vec<Effect> {
-        // While the item waits to start, an end can only be the one before it.
-        let ended_at = (player == PlayerReport::Ended && !is_starting(&self.stage))
-            .then(|| self.expected_position_ms(now_ms));
+        // While the item waits to start, only an end the room was moved to is one.
+        let there = self.expected_position_ms(now_ms);
+        let ended_at = (player == PlayerReport::Ended
+            && (!is_starting(&self.stage) || there >= MIN_PLAYED_MS))
+            .then_some(there);
         let counted_before = self.counts(pid);
         let Some(m) = self.member_mut(pid) else { return Vec::new() };
         // Opened again (reloaded, restarted), its player may find the item longer.
