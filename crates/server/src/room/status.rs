@@ -202,8 +202,11 @@ impl Room {
         if !self.is_host(pid) {
             return self.denied(pid, req_id, ErrorCode::NotHost);
         }
-        if self.playback.hold.take().is_none() {
-            return Vec::new();
+        let Some(hold) = self.playback.hold.take() else { return Vec::new() };
+        // The room goes on without them: the stall it waited for does not hold it again,
+        // only a new one does.
+        for pid in &hold.waiting_for {
+            self.stalled_since.remove(pid);
         }
         self.playback.at_server_ms = now_ms;
         self.playback_changed();

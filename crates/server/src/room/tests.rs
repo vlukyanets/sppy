@@ -2587,3 +2587,50 @@ mod protocol_errors {
         assert!(participant(&r, g).is_some());
     }
 }
+
+/// What one participant can do to the others by being slow, flapping or coming back.
+mod one_against_all {
+    use super::*;
+
+    /// A link both play; the guest has been buffering long enough to hold the room.
+    fn held_by_a_stall() -> (Room, ParticipantId, ParticipantId) {
+        let (mut r, h, g) = both_play_a_link();
+        status(&mut r, 1_000, g, 1, MediaStatus::Stalled);
+        r.tick(11_000);
+        assert_eq!(r.playback().hold.as_ref().map(|h| h.reason), Some(HoldReason::Stalled));
+        (r, h, g)
+    }
+
+    fn both_play_a_link() -> (Room, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        status(&mut r, 0, h, 1, ready());
+        status(&mut r, 0, g, 1, ready());
+        assert!(r.playback().is_playing());
+        (r, h, g)
+    }
+
+    #[test]
+    fn a_stall_the_host_did_not_wait_for_does_not_hold_again() {
+        let (mut r, h, _) = held_by_a_stall();
+        r.command(12_000, h, ClientMsg::StartWithoutWaiting { req_id: 2 });
+        r.tick(12_250);
+        r.tick(60_000);
+        assert_eq!(r.playback().hold, None);
+    }
+
+    #[test]
+    fn a_new_stall_after_the_hosts_start_holds_again() {
+        let (mut r, h, g) = held_by_a_stall();
+        r.command(12_000, h, ClientMsg::StartWithoutWaiting { req_id: 2 });
+        status(&mut r, 20_000, g, 1, ready());
+        status(&mut r, 30_000, g, 1, MediaStatus::Stalled);
+        r.tick(35_000);
+        assert_eq!(r.playback().hold, None, "not yet long enough");
+        r.tick(40_000);
+        assert!(r.playback().hold.is_some());
+    }
+}
