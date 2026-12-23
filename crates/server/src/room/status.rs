@@ -1,7 +1,7 @@
 //! Participant statuses, holds, end of item, delivery progress and chat (spec §4.5, §6.4).
 
 use sppy_proto::{
-    ChatMessage, Delivery, ErrorCode, Event, Hold, HoldReason, ItemId, MediaStatus, NoticeAction,
+    ChatMessage, Delivery, Event, Hold, HoldReason, ItemId, MediaStatus, NoticeAction,
     ParticipantId, ProgressEntry, Repeat, ReqId, ServerMsg, SkipReason, Source,
 };
 
@@ -204,9 +204,6 @@ impl Room {
         pid: ParticipantId,
         req_id: ReqId,
     ) -> Vec<Effect> {
-        if !self.is_host(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotHost);
-        }
         let Stage::Waiting { waiting_for, .. } = &self.stage else { return Vec::new() };
         // The room goes on without them: the stall it waited for does not hold it again,
         // only a new one does.
@@ -363,7 +360,7 @@ impl Room {
         vec![Effect::Broadcast { msg: ServerMsg::ProgressBatch { entries } }]
     }
 
-    pub(super) fn chat(&mut self, now_ms: u64, pid: ParticipantId, text: String) -> Vec<Effect> {
+    pub(super) fn chat(&mut self, pid: ParticipantId, text: String) -> Vec<Effect> {
         if text.chars().count() > MAX_CHAT_CHARS {
             return Vec::new();
         }
@@ -375,9 +372,6 @@ impl Room {
         let Some(m) = self.members.iter_mut().find(|m| m.info.id == pid) else {
             return Vec::new();
         };
-        if !m.chat_rate.try_take(now_ms) {
-            return Vec::new();
-        }
         let msg = ChatMessage { from: pid, nickname: m.info.nickname.clone(), text };
         self.chat.push_back(msg.clone());
         while self.chat.len() > CHAT_HISTORY {

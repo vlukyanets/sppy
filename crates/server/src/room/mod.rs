@@ -1,5 +1,6 @@
 //! Pure room state machine (spec §4.9). No I/O: time is passed in, effects are returned.
 
+mod gate;
 mod participants;
 mod permissions;
 mod persist;
@@ -281,39 +282,14 @@ impl Room {
         self.leave(now_ms, pid)
     }
 
-    /// Whether `pid` may make one more change now ([`CHANGE_BURST`]).
-    fn take_change(&mut self, now_ms: u64, pid: ParticipantId) -> bool {
-        self.member_mut(pid).is_some_and(|m| m.change_rate.try_take(now_ms))
-    }
-
     /// Handle a room-level client request from `pid`.
     pub fn command(&mut self, now_ms: u64, pid: ParticipantId, msg: ClientMsg) -> Vec<Effect> {
-        use ClientMsg::*;
-        let change = matches!(
-            msg,
-            PlaylistAdd { .. }
-                | PlaylistRemove { .. }
-                | PlaylistMove { .. }
-                | PlaylistSelect { .. }
-                | PlaylistShuffle { .. }
-                | SetWatched { .. }
-                | SetRepeat { .. }
-                | SetReady { .. }
-        );
-        if change && !self.take_change(now_ms, pid) {
+        if let Err(code) = self.admit(now_ms, pid, &msg) {
             return match msg.req_id() {
-                Some(req_id) => self.denied(pid, req_id, ErrorCode::TooManyRequests),
-                // Ready flipped too often: the app shows the room's own value anyway.
+                Some(req_id) => self.denied(pid, req_id, code),
+                // Chat and Ready: the app shows the room's own state anyway.
                 None => Vec::new(),
             };
-        }
-        if let Play { req_id, .. }
-        | Pause { req_id, .. }
-        | Seek { req_id, .. }
-        | SetSpeed { req_id, .. } = msg
-            && !self.member_mut(pid).is_some_and(|m| m.playback_rate.try_take(now_ms))
-        {
-            return self.denied(pid, req_id, ErrorCode::TooManyRequests);
         }
         match msg {
             ClientMsg::Play { req_id, position_ms } => {
@@ -340,11 +316,11 @@ impl Room {
             ClientMsg::PlaylistSelect { req_id, item_id } => {
                 self.playlist_select(now_ms, pid, req_id, item_id)
             }
-            ClientMsg::PlaylistShuffle { req_id } => self.playlist_shuffle(now_ms, pid, req_id),
+            ClientMsg::PlaylistShuffle { .. } => self.playlist_shuffle(now_ms, pid),
             ClientMsg::SetWatched { req_id, item_id, watched } => {
                 self.set_watched(pid, req_id, item_id, watched)
             }
-            ClientMsg::SetRepeat { req_id, repeat } => self.set_repeat(pid, req_id, repeat),
+            ClientMsg::SetRepeat { repeat, .. } => self.set_repeat(pid, repeat),
             ClientMsg::SetStatus { item_id, status } => {
                 self.set_status(now_ms, pid, item_id, status)
             }
@@ -355,12 +331,10 @@ impl Room {
                 self.start_without_waiting(now_ms, pid, req_id)
             }
             ClientMsg::ItemEnded { item_id } => self.item_ended(now_ms, pid, item_id),
-            ClientMsg::Chat { text } => self.chat(now_ms, pid, text),
-            ClientMsg::SetControlMode { req_id, mode } => self.set_control_mode(pid, req_id, mode),
-            ClientMsg::SetLagPolicy { req_id, policy } => self.set_lag_policy(pid, req_id, policy),
-            ClientMsg::SetReadyCheck { req_id, on } => {
-                self.set_ready_check(now_ms, pid, req_id, on)
-            }
+            ClientMsg::Chat { text } => self.chat(pid, text),
+            ClientMsg::SetControlMode { mode, .. } => self.set_control_mode(pid, mode),
+            ClientMsg::SetLagPolicy { policy, .. } => self.set_lag_policy(pid, policy),
+            ClientMsg::SetReadyCheck { on, .. } => self.set_ready_check(now_ms, pid, on),
             ClientMsg::SetReady { ready } => self.set_ready(now_ms, pid, ready),
             ClientMsg::SetCanControl { req_id, participant_id, allowed } => {
                 self.set_can_control(pid, req_id, participant_id, allowed)
@@ -485,6 +459,8 @@ impl Room {
     }
 }
 
+#[cfg(test)]
+mod random_tests;
 #[cfg(test)]
 mod tests;
 

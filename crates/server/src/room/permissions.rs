@@ -23,12 +23,8 @@ impl Room {
     pub(super) fn set_control_mode(
         &mut self,
         pid: ParticipantId,
-        req_id: ReqId,
         mode: ControlMode,
     ) -> Vec<Effect> {
-        if !self.is_host(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotHost);
-        }
         self.control_mode = mode;
         vec![
             self.broadcast_room(),
@@ -37,15 +33,7 @@ impl Room {
         ]
     }
 
-    pub(super) fn set_lag_policy(
-        &mut self,
-        pid: ParticipantId,
-        req_id: ReqId,
-        policy: LagPolicy,
-    ) -> Vec<Effect> {
-        if !self.is_host(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotHost);
-        }
+    pub(super) fn set_lag_policy(&mut self, pid: ParticipantId, policy: LagPolicy) -> Vec<Effect> {
         self.lag_policy = policy;
         vec![
             self.broadcast_room(),
@@ -58,12 +46,8 @@ impl Room {
         &mut self,
         now_ms: u64,
         pid: ParticipantId,
-        req_id: ReqId,
         on: bool,
     ) -> Vec<Effect> {
-        if !self.is_host(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotHost);
-        }
         self.ready_check = on;
         let mut effects = vec![
             self.broadcast_room(),
@@ -82,9 +66,6 @@ impl Room {
         target: ParticipantId,
         allowed: bool,
     ) -> Vec<Effect> {
-        if !self.is_host(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotHost);
-        }
         let Some(m) = self.member_mut(target) else {
             return self.denied(pid, req_id, ErrorCode::InvalidRequest);
         };
@@ -105,9 +86,6 @@ impl Room {
         req_id: ReqId,
         target: ParticipantId,
     ) -> Vec<Effect> {
-        if !self.is_host(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotHost);
-        }
         if target == pid || !self.remove_member(target) {
             return self.denied(pid, req_id, ErrorCode::InvalidRequest);
         }

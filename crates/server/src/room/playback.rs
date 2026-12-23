@@ -34,9 +34,6 @@ impl Room {
         req_id: ReqId,
         cmd: PlaybackCmd,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         if self.item_id.is_none() {
             return self.denied(pid, req_id, ErrorCode::InvalidRequest);
         }

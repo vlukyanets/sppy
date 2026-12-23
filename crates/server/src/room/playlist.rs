@@ -88,9 +88,6 @@ impl Room {
         sources: Vec<Source>,
         after: Option<ItemId>,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         // Links only in the form every client reads the same way (see `web_link`).
         let sources: Option<Vec<Source>> = sources
             .into_iter()
@@ -172,9 +169,6 @@ impl Room {
         req_id: ReqId,
         item_id: ItemId,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         let Some(pos) = self.position_of(item_id) else {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         };
@@ -196,9 +190,6 @@ impl Room {
         item_id: ItemId,
         after: Option<ItemId>,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         if after == Some(item_id) {
             return self.denied(pid, req_id, ErrorCode::InvalidRequest);
         }
@@ -225,9 +216,6 @@ impl Room {
         req_id: ReqId,
         item_id: ItemId,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         if self.position_of(item_id).is_none() {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         }
@@ -238,15 +226,7 @@ impl Room {
 
     /// Put the items after the current one (all of them without one) in a random order.
     /// The room stays pure: the order comes from the time of the request.
-    pub(super) fn playlist_shuffle(
-        &mut self,
-        now_ms: u64,
-        pid: ParticipantId,
-        req_id: ReqId,
-    ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
+    pub(super) fn playlist_shuffle(&mut self, now_ms: u64, pid: ParticipantId) -> Vec<Effect> {
         let start = self.item_id.and_then(|id| self.position_of(id)).map_or(0, |p| p + 1);
         shuffle(&mut self.playlist[start..], now_ms ^ self.next_item_id.rotate_left(32));
         vec![
@@ -263,9 +243,6 @@ impl Room {
         item_id: ItemId,
         watched: bool,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) else {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         };
@@ -275,15 +252,7 @@ impl Room {
         effects
     }
 
-    pub(super) fn set_repeat(
-        &mut self,
-        pid: ParticipantId,
-        req_id: ReqId,
-        repeat: Repeat,
-    ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
+    pub(super) fn set_repeat(&mut self, pid: ParticipantId, repeat: Repeat) -> Vec<Effect> {
         self.repeat = repeat;
         vec![
             self.broadcast_room(),

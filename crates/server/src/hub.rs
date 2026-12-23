@@ -441,6 +441,21 @@ impl Hub {
                     return;
                 }
                 let pid = seat.pid;
+                // The room checks its own requests; these are carried out here.
+                let mine = matches!(
+                    msg,
+                    ClientMsg::RotateInvite { .. }
+                        | ClientMsg::AddMediaFolder { .. }
+                        | ClientMsg::RemoveMediaFolder { .. }
+                        | ClientMsg::RescanLibrary { .. }
+                );
+                if mine
+                    && let Err(code) = slot.room.admit(now, pid, &msg)
+                    && let Some(req_id) = msg.req_id()
+                {
+                    self.deny(seat, req_id, code);
+                    return;
+                }
                 match msg {
                     ClientMsg::RotateInvite { req_id } => self.rotate_invite(seat, req_id),
                     ClientMsg::AddMediaFolder { req_id, path, name } => {
@@ -717,10 +732,6 @@ impl Hub {
 
     fn rotate_invite(&mut self, seat: Seat, req_id: u32) {
         let slot = &mut self.slots[seat.room];
-        if !slot.room.is_host(seat.pid) {
-            self.deny(seat, req_id, ErrorCode::NotHost);
-            return;
-        }
         match tokens::rotate_invite(&slot.dir) {
             Ok(t) => {
                 *slot.tokens.invite.write().expect("invite lock") = t.invite.clone();
