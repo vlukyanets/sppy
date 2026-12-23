@@ -644,3 +644,35 @@ fn a_stream_that_plays_on_past_its_length_is_still_kept_in_step() {
     let effects = h.event(PlayerEvent::Seeked { position_ms: room - 100_000 });
     assert_eq!(room_requests(&effects).len(), 1, "a jump of the user's");
 }
+
+/// My player reached the end of the item with the room.
+fn at_the_end() -> Harness {
+    let mut h = in_step();
+    h.later(599_000);
+    h.event(PlayerEvent::TimePos(600_000));
+    assert_eq!(statuses(&h.event(PlayerEvent::Eof)), [PlayerReport::Ended]);
+    h
+}
+
+/// The player does not move, so it reports no other end.
+#[test]
+fn a_player_already_at_the_end_has_ended_in_a_run_that_starts_there() {
+    let mut h = at_the_end();
+    let at_end = PlaybackState { run: RunId(9), ..playback(Some(1), 600_000, h.now, false) };
+    let mut effects = h.msg(ServerMsg::Playback(at_end));
+    for _ in 0..8 {
+        effects.extend(h.later(250).input(Input::Tick));
+    }
+    assert!(seeks(&effects).is_empty(), "{effects:?}");
+    assert_eq!(statuses(&effects), [PlayerReport::Ended]);
+}
+
+#[test]
+fn a_player_still_at_the_end_has_not_ended_in_a_run_that_starts_over() {
+    let mut h = at_the_end();
+    let over = PlaybackState { run: RunId(9), ..playback(Some(1), 0, h.now, false) };
+    let mut effects = h.msg(ServerMsg::Playback(over));
+    effects.extend(h.later(250).input(Input::Tick));
+    effects.extend(h.event(PlayerEvent::Seeked { position_ms: 0 }));
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}

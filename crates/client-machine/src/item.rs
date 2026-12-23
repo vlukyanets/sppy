@@ -77,6 +77,8 @@ pub(crate) struct Media {
     pub speed: f64,
     /// The position it last reported before it reached the end, while it stands there.
     pub ended_at: Option<u64>,
+    /// It got there in an earlier run: in this one it has ended only if the room is there too.
+    pub ended_before: bool,
     /// Where my copy ends, as far as that is known: at first its length; then where the
     /// player was seen to stop, which can be seconds before that when the sound is longer.
     pub ends_at: Option<u64>,
@@ -105,6 +107,7 @@ impl Media {
             paused,
             speed,
             ended_at: None,
+            ended_before: false,
             ends_at: None,
             drift_ms: None,
             drift_at_ms: 0,

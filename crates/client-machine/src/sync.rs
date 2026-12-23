@@ -324,7 +324,7 @@ impl ClientMachine {
 
     /// Where my player should be now, for the item it has: the room's position shifted by
     /// my offset, but not past the end of my copy, which may be shorter than the others'.
-    fn target(&self) -> Option<Target> {
+    pub(crate) fn target(&self) -> Option<Target> {
         let pb = self.conn.playback.as_ref()?;
         if pb.item_id.is_none() || pb.item_id != self.loaded_item() {
             return None;
