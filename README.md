@@ -255,9 +255,10 @@ Built-in limits keep one participant from spoiling the room for the others:
 - the title and length of a link are taken only from the players of those who may control
   the room: until one of them has opened it, the link shows as its address;
 - chat allows a burst of 10 messages, then one a second;
-- playlist changes and Ready allow a burst of 20, then about three a second ("Too many
-  changes at once");
-- play, pause, seek and speed changes allow a burst of 10, then five a second, since each
+- playlist changes and *Don't wait* allow a burst of 20, then about three a second ("Too
+  many changes at once"); so do the reports a player makes of itself and Ready, of which
+  the last one always counts, only a little later;
+- play, pause, seek, speed changes and *Start without them* allow a burst of 10, then five a second, since each
   one moves every player in the room (a seek key held down in the player sends the room
   its latest position four times a second);
 - a participant may come back after a lost connection 10 times at once, then every two
@@ -469,6 +470,20 @@ room there is nobody to wait for: the item starts once it has loaded. Whoever jo
 comes back while an item waits to start is waited for too; someone whose player is closed
 or cannot start is not. Ready is only about the start: once the item plays, pausing and
 resuming wait for nobody.
+
+The room waits as long as it takes: sppy sets no deadline and removes nobody by itself.
+Whoever controls the room decides when it has waited enough, in the yellow waiting line:
+
+- **Start without them** — go on now; the next time the room waits for everyone again.
+- **Don't wait for …** — go on without this person from now on. They stay, watch, chat and
+  catch up by themselves, but no start, buffering or end of an item waits for them. The list
+  says *not waited for* next to their name; tick *The room waits for them* in the **⋯** menu
+  there to take it back. It lasts through a lost connection; whoever leaves and joins again
+  is waited for again. The host is always waited for.
+
+When someone has held the room up three times during an item, sppy asks those in control
+whether to go on without them. It counts a pause for their buffering, going back for them
+(*Room waits*) and a start that waited for them alone longer than `stall_hold_secs`.
 
 ## Delivery modes
 
