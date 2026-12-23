@@ -23,19 +23,26 @@ impl Room {
         // A host is always waited for: there is nothing to suggest.
         let Some(m) = self.member_mut(pid).filter(|m| !m.info.is_host) else { return Vec::new() };
         m.delays += 1;
-        if m.delays != DELAYS_BEFORE_HINT {
+        if m.delays < DELAYS_BEFORE_HINT || m.delays_told {
             return Vec::new();
         }
         let action = NoticeAction::KeepsDelaying { participant_id: pid };
-        self.members
+        let told: Vec<Effect> = self
+            .members
             .iter()
+            .filter(|m| m.info.connected)
             .map(|m| m.info.id)
             .filter(|to| *to != pid && self.can_control(*to))
             .map(|to| Effect::Send {
                 to,
                 msg: ServerMsg::Event(Event::Notice { actor: None, action: action.clone() }),
             })
-            .collect()
+            .collect();
+        // With nobody there to hear it, it is said at the next delay.
+        if let Some(m) = self.member_mut(pid) {
+            m.delays_told = !told.is_empty();
+        }
+        told
     }
 
     /// Called every tick. A start is a delay by whoever alone it waits for, once that takes
@@ -70,6 +77,8 @@ impl Room {
         self.last_one = None;
         for m in &mut self.members {
             m.delays = 0;
+            m.counted_stall = None;
+            m.delays_told = false;
         }
     }
 }

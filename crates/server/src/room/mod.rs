@@ -131,6 +131,10 @@ struct Member {
     resume_rate: TokenBucket,
     /// How often they held the room up during the current item.
     delays: u32,
+    /// Since when the stall last counted among them went on: one stall is one delay.
+    counted_stall: Option<u64>,
+    /// Someone in control was told of them during the current item.
+    delays_told: bool,
 }
 
 /// The whole pure state of the single room.
@@ -395,6 +399,12 @@ impl Room {
     /// waits for, whom it goes back for, who must have reached the end.
     fn counts(&self, pid: ParticipantId) -> bool {
         self.member(pid).is_some_and(|m| m.info.takes_part())
+    }
+
+    /// Whether an item is watched, but only by those the room was told not to wait for: then
+    /// nothing holds it up. With every player closed it does wait, for one to open.
+    fn only_unwaited_watch(&self) -> bool {
+        self.counted().is_empty() && self.members.iter().any(|m| m.info.is_watching())
     }
 
     /// Every change of the playback state goes through here. Drift measured against the old

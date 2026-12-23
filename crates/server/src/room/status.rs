@@ -251,14 +251,20 @@ impl Room {
             effects.extend(skipped);
             return effects;
         }
-        if self.stage.wait().is_some_and(|w| w.waiting_for.contains(&target)) {
-            without(&mut self.stage, target);
-            let over = self.reevaluate_wait(now_ms);
-            if over.is_empty() {
-                effects.push(self.broadcast_playback());
-            }
-            effects.extend(over);
+        let Some(wait) = self.stage.wait() else { return effects };
+        let (listed, for_someone) =
+            (wait.waiting_for.contains(&target), !wait.waiting_for.is_empty());
+        without(&mut self.stage, target);
+        // Also when it was not for them: the others may need no Ready any more.
+        let over = if for_someone || self.only_unwaited_watch() {
+            self.reevaluate_wait(now_ms)
+        } else {
+            Vec::new()
+        };
+        if listed && over.is_empty() {
+            effects.push(self.broadcast_playback());
         }
+        effects.extend(over);
         effects
     }
 
@@ -288,7 +294,14 @@ impl Room {
             effects.push(Self::notice(None, NoticeAction::WaitStarted { wait: wait.clone() }));
         }
         for pid in stalled {
-            effects.extend(self.delayed_by(pid));
+            let since = self.stalled_since.get(&pid).copied();
+            // Marked and waited for again, they hold the room up with the same stall.
+            let fresh = self
+                .member_mut(pid)
+                .is_some_and(|m| std::mem::replace(&mut m.counted_stall, since) != since);
+            if fresh {
+                effects.extend(self.delayed_by(pid));
+            }
         }
         effects
     }

@@ -160,7 +160,7 @@ fn run(seed: u64) {
             }
         }
         if let Some(wait) = r.playback().wait()
-            && !r.counted().is_empty()
+            && r.state().participants.iter().any(|p| p.is_watching())
         {
             assert!(
                 wait.waiting_for.iter().any(|p| r.counts(*p)),

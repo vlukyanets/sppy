@@ -148,9 +148,12 @@ impl Participant {
     /// to go on without them: it waits only for such participants. One rule for the server
     /// and the app.
     pub fn takes_part(&self) -> bool {
-        self.connected
-            && self.waited_for
-            && !matches!(self.status, PlayerReport::Closed | PlayerReport::Failed { .. })
+        self.waited_for && self.is_watching()
+    }
+
+    /// Connected, with a player that has the item or is getting it, waited for or not.
+    pub fn is_watching(&self) -> bool {
+        self.connected && !matches!(self.status, PlayerReport::Closed | PlayerReport::Failed { .. })
     }
 
     /// Whether they have the right, with the room in this mode. One rule for the server

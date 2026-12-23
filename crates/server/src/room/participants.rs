@@ -76,6 +76,8 @@ impl Room {
             fell_back: None,
             resume_rate: TokenBucket::new(now_ms, RESUME_BURST, RESUME_REFILL_MS),
             delays: 0,
+            counted_stall: None,
+            delays_told: false,
         });
         let waited_for = self.join_item_start(pid);
         let mut effects =
@@ -130,6 +132,9 @@ impl Room {
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
             effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback())));
+        }
+        if self.only_unwaited_watch() {
+            effects.extend(self.reevaluate_wait(now_ms));
         }
         Ok(Joined { participant_id: pid, effects })
     }

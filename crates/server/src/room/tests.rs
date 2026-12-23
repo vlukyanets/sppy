@@ -3308,4 +3308,86 @@ mod do_not_wait {
         }
         assert_eq!(hints(&stall(&mut r, 51_000, b)), []);
     }
+
+    /// The ready check needs two people: marking the other one leaves nobody to be Ready for,
+    /// even if the start did not wait for them (their player was closed).
+    #[test]
+    fn with_the_other_one_marked_a_start_needs_no_ready() {
+        let mut r = room();
+        let h = host(&mut r);
+        let a = join(&mut r, "a");
+        r.command(0, h, ClientMsg::command(1, Action::SetReadyCheck { on: true }));
+        let links = ["https://a/", "https://b/"].map(|url| Source::Url { url: url.into() });
+        add(&mut r, 0, h, links.to_vec(), None);
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 0, a, 1, PlayerReport::Closed);
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }));
+        status(&mut r, 0, h, 2, ready());
+        assert_eq!(waiting_for(&r), [h]);
+        set_wait(&mut r, 0, h, a, false);
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
+    /// Those not waited for watch, and nobody else does: an item starts on the server's clock.
+    #[test]
+    fn an_item_watched_only_by_the_marked_starts_at_once() {
+        let (mut r, h, a, b) = starting();
+        for p in [a, b] {
+            set_wait(&mut r, 0, h, p, false);
+        }
+        status(&mut r, 0, h, 1, PlayerReport::Closed);
+        let select = |r: &mut Room| {
+            r.command(0, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        };
+        select(&mut r);
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+        // Nor does it wait for one of them coming back.
+        r.disconnected(0, a);
+        r.disconnected(0, b);
+        select(&mut r);
+        assert!(r.playback().wait().is_some(), "nobody has a player open");
+        r.resume(0, "sess-a", "new".into()).unwrap();
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
+    /// With every player closed the item waits for one to open, whoever is marked.
+    #[test]
+    fn marking_a_closed_player_starts_nothing() {
+        let (mut r, h, a, b) = starting();
+        for p in [h, a, b] {
+            status(&mut r, 0, p, 1, PlayerReport::Closed);
+        }
+        r.command(0, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        set_wait(&mut r, 0, h, a, false);
+        assert!(r.playback().wait().is_some());
+    }
+
+    #[test]
+    fn one_stall_is_one_delay_however_often_the_mark_changes() {
+        let (mut r, h, _, b) = playing();
+        status(&mut r, 1_000, b, 1, PlayerReport::Stalled);
+        let mut told = hints(&r.tick(11_000));
+        for t in [12_000, 13_000] {
+            set_wait(&mut r, t, h, b, false);
+            set_wait(&mut r, t, h, b, true);
+            told.extend(hints(&r.tick(t)));
+            assert_eq!(waiting_for(&r), [b], "it does hold the room again");
+        }
+        assert_eq!(told, []);
+    }
+
+    #[test]
+    fn the_hint_waits_until_someone_in_control_is_there_to_hear_it() {
+        let (mut r, h, a, b) = playing();
+        r.leave(0, a);
+        stall(&mut r, 1_000, b);
+        stall(&mut r, 21_000, b);
+        status(&mut r, 41_000, b, 1, PlayerReport::Stalled);
+        r.disconnected(50_900, h);
+        assert_eq!(hints(&r.tick(51_000)), [], "the host is away");
+        r.resume(51_500, "sess-host", "new".into()).unwrap();
+        status(&mut r, 52_000, b, 1, ready());
+        assert_eq!(hints(&stall(&mut r, 61_000, b)), [(h, b)]);
+        assert_eq!(hints(&stall(&mut r, 81_000, b)), [], "said once");
+    }
 }
