@@ -505,3 +505,62 @@ fn a_correcting_seek_takes_its_drift_with_it() {
     assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
     assert!(drifts(&effects).is_empty(), "over before a ping could tell it");
 }
+
+/// In step and playing, my player opened the next item, whose room is at `next`: mpv plays
+/// on through a load, and reports no `pause` as nothing changed.
+fn next_item_opened_while_playing(next: impl FnOnce(u64) -> PlaybackState) -> Harness {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    let items = vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))];
+    h.msg(ServerMsg::Playlist { items });
+    let next = next(h.now);
+    h.msg(ServerMsg::Playback(next));
+    h.input(Input::Located {
+        item_id: ItemId(2),
+        purpose: Purpose::Current,
+        found: Located { cached: Some("/cache/y".into()), ..Located::default() },
+        epoch: h.m.epoch(),
+    });
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    h
+}
+
+#[test]
+fn a_player_that_plays_on_into_the_next_item_is_paused_while_the_room_waits() {
+    let wait = Wait { reason: WaitReason::ItemStart, waiting_for: vec![OTHER], then_play: true };
+    let mut h = next_item_opened_while_playing(|now| PlaybackState {
+        stage: Stage::Waiting(wait),
+        ..playback(Some(2), 0, now, false)
+    });
+    h.later(250).event(PlayerEvent::TimePos(250));
+    let effects = h.input(Input::Tick);
+    assert_eq!(player_cmds(&effects), [PlayerCmd::Pause]);
+}
+
+#[test]
+fn a_player_that_plays_on_into_the_next_item_is_left_alone_once_in_step() {
+    let mut h = next_item_opened_while_playing(|now| playback(Some(2), 0, now, false));
+    for i in 1..=40 {
+        h.later(250).event(PlayerEvent::TimePos(i * 250));
+        assert_eq!(player_cmds(&h.input(Input::Tick)), [], "after {} ms", i * 250);
+    }
+}
+
+/// The pause is reported while the next item is not in the player's hands yet.
+#[test]
+fn a_pause_between_two_items_is_known_in_the_next_one() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    let items = vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))];
+    h.msg(ServerMsg::Playlist { items });
+    h.msg(ServerMsg::Playback(playback(Some(2), 0, h.now, false)));
+    h.event(PlayerEvent::Pause(true));
+    h.input(Input::Located {
+        item_id: ItemId(2),
+        purpose: Purpose::Current,
+        found: Located { cached: Some("/cache/y".into()), ..Located::default() },
+        epoch: h.m.epoch(),
+    });
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    assert_eq!(player_cmds(&h.input(Input::Tick)), [PlayerCmd::Play]);
+}

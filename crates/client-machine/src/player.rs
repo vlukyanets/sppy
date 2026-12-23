@@ -1,7 +1,7 @@
 //! The player's life: started once connected, restarted after a crash (a hung player
 //! counts as one), left closed when its user closed it.
 
-use sppy_player_types::{Capabilities, PlayerCmd};
+use sppy_player_types::{Capabilities, PlayerCmd, PlayerEvent};
 
 use crate::ClientMachine;
 use crate::api::UiEvent;
@@ -24,11 +24,21 @@ pub(crate) enum PlayerState {
     ClosedByUser,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Player {
     pub state: PlayerState,
+    /// Whether it is paused and how fast it runs, as it last reported: it keeps both when it
+    /// opens another item, and says nothing of them then, as they do not change.
+    pub paused: bool,
+    pub speed: f64,
     /// When it last crashed and was restarted.
     last_crash_ms: Option<u64>,
+}
+
+impl Default for Player {
+    fn default() -> Player {
+        Player { state: PlayerState::None, paused: true, speed: 1.0, last_crash_ms: None }
+    }
 }
 
 impl Player {
@@ -77,6 +87,9 @@ impl ClientMachine {
                     return;
                 }
                 self.player.state = PlayerState::Open { capabilities };
+                // Players are started paused.
+                self.player.paused = true;
+                self.player.speed = 1.0;
                 self.on_player_opened();
             }
             PlayerInput::LaunchFailed { not_installed, message } => {
@@ -94,6 +107,11 @@ impl ClientMachine {
             }
             PlayerInput::Event(ev) => {
                 if self.player.is_open() {
+                    match ev {
+                        PlayerEvent::Pause(paused) => self.player.paused = paused,
+                        PlayerEvent::Speed(speed) => self.player.speed = speed,
+                        _ => {}
+                    }
                     self.on_player_event(ev);
                 }
             }

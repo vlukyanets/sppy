@@ -87,7 +87,8 @@ pub(crate) struct Media {
 }
 
 impl Media {
-    fn new(delivery: Delivery) -> Media {
+    /// Handed to a player that is `paused` or not and runs at `speed`: it opens it as it is.
+    fn new(delivery: Delivery, paused: bool, speed: f64) -> Media {
         Media {
             delivery,
             buffering: false,
@@ -98,8 +99,8 @@ impl Media {
             title: None,
             pos_ms: 0,
             pos_at_ms: 0,
-            paused: true,
-            speed: 1.0,
+            paused,
+            speed,
             ended_at: None,
             drift_ms: None,
             drift_at_ms: 0,
@@ -518,7 +519,8 @@ impl ClientMachine {
             return;
         }
         let local = delivery == Delivery::Local;
-        self.set_phase(Phase::Opening(Media::new(delivery)));
+        let (paused, speed) = (self.player.paused, self.player.speed);
+        self.set_phase(Phase::Opening(Media::new(delivery, paused, speed)));
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
         self.player_cmd(PlayerCmd::Load { media, subtitles });
