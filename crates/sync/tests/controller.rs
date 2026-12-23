@@ -447,3 +447,51 @@ fn jumps_mode_leaves_what_is_inside_a_dead_band_beyond_the_jump_threshold_alone(
         vec![Correction::Seek { position_ms: 10_000 }]
     );
 }
+
+/// The room plays, and so does the player, which lands its n-th seek after
+/// `seek_takes(n)` ms. When it was told to seek, over `for_ms`.
+fn seeks_over(for_ms: u64, seek_takes: impl Fn(usize) -> u64) -> Vec<u64> {
+    let mut k = ctl();
+    let mut seeks = Vec::new();
+    let mut pos = 50_000;
+    let mut landing = None;
+    for now in (0..for_ms).step_by(50) {
+        let room = target(100_000 + now);
+        match landing {
+            Some((at, to)) if at <= now => {
+                pos = to;
+                landing = None;
+                k.seek_landed(&room, pos);
+            }
+            Some(_) => {}
+            None => pos += 50,
+        }
+        if now % 250 != 0 || landing.is_some() {
+            continue;
+        }
+        for c in k.update(now, &room, &obs(pos, 1.0)) {
+            if let Correction::Seek { position_ms } = c {
+                seeks.push(now);
+                landing = Some((now + seek_takes(seeks.len()), position_ms));
+            }
+        }
+    }
+    seeks
+}
+
+#[test]
+fn quick_seeks_after_slow_ones_do_not_go_on_forever() {
+    // Nothing is cached at first; the lead learned then is far too long later.
+    let seeks = seeks_over(40_000, |n| match n {
+        1 => 1_400,
+        2 => 1_950,
+        _ => 100,
+    });
+    assert!(seeks.last().is_some_and(|at| *at < 10_000), "sought at {seeks:?}");
+}
+
+#[test]
+fn seeks_slower_than_the_seek_threshold_teach_the_lead_too() {
+    let seeks = seeks_over(40_000, |_| 1_900);
+    assert!(seeks.last().is_some_and(|at| *at < 10_000), "sought at {seeks:?}");
+}

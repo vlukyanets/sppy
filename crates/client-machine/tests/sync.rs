@@ -564,3 +564,24 @@ fn a_pause_between_two_items_is_known_in_the_next_one() {
     h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
     assert_eq!(player_cmds(&h.input(Input::Tick)), [PlayerCmd::Play]);
 }
+
+/// Where a seek lands says how long it took only if the room played on meanwhile.
+#[test]
+fn a_seek_landing_after_the_room_jumped_does_not_change_the_next_one() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
+    assert_eq!(seeks(&effects), [60_000]);
+    // The room jumps on before that seek lands.
+    h.later(100);
+    let jumped_at = h.now;
+    h.msg(ServerMsg::Playback(playback(Some(1), 200_000, jumped_at, false)));
+    h.later(100).event(PlayerEvent::Seeked { position_ms: 60_000 });
+    let mut effects = Vec::new();
+    while seeks(&effects).is_empty() {
+        effects = h.later(250).input(Input::Tick);
+        assert!(h.now < 20_000, "never follows the room");
+    }
+    let room = 200_000 + h.now - jumped_at;
+    assert_eq!(seeks(&effects), [room], "straight to where the room is");
+}

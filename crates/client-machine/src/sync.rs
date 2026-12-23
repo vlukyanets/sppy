@@ -301,6 +301,8 @@ impl ClientMachine {
 
     /// The room's state changed: an answer to my request lets the player follow again.
     pub(crate) fn follow_on_playback(&mut self) {
+        // A seek still under way was not aimed at where the room is now.
+        self.follow.controller.forget_seek();
         if let (Some((req, _)), Some(pb)) = (self.follow.awaiting, &self.conn.playback)
             && let Some(cause) = pb.cause
             && Some(cause.participant_id) == self.conn.me

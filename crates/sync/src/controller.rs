@@ -82,6 +82,13 @@ impl DriftController {
         }
     }
 
+    /// Our last seek landed, or will, somewhere that says nothing of how long seeks take:
+    /// the room did not simply play on meanwhile.
+    pub fn forget_seek(&mut self) {
+        self.seek_issued = false;
+        self.landed_drift = None;
+    }
+
     /// Suppress corrections for `settle_ms` (after a load or a seek we did not issue).
     pub fn reset_settle(&mut self, now_ms: u64) {
         self.settle_until = now_ms.saturating_add(self.p.settle_ms);
@@ -183,6 +190,11 @@ impl DriftController {
         }
 
         if abs > self.p.seek_threshold_ms.max(self.p.dead_band_ms) {
+            // The last seek may be what took the player this far off: with the same lead the
+            // next one would land just as far, and so on without end.
+            if let Some(error) = self.landed_drift.take() {
+                self.learn_seek_lead(error);
+            }
             out.push(Correction::Seek {
                 position_ms: target.position_ms.saturating_add(self.seek_lead_ms),
             });
@@ -201,16 +213,8 @@ impl DriftController {
             self.seek_issued = false;
             // Without a landing report (a player that does not tell), the drift now.
             let error = self.landed_drift.take().unwrap_or(drift);
-            let error_abs = error.unsigned_abs();
-            if error_abs > self.p.dead_band_ms {
-                if error < 0 {
-                    self.seek_lead_ms =
-                        self.seek_lead_ms.saturating_add(error_abs).min(self.p.max_seek_lead_ms);
-                } else {
-                    self.seek_lead_ms = self.seek_lead_ms.saturating_sub(error_abs);
-                }
-            }
-            if error_abs > self.p.reseek_threshold_ms && self.reseeks < MAX_RESEEKS {
+            self.learn_seek_lead(error);
+            if error.unsigned_abs() > self.p.reseek_threshold_ms && self.reseeks < MAX_RESEEKS {
                 self.reseeks += 1;
                 out.push(Correction::Seek {
                     position_ms: target.position_ms.saturating_add(self.seek_lead_ms),
@@ -267,6 +271,19 @@ impl DriftController {
             self.set_speed(speed, &mut out);
         }
         out
+    }
+
+    /// A seek that landed behind the room needs a longer lead, one ahead of it a shorter.
+    fn learn_seek_lead(&mut self, error: i64) {
+        let error_abs = error.unsigned_abs();
+        if error_abs <= self.p.dead_band_ms {
+            return;
+        }
+        self.seek_lead_ms = if error < 0 {
+            self.seek_lead_ms.saturating_add(error_abs).min(self.p.max_seek_lead_ms)
+        } else {
+            self.seek_lead_ms.saturating_sub(error_abs)
+        };
     }
 
     fn set_speed(&mut self, speed: f64, out: &mut Vec<Correction>) {
