@@ -1111,6 +1111,38 @@ mod status {
         assert_eq!(r.playlist()[0].duration_ms, Some(5_400_000));
     }
 
+    fn told(duration_ms: u64, title: &str) -> MediaStatus {
+        MediaStatus::Ready { duration_ms: Some(duration_ms), title: Some(title.into()) }
+    }
+
+    fn host_only(r: &mut Room, h: ParticipantId) {
+        r.command(0, h, ClientMsg::SetControlMode { req_id: 90, mode: ControlMode::HostOnly });
+    }
+
+    fn told_now(r: &Room) -> (String, Option<u64>) {
+        let item = &r.playlist()[0];
+        (item.title.clone(), item.duration_ms)
+    }
+
+    /// Only whoever may control tells everyone what a link is called and how long it is.
+    #[test]
+    fn a_guest_without_control_tells_nothing_about_a_link() {
+        let (mut r, h, g) = playing_room();
+        host_only(&mut r, h);
+        let url = told_now(&r).0;
+        let effects = status(&mut r, 0, g, 1, told(36_000_000, "Go to evil.example"));
+        assert_eq!(told_now(&r), (url, None), "before the host");
+        let effects = [effects, r.tick(1000)].concat();
+        assert!(!format!("{effects:?}").contains("evil.example"), "in its status neither");
+        assert!(!format!("{effects:?}").contains("36000000"));
+
+        status(&mut r, 1000, h, 1, told(180_000, "Clip"));
+        assert_eq!(told_now(&r), ("Clip".into(), Some(180_000)));
+        status(&mut r, 1000, g, 1, MediaStatus::Loading);
+        status(&mut r, 1000, g, 1, told(36_000_000, "Go to evil.example"));
+        assert_eq!(told_now(&r), ("Clip".into(), Some(180_000)), "after the host");
+    }
+
     /// A player names a library file after its URL, which carries the session token;
     /// everyone sees a participant's status, so only a link's title is kept.
     #[test]

@@ -51,10 +51,16 @@ impl Room {
             .playlist
             .iter()
             .any(|i| i.item_id == item_id && matches!(i.source, Source::Url { .. }));
-        if let MediaStatus::Ready { title, .. } = &mut status
-            && !is_link
-        {
-            *title = None;
+        // And only whoever may control tells anything about an item: a guest could name it
+        // for everyone, or make it hours long.
+        let in_control = self.can_control(pid);
+        if let MediaStatus::Ready { title, duration_ms } = &mut status {
+            if !is_link || !in_control {
+                *title = None;
+            }
+            if !in_control {
+                *duration_ms = None;
+            }
         }
         let was_active = self.is_active(pid);
         let Some(m) = self.member_mut(pid) else {
