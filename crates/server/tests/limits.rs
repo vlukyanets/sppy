@@ -29,10 +29,8 @@ async fn the_oldest_silent_connection_makes_way() {
     newest
         .send(ClientMsg::Hello {
             protocol: PROTOCOL_VERSION,
-            room: RoomId::main(),
             auth: Auth::Invite { token: server.invite_token() },
             nickname: "late".into(),
-            client: "test/0".into(),
         })
         .await;
     assert!(matches!(newest.recv().await, ServerMsg::Welcome(_)));
@@ -65,7 +63,7 @@ async fn a_flooding_client_is_disconnected() {
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "f")
             .await;
     for _ in 0..MAX_MESSAGE_BURST * 2 {
-        if !flood.try_send(ClientMsg::GetLibrary).await {
+        if !flood.try_send(ClientMsg::SetReady { ready: false }).await {
             break;
         }
     }
@@ -382,10 +380,8 @@ async fn a_participant_without_a_members_place_makes_way_like_a_newcomer() {
     let server = start_server(dir.path(), config).await;
     let hello = |nickname: &str| ClientMsg::Hello {
         protocol: PROTOCOL_VERSION,
-        room: RoomId::main(),
         auth: Auth::Invite { token: server.invite_token() },
         nickname: nickname.into(),
-        client: "test/0".into(),
     };
     let mut a = TestClient::connect_raw_from(server.local_addr, 40).await;
     a.send(hello("a")).await;

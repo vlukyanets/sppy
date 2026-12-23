@@ -4,6 +4,7 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -25,9 +26,9 @@ async fn serve(
     companion: bool,
     req: Request,
 ) -> Response {
-    if !bearer(req.headers()).is_some_and(|t| state.media.session_valid(t)) {
+    let Some(mut session) = bearer(req.headers()).and_then(|t| state.media.session(t)) else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     if let Some(place) = req.extensions().get::<Place>() {
         place.promote();
     }
@@ -35,7 +36,11 @@ async fn serve(
         return StatusCode::NOT_FOUND.into_response();
     };
     match ServeFile::new(path).oneshot(req).await {
-        Ok(res) => res.map(Body::new),
+        Ok(res) => res.map(|body| {
+            // Nothing is ever sent on it: it only closes, once they are out of the room.
+            let gone = async move { while session.changed().await.is_ok() {} };
+            Body::from_stream(Body::new(body).into_data_stream().take_until(gone))
+        }),
         Err(e) => match e {},
     }
 }

@@ -41,8 +41,10 @@ A quick Windows check for crates without TLS:
 | `crates/sync` (`sppy-sync`) | Clock estimate, drift controller, echo filter. Pure | — |
 | `crates/common` (`sppy-common`) | Server config, shared folders, links, media extensions, fingerprint, natural sort | proto |
 | `crates/server` (`sppy-server`) | Room state machine, hub, HTTP (`/ws`, `/media`), library | proto, common |
-| `crates/player` (`sppy-player`) | `trait Player`, mpv over JSON IPC, `FakePlayer` (feature `fake`) | — |
-| `crates/client-core` | Session: connection, sync, delivery, local copies, cache | proto, sync, common, player |
+| `crates/player-types` (`sppy-player-types`) | Plain player types: what to open, what a player reports, the commands it takes | — |
+| `crates/player` (`sppy-player`) | `trait Player`, mpv over JSON IPC, `FakePlayer` (feature `fake`) | player-types |
+| `crates/client-machine` (`sppy-client-machine`) | The client's logic as a pure state machine; the UI's commands, snapshot and events | proto, sync, common, player-types |
+| `crates/client-core` | Drivers and runner around the client machine: connection, relay, player task, downloads, local index, cache | proto, sync, common, player, client-machine |
 | `crates/licenses` (`sppy-licenses`) | License texts of the libraries in each program, collected by its build script | — |
 | `bins/app` (`sppy`) | egui desktop app; embeds the server for "Become host" | all |
 | `bins/server` (`sppy-server`) | Headless server CLI | server, common, licenses |
@@ -51,6 +53,11 @@ A quick Windows check for crates without TLS:
   Shared code goes to `sppy-common`.
 - The room (`crates/server/src/room`) is a pure state machine: no I/O, time is passed in,
   effects are returned. Keep it that way; I/O lives in the hub and HTTP layers.
+- The client machine (`crates/client-machine`) is pure in the same way: no I/O, no clock,
+  no locks; its `clippy.toml` forbids them. Client decisions go there, with a scripted test
+  in `crates/client-machine/tests`. `client-core` only runs the I/O and feeds the results
+  back as inputs; its loop never waits for a player, the disk or the network (the player
+  runs in a task of its own, and a command it does not answer in 5 s counts as a crash).
 - `sppy-sync` is pure as well. Sync tuning lives in `SyncParams`.
 - The server is authoritative over playback. Clients report status and correct
   themselves; they never trust each other.

@@ -10,7 +10,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 
 /// In the error of a connection whose server shows another certificate.
-pub const PIN_MISMATCH: &str = "the server's certificate does not match the invite link";
+pub use sppy_client_machine::PIN_MISMATCH;
 
 #[derive(Debug)]
 struct Pinned {

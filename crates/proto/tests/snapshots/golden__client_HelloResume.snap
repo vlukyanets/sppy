@@ -4,12 +4,10 @@ expression: msg
 ---
 {
   "type": "Hello",
-  "protocol": 9,
-  "room": "main",
+  "protocol": 10,
   "auth": {
     "kind": "Resume",
     "session_token": "sess"
   },
-  "nickname": "alice",
-  "client": "sppy-app/0.1.0"
+  "nickname": "alice"
 }

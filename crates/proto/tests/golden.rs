@@ -41,18 +41,12 @@ fn playback() -> PlaybackState {
         paused: false,
         speed: 1.0,
         hold: Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![ParticipantId(2)] }),
-        seq: 17,
         cause: Some(Cause { participant_id: ParticipantId(1), req_id: 9 }),
     }
 }
 
 fn chat() -> ChatMessage {
-    ChatMessage {
-        from: ParticipantId(2),
-        nickname: "bob".into(),
-        text: "hi".into(),
-        at_server_ms: 1000,
-    }
+    ChatMessage { from: ParticipantId(2), nickname: "bob".into(), text: "hi".into() }
 }
 
 fn client_samples() -> Vec<(&'static str, ClientMsg)> {
@@ -61,20 +55,16 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
             "Hello",
             ClientMsg::Hello {
                 protocol: PROTOCOL_VERSION,
-                room: RoomId::main(),
                 auth: Auth::Invite { token: "tok".into() },
                 nickname: "alice".into(),
-                client: "sppy-app/0.1.0".into(),
             },
         ),
         (
             "HelloResume",
             ClientMsg::Hello {
                 protocol: PROTOCOL_VERSION,
-                room: RoomId::main(),
                 auth: Auth::Resume { session_token: "sess".into() },
                 nickname: "alice".into(),
-                client: "sppy-app/0.1.0".into(),
             },
         ),
         ("Ping", ClientMsg::Ping { client_time_ms: 123 }),
@@ -114,7 +104,6 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
         ),
         ("ItemEnded", ClientMsg::ItemEnded { item_id: ItemId(3) }),
         ("Chat", ClientMsg::Chat { text: "hi".into() }),
-        ("GetLibrary", ClientMsg::GetLibrary),
         ("SetControlMode", ClientMsg::SetControlMode { req_id: 9, mode: ControlMode::HostOnly }),
         ("SetLagPolicy", ClientMsg::SetLagPolicy { req_id: 11, policy: LagPolicy::FollowSlowest }),
         ("SetReadyCheck", ClientMsg::SetReadyCheck { req_id: 12, on: true }),
@@ -153,8 +142,6 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
             ServerMsg::Welcome(Welcome {
                 participant_id: ParticipantId(1),
                 session_token: "sess".into(),
-                is_host: true,
-                server_time_ms: 42_000,
                 room: room(),
                 playlist: vec![item()],
                 playback: playback(),

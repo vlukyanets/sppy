@@ -158,10 +158,10 @@ pub async fn frames(t: &Target) -> Result<Report> {
         ("2000 pings of the WebSocket itself", {
             (0..2000).flat_map(|_| frame(true, PING, &[7u8; 125], true)).collect()
         }),
-        ("an unmasked frame", frame(true, TEXT, b"{\"type\":\"GetLibrary\"}", false)),
+        ("an unmasked frame", frame(true, TEXT, b"{\"type\":\"SetReady\",\"ready\":false}", false)),
         ("a reserved opcode", frame(true, 0x3, b"x", true)),
         ("a reserved bit set", {
-            let mut f = frame(true, TEXT, b"{\"type\":\"GetLibrary\"}", true);
+            let mut f = frame(true, TEXT, b"{\"type\":\"SetReady\",\"ready\":false}", true);
             f[0] |= 0x40;
             f
         }),

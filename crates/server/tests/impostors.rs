@@ -99,10 +99,8 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
         ClientMsg::RemoveMediaFolder { req_id: 18, name: "x".into() },
         ClientMsg::Hello {
             protocol: PROTOCOL_VERSION,
-            room: RoomId::main(),
             auth: Auth::Host { token: "guess".into() },
             nickname: "again".into(),
-            client: "x".into(),
         },
     ];
     for m in nasty {

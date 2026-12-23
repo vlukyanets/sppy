@@ -342,7 +342,6 @@ mod tests {
             paused: false,
             speed: 1.0,
             hold: None,
-            seq: 1,
             cause: None,
         };
         Snapshot {

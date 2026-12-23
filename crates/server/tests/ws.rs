@@ -15,9 +15,8 @@ async fn host_handshake() {
         "host",
     )
     .await;
-    assert!(w.is_host);
+    assert!(w.is_host());
     assert_eq!(w.room.participants.len(), 1);
-    c.recv_until(|m| matches!(m, ServerMsg::Room(_))).await;
     let ServerMsg::InviteToken { token } =
         c.recv_until(|m| matches!(m, ServerMsg::InviteToken { .. })).await
     else {
@@ -34,7 +33,7 @@ async fn invite_handshake_and_bad_token() {
     let (_c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "guest")
             .await;
-    assert!(!w.is_host);
+    assert!(!w.is_host());
     let (mut bad, first) =
         TestClient::hello(server.local_addr, Auth::Invite { token: "nope".into() }, "evil").await;
     assert!(matches!(first, ServerMsg::Reject { code: ErrorCode::BadToken, .. }));
@@ -54,10 +53,8 @@ async fn version_mismatch_rejected() {
     let mut c = TestClient::connect_raw(server.local_addr).await;
     c.send(ClientMsg::Hello {
         protocol: 99,
-        room: RoomId::main(),
         auth: Auth::Invite { token: server.invite_token() },
         nickname: "old".into(),
-        client: "test/0".into(),
     })
     .await;
     assert!(matches!(
@@ -74,17 +71,16 @@ async fn version_mismatch_rejected() {
 async fn ping_pong() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
-    let (mut c, w) =
+    let (mut c, _) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
     c.send(ClientMsg::Ping { client_time_ms: 777 }).await;
-    let ServerMsg::Pong { client_time_ms, server_time_ms } =
+    let ServerMsg::Pong { client_time_ms, .. } =
         c.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await
     else {
         unreachable!()
     };
     assert_eq!(client_time_ms, 777);
-    assert!(server_time_ms >= w.server_time_ms);
     server.shutdown().await;
 }
 

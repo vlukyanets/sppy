@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ItemId, ParticipantId, ReqId, RoomId};
+use crate::ids::{ItemId, ParticipantId, ReqId};
 use crate::library::{FolderAdding, LibraryNode, MediaFolder};
 use crate::notice::NoticeAction;
 use crate::state::{
@@ -23,10 +23,8 @@ pub enum Auth {
 pub enum ClientMsg {
     Hello {
         protocol: u32,
-        room: RoomId,
         auth: Auth,
         nickname: String,
-        client: String,
     },
     Ping {
         client_time_ms: u64,
@@ -106,7 +104,6 @@ pub enum ClientMsg {
     SetReady {
         ready: bool,
     },
-    GetLibrary,
     SetControlMode {
         req_id: ReqId,
         mode: ControlMode,
@@ -188,8 +185,7 @@ impl ClientMsg {
             | Progress { .. }
             | ItemEnded { .. }
             | Chat { .. }
-            | SetReady { .. }
-            | GetLibrary => None,
+            | SetReady { .. } => None,
         }
     }
 }
@@ -266,8 +262,6 @@ pub enum CloseReason {
 pub struct Welcome {
     pub participant_id: ParticipantId,
     pub session_token: String,
-    pub is_host: bool,
-    pub server_time_ms: u64,
     pub room: RoomState,
     pub playlist: Vec<Item>,
     pub playback: PlaybackState,
@@ -275,6 +269,13 @@ pub struct Welcome {
     /// The server owner's message to everyone who joins (`motd` in its config).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motd: Option<String>,
+}
+
+impl Welcome {
+    /// Whether whoever it is for is a host of the room.
+    pub fn is_host(&self) -> bool {
+        self.room.participants.iter().any(|p| p.id == self.participant_id && p.is_host)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

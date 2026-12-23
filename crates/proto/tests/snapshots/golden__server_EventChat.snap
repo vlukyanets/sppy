@@ -7,6 +7,5 @@ expression: msg
   "kind": "Chat",
   "from": 2,
   "nickname": "bob",
-  "text": "hi",
-  "at_server_ms": 1000
+  "text": "hi"
 }

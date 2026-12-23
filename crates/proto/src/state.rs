@@ -16,7 +16,6 @@ pub struct PlaybackState {
     /// System block (waiting for participants).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,
-    pub seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Cause>,
 }
@@ -47,15 +46,12 @@ pub struct Hold {
 pub enum HoldReason {
     ItemStart,
     Stalled,
-    /// Play was pressed while someone had taken their Ready back (room ready check on).
-    /// Only servers before 0.7.0 hold for it; kept so that their messages still read.
-    Resume,
 }
 
 impl HoldReason {
     /// Whether this hold waits for Ready (when [`ready_needed`]), not only for the players.
     pub fn wants_ready(self) -> bool {
-        matches!(self, HoldReason::ItemStart | HoldReason::Resume)
+        self == HoldReason::ItemStart
     }
 }
 
@@ -224,5 +220,4 @@ pub struct ChatMessage {
     pub from: ParticipantId,
     pub nickname: String,
     pub text: String,
-    pub at_server_ms: u64,
 }

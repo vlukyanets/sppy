@@ -4,27 +4,64 @@
 //! session token as `Authorization`. So the URLs the player sees carry no token: they end
 //! up in its titles, OSD, history and logs. Range requests pass through, so seeking works
 //! as with a direct stream.
+//!
+//! The relay also keeps a hostile server from having the player, or the relay itself,
+//! connect anywhere else: redirects are not followed, and what is a playlist instead of a
+//! video is not passed on ([`is_text`]).
 
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderName, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use tokio::task::JoinHandle;
 
 use crate::connection::SessionToken;
 
 /// Headers a media request and its answer carry over.
 const REQUEST_HEADERS: [HeaderName; 3] = [header::RANGE, header::IF_RANGE, header::ACCEPT];
-const RESPONSE_HEADERS: [HeaderName; 6] = [
-    header::CONTENT_TYPE,
+/// Not the content type: players read anything as a playlist if the server calls it one.
+const RESPONSE_HEADERS: [HeaderName; 5] = [
     header::CONTENT_LENGTH,
     header::CONTENT_RANGE,
     header::ACCEPT_RANGES,
     header::LAST_MODIFIED,
     header::ETAG,
 ];
+
+/// How much of the start of a file tells a video from a text.
+const HEAD_BYTES: usize = 16;
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// Whether a file that starts with `head` is a text. Every playlist format is one (M3U and
+/// HLS, PLS, ASX, DASH, EDL, cue sheets, SDP…), and players open what it lists; no video is,
+/// except that a RIFF file (AVI) can start with 16 letters by chance.
+fn is_text(head: &[u8]) -> bool {
+    if head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF") {
+        return true;
+    }
+    let head = head.strip_prefix(UTF8_BOM).unwrap_or(head);
+    let head = &head[..head.len().min(HEAD_BYTES)];
+    !head.is_empty()
+        && !head.starts_with(b"RIFF")
+        && head.iter().all(|b| matches!(b, b'\t' | b'\n' | b'\r' | b' '..=b'~'))
+}
+
+/// Subtitles are texts; these starts are those of playlists that players look for.
+fn is_playlist(head: &[u8]) -> bool {
+    let head = head.strip_prefix(UTF8_BOM).unwrap_or(head).trim_ascii_start();
+    [&b"#EXTM3U"[..], b"ffconcat", b"# mpv EDL"].iter().any(|start| head.starts_with(start))
+}
+
+/// Whether a range (`bytes=5-` asked for, `bytes 5-9/10` answered) starts past the start.
+fn starts_later(range: Option<&HeaderValue>) -> bool {
+    range
+        .and_then(|v| v.to_str().ok()?.strip_prefix("bytes")?.get(1..)?.split('-').next())
+        .and_then(|start| start.trim().parse::<u64>().ok())
+        .is_some_and(|start| start > 0)
+}
 
 /// A running relay; it stops when dropped.
 pub struct Relay {
@@ -59,6 +96,9 @@ pub fn start(upstream: String, pin: Option<&str>, token: SessionToken) -> std::i
         }
         None => reqwest::Client::builder(),
     }
+    // The server's files are its own to send: a redirect would have this computer ask
+    // whatever the server names, in the local network too.
+    .redirect(reqwest::redirect::Policy::none())
     .build()
     .map_err(std::io::Error::other)?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -110,7 +150,31 @@ async fn forward(State(up): State<Arc<Upstream>>, req: Request) -> Response {
             answer = answer.header(name, v);
         }
     }
+    // A part from the middle on tells nothing; but only if it was asked for as well.
+    let checked = res.status().is_success()
+        && !(starts_later(req.headers().get(header::RANGE))
+            && starts_later(res.headers().get(header::CONTENT_RANGE)));
+    let mut body = res.bytes_stream();
+    let mut head = Vec::new();
+    if checked {
+        while head.len() < UTF8_BOM.len() + HEAD_BYTES {
+            match body.next().await {
+                Some(Ok(chunk)) => head.extend_from_slice(&chunk),
+                Some(Err(e)) => {
+                    tracing::debug!("media relay: {e}");
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                None => break,
+            }
+        }
+        let refused = if path.contains("/sub/") { is_playlist(&head) } else { is_text(&head) };
+        if refused {
+            tracing::warn!("the server sent a text or a playlist in place of media; refused");
+            return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+        }
+    }
+    let head = futures_util::stream::iter([Ok(axum::body::Bytes::from(head))]);
     answer
-        .body(Body::from_stream(res.bytes_stream()))
+        .body(Body::from_stream(head.chain(body)))
         .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
 }

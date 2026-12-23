@@ -49,7 +49,7 @@ weakness, and with 2 if any could not run (the room full, say). One at a time: `
 | `crowd` | 600 idle connections from 30 addresses (127.0.0.x, so only against a server on the same machine) | the member stays, someone with the link gets in |
 
 `lag` and `media` add a file of the server's library to the playlist (they need one shared
-folder with a video), and `lag` presses Play. `values`, `titles`, `seek-storm` and
+folder with a video, for `lag` one over 11 minutes long), and `lag` presses Play. `values`, `titles`, `seek-storm` and
 `big-playlist` add links of their own and take them out again; `titles` also uses a
 library file when there is one. The server keeps the place of a participant it cut off
 for a while; after each attack, `all` comes back with every session the attack opened

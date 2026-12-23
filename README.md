@@ -94,6 +94,9 @@ opens and the video starts. If not:
   `yt-dlp <the link>` in a terminal to see more.
 - *VLC could not open the media in 30 s*: VLC was still opening it (a server that takes
   the connection and never answers). Check that the link or the host's server works.
+- The player crashed, or stopped answering for 5 s: sppy closes it, starts it again and
+  opens the item where the room is. If that happens again within a minute, the player
+  stays closed: **Open player** starts it.
 
 **Updates.** Installed with the Windows installer, sppy updates itself: ⚙ Settings →
 *Updates* → **Check now** asks GitHub whether a newer sppy is out; tick *Check for updates
@@ -150,7 +153,7 @@ packages already downloaded.
    window or directly in the player — everyone follows. Someone clicked the wrong spot?
    For 30 s after a jump, **Back to 12:34** under the transport takes the room back.
 5. To remove someone, the host opens ⋯ next to their name in *Participants* → **Remove
-   from the room…**. They can come back with the invite link they have, unless *Also change the invite link* is
+   from the room…**. What they were downloading or streaming stops too. They can come back with the invite link they have, unless *Also change the invite link* is
    ticked: then everyone still in the room stays, and newcomers need the new link.
 6. **Stop hosting** (top right) leaves the room and stops the server; if others are still
    in the room, the app asks first.
@@ -249,12 +252,17 @@ Built-in limits keep one participant from spoiling the room for the others:
   ordinary links fit; a thousand of the longest allowed do not);
 - a participant's player can lengthen an item once (the room takes the longest length
   reported);
+- the title and length of a link are taken only from the players of those who may control
+  the room: until one of them has opened it, the link shows as its address;
 - chat allows a burst of 10 messages, then one a second;
 - playlist changes and Ready allow a burst of 20, then about three a second ("Too many
   changes at once");
 - play, pause, seek and speed changes allow a burst of 10, then five a second, since each
   one moves every player in the room (a seek key held down in the player sends the room
   its latest position four times a second);
+- a participant may come back after a lost connection 10 times at once, then every two
+  seconds, and 20 guests may join a room at once, then one a second (the app tries again
+  by itself): each gets the playlist and the library whole;
 - texts players report (a failure, a link's title) are cut to 200 characters;
 - a nickname or a chat message is one line without invisible characters, so that nobody
   can pass for someone else;
@@ -271,6 +279,10 @@ Built-in limits keep one participant from spoiling the room for the others:
   still works, but counts as one that has not shown a token and may be closed like one;
   a request's headers must arrive within 10 seconds;
 - an IPv6 address counts as its /64 for every per-address limit.
+
+The app does not trust the server's files either: it follows no redirects of theirs and
+refuses a playlist or other text in place of a video, so a host cannot have your player
+connect to somewhere else.
 
 ### As a service (systemd)
 

@@ -284,7 +284,6 @@ mod tests {
                 paused: false,
                 speed: 1.0,
                 hold: hold.clone(),
-                seq: 1,
                 cause: None,
             };
             let snap = Snapshot {

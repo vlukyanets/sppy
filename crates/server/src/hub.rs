@@ -167,19 +167,23 @@ impl RoomSlot {
         }
     }
 
+    /// To everyone in the room but `except`.
+    fn broadcast(&mut self, msg: &ServerMsg, except: Option<ParticipantId>) {
+        // Encoded once: everyone's copy shares the buffer.
+        let encoded = Encoded::new(msg);
+        for (pid, (_, out)) in self.conns.iter().filter(|(pid, _)| Some(**pid) != except) {
+            if out.try_send(encoded.clone()).is_err() {
+                self.overflowed.push(*pid);
+            }
+        }
+    }
+
     fn apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::Send { to, msg } => self.send(to, msg),
-                Effect::Broadcast { msg } => {
-                    // Encoded once: everyone's copy shares the buffer.
-                    let encoded = Encoded::new(&msg);
-                    for (pid, (_, out)) in &self.conns {
-                        if out.try_send(encoded.clone()).is_err() {
-                            self.overflowed.push(*pid);
-                        }
-                    }
-                }
+                Effect::Broadcast { msg } => self.broadcast(&msg, None),
+                Effect::TellOthers { than, msg } => self.broadcast(&msg, Some(than)),
                 Effect::Close { to, reason } => {
                     if let Some((_, out)) = self.conns.remove(&to) {
                         // Best effort: a full queue is closed all the same.
@@ -421,6 +425,9 @@ impl Hub {
                                 self.slots[MAIN].send(participant_id, msg);
                             }
                         }
+                        // The server sends all state first: nobody asks for it.
+                        let roots = self.media.library.read().expect("library lock").tree();
+                        self.slots[room].send(participant_id, ServerMsg::Library { roots });
                     }
                     Err(code) => {
                         let message = reject_message(&code);
@@ -436,12 +443,6 @@ impl Hub {
                 let pid = seat.pid;
                 match msg {
                     ClientMsg::RotateInvite { req_id } => self.rotate_invite(seat, req_id),
-                    ClientMsg::GetLibrary => {
-                        if slot.room.library_request(now, pid) {
-                            let roots = self.media.library.read().expect("library lock").tree();
-                            slot.send(pid, ServerMsg::Library { roots });
-                        }
-                    }
                     ClientMsg::AddMediaFolder { req_id, path, name } => {
                         let result = self.check_change(seat).and_then(|()| {
                             let path = std::path::Path::new(&path);
@@ -708,12 +709,10 @@ impl Hub {
 
     /// Keep the `/media` token set equal to the sessions of all rooms.
     fn sync_sessions(&self) {
-        let current: std::collections::HashSet<String> =
-            self.slots.iter().flat_map(|s| s.room.session_tokens().map(str::to_owned)).collect();
-        let mut shared = self.media.sessions.write().expect("sessions lock");
-        if *shared != current {
-            *shared = current;
-        }
+        let current = self.slots.iter().enumerate().flat_map(|(room, slot)| {
+            slot.room.session_tokens().map(move |(token, pid)| (token, (room, pid)))
+        });
+        self.media.sessions.write().expect("sessions lock").replace(current);
     }
 
     fn rotate_invite(&mut self, seat: Seat, req_id: u32) {
@@ -769,6 +768,7 @@ fn reject_message(code: &ErrorCode) -> String {
         ErrorCode::NicknameTaken => "nickname is already taken".into(),
         ErrorCode::RoomFull => "room is full".into(),
         ErrorCode::InvalidRequest => "invalid nickname".into(),
+        ErrorCode::TooManyRequests => "too many connections, try again in a moment".into(),
         other => format!("{other:?}"),
     }
 }

@@ -11,13 +11,7 @@ pub use sppy_sync::{
     Problem, SyncParams,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DeliveryMode {
-    #[default]
-    Stream,
-    Preload,
-}
+pub use sppy_client_machine::api::DeliveryMode;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedServer {
@@ -246,6 +240,24 @@ impl ClientConfig {
     /// Where downloaded media is kept.
     pub fn media_cache_dir(&self) -> PathBuf {
         self.cache_dir.clone().unwrap_or_else(|| client_paths().cache_dir).join("media")
+    }
+
+    /// What the client machine is started with: this configuration, and where the media
+    /// cache is.
+    pub fn machine_settings(&self, cache_dir: PathBuf) -> sppy_client_machine::io::MachineSettings {
+        sppy_client_machine::io::MachineSettings {
+            nickname: self.nickname.clone(),
+            mode: self.mode,
+            prefetch_next: self.prefetch_next,
+            cache_dir,
+            cache_limit_bytes: self.cache_limit_gb.saturating_mul(1 << 30),
+            identify_wait_ms: self.identify_wait_ms,
+            sync: self.advanced.clone(),
+            catch_up: self.player.catch_up,
+            offset_ms: self.player.offset_ms,
+            languages: self.track_languages(),
+            trusted_sites: self.trusted_sites.clone(),
+        }
     }
 
     /// Load the config; a missing file gives the defaults.

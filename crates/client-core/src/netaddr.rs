@@ -5,17 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use crate::link::parse_address;
 pub use sppy_common::link::{first_non_loopback_ip, invite_link};
 
-/// Where the local client should connect to reach a server listening on `listen`
-/// (`0.0.0.0` / `::` are not connectable: use the matching loopback).
-pub fn local_connect_addr(listen: std::net::SocketAddr) -> std::net::SocketAddr {
-    use std::net::{Ipv4Addr, Ipv6Addr};
-    let ip: IpAddr = match listen.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
-        ip => ip,
-    };
-    std::net::SocketAddr::new(ip, listen.port())
-}
+pub use sppy_client_machine::local_connect_addr;
 
 /// An address of this machine on one of its interfaces.
 #[derive(Debug, Clone, PartialEq, Eq)]

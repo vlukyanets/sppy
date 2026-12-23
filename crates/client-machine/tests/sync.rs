@@ -1,0 +1,338 @@
+//! Keeping the loaded item in step with the room, and taking the user's own actions to it.
+
+mod support;
+
+use sppy_client_machine::api::{UiCommand, UndoSeek};
+use sppy_client_machine::io::{Effect, Input, Located, MachineSettings, PlayerInput, Purpose};
+use sppy_player_types::{PlayerCmd, PlayerEvent};
+use sppy_proto::*;
+use sppy_sync::CatchUp;
+use support::*;
+
+/// The room plays item 1 from 0 since t = 1000 (server time = local time); my player has
+/// it loaded from the cache, started with the room, at 0.
+fn in_step_with(settings: MachineSettings) -> Harness {
+    let mut h = loaded(settings);
+    let effects = h.input(Input::Tick);
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Play), "{effects:?}");
+    h.event(PlayerEvent::Pause(false));
+    h
+}
+
+/// The same, up to the file being loaded in the (paused) player.
+fn loaded(settings: MachineSettings) -> Harness {
+    let mut h = Harness::with(settings);
+    h.input(Input::LocalScanned { files: 0 });
+    h.joined_with_player(welcome(
+        vec![file_item(1, Some(fp(1)))],
+        playback(Some(1), 0, 1_000, false),
+    ));
+    let located = Located { cached: Some("/cache/x".into()), ..Located::default() };
+    h.input(Input::Located {
+        item_id: ItemId(1),
+        purpose: Purpose::Current,
+        found: located,
+        epoch: h.m.epoch(),
+    });
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    h
+}
+
+fn in_step() -> Harness {
+    in_step_with(settings())
+}
+
+/// Let time pass with the player reporting where the room is, minus `behind_ms`.
+fn report(h: &mut Harness, later_ms: u64, behind_ms: u64) -> Vec<Effect> {
+    h.later(later_ms);
+    let room = h.now - 1_000;
+    let mut effects = h.event(PlayerEvent::TimePos(room.saturating_sub(behind_ms)));
+    effects.extend(h.input(Input::Tick));
+    effects
+}
+
+fn speeds(effects: &[Effect]) -> Vec<f64> {
+    player_cmds(effects)
+        .into_iter()
+        .filter_map(|c| match c {
+            PlayerCmd::SetSpeed(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+fn seeks(effects: &[Effect]) -> Vec<u64> {
+    player_cmds(effects)
+        .into_iter()
+        .filter_map(|c| match c {
+            PlayerCmd::Seek(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+fn room_requests(effects: &[Effect]) -> Vec<ClientMsg> {
+    sent(effects)
+        .into_iter()
+        .filter(|m| {
+            matches!(m, ClientMsg::Play { .. } | ClientMsg::Pause { .. } | ClientMsg::Seek { .. })
+        })
+        .collect()
+}
+
+#[test]
+fn a_player_in_step_is_left_alone() {
+    let mut h = in_step();
+    for _ in 0..8 {
+        assert_eq!(player_cmds(&report(&mut h, 500, 0)), []);
+    }
+}
+
+#[test]
+fn a_lagging_player_is_sped_up() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    let effects = report(&mut h, 500, 600);
+    assert!(speeds(&effects).iter().any(|s| *s > 1.0), "{effects:?}");
+}
+
+#[test]
+fn a_far_player_jumps() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    // Someone took the room a minute ahead.
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
+    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
+}
+
+#[test]
+fn catch_up_off_neither_follows_nor_steers() {
+    let mut h = in_step();
+    h.ui(UiCommand::SetCatchUp(CatchUp::Off));
+    report(&mut h, 1_500, 0);
+    assert_eq!(player_cmds(&report(&mut h, 500, 5_000)), []);
+    assert_eq!(room_requests(&h.event(PlayerEvent::Pause(true))), []);
+}
+
+#[test]
+fn a_user_pause_goes_to_the_room_with_the_room_position() {
+    let mut h = in_step_with(MachineSettings { offset_ms: 2_000, ..settings() });
+    h.later(3_000);
+    h.event(PlayerEvent::TimePos(9_000));
+    let effects = h.event(PlayerEvent::Pause(true));
+    assert_eq!(room_requests(&effects), [ClientMsg::Pause { req_id: 1, position_ms: Some(7_000) }]);
+}
+
+#[test]
+fn our_own_seek_is_not_sent_back() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
+    let target = seeks(&effects)[0];
+    assert_eq!(room_requests(&h.event(PlayerEvent::Seeked { position_ms: target })), []);
+}
+
+#[test]
+fn a_seek_by_the_user_goes_to_the_room() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    let effects = h.event(PlayerEvent::Seeked { position_ms: 60_000 });
+    assert_eq!(room_requests(&effects), [ClientMsg::Seek { req_id: 1, position_ms: 60_000 }]);
+}
+
+#[test]
+fn a_held_seek_key_reaches_the_room_four_times_a_second() {
+    let mut h = in_step();
+    let mut asked = Vec::new();
+    asked.extend(room_requests(&h.ui(UiCommand::Seek(10_000))));
+    asked.extend(room_requests(&h.later(50).ui(UiCommand::Seek(11_000))));
+    asked.extend(room_requests(&h.later(50).ui(UiCommand::Seek(12_000))));
+    assert_eq!(asked, [ClientMsg::Seek { req_id: 1, position_ms: 10_000 }]);
+    let later = room_requests(&h.later(200).input(Input::Tick));
+    assert_eq!(later, [ClientMsg::Seek { req_id: 2, position_ms: 12_000 }]);
+}
+
+#[test]
+fn play_while_waiting_for_a_negative_offset_does_not_move_the_room() {
+    let mut h = loaded(MachineSettings { offset_ms: -60_000, ..settings() });
+    // The room is 2 s in: my player waits, paused at the start, for 58 s more.
+    h.later(2_000).input(Input::Tick);
+    assert_eq!(room_requests(&h.event(PlayerEvent::Pause(false))), []);
+}
+
+#[test]
+fn resuming_does_not_jump_ahead_by_the_pause() {
+    let mut h = in_step();
+    report(&mut h, 4_000, 0);
+    let pause = h.event(PlayerEvent::Pause(true));
+    assert_eq!(room_requests(&pause), [ClientMsg::Pause { req_id: 1, position_ms: Some(4_000) }]);
+    h.later(10_000);
+    let play = h.event(PlayerEvent::Pause(false));
+    assert_eq!(room_requests(&play), [ClientMsg::Play { req_id: 2, position_ms: Some(4_000) }]);
+}
+
+#[test]
+fn a_foreign_jump_is_given_time_to_land() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    h.later(250);
+    // The player jumped by itself; its Seeked has not come yet.
+    h.event(PlayerEvent::TimePos(40_000));
+    assert_eq!(player_cmds(&h.input(Input::Tick)), []);
+    assert_eq!(player_cmds(&h.later(1_000).input(Input::Tick)), []);
+}
+
+#[test]
+fn the_player_is_left_alone_until_the_room_answers() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    h.event(PlayerEvent::Pause(true));
+    // The room still plays: the player would be started again, but the room has not answered.
+    assert_eq!(player_cmds(&h.later(250).input(Input::Tick)), []);
+    // The room answers, paused somewhere else (another pause got there first): the
+    // player follows the room again.
+    let mut answer = playback(Some(1), 30_000, h.now, true);
+    answer.cause = Some(Cause { participant_id: ME, req_id: 1 });
+    assert_eq!(seeks(&h.msg(ServerMsg::Playback(answer))), [30_000]);
+}
+
+#[test]
+fn an_unanswered_request_stops_holding_the_player_after_two_seconds() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    h.event(PlayerEvent::Pause(true));
+    assert_eq!(player_cmds(&h.later(1_900).input(Input::Tick)), []);
+    assert!(player_cmds(&h.later(200).input(Input::Tick)).contains(&PlayerCmd::Play));
+}
+
+#[test]
+fn drift_is_reported_at_most_once_a_second() {
+    let mut h = in_step();
+    let drifts = |effects: &[Effect]| {
+        sent(effects)
+            .iter()
+            .filter(|m| matches!(m, ClientMsg::Progress { drift_ms: Some(_), .. }))
+            .count()
+    };
+    let mut n = 0;
+    for _ in 0..8 {
+        n += drifts(&report(&mut h, 250, 0));
+    }
+    assert_eq!(n, 2);
+}
+
+#[test]
+fn a_seek_by_someone_can_be_undone_for_thirty_seconds() {
+    let mut h = in_step();
+    h.msg(ServerMsg::Event(Event::Notice {
+        actor: Some(OTHER),
+        action: NoticeAction::Seeked { from_ms: 5_000, to_ms: 90_000 },
+    }));
+    assert_eq!(
+        h.snap().undo_seek,
+        Some(UndoSeek { item_id: ItemId(1), back_to_ms: 5_000, to_ms: 90_000, by: "bob".into() })
+    );
+    h.later(30_001).input(Input::Tick);
+    assert_eq!(h.snap().undo_seek, None);
+}
+
+#[test]
+fn my_own_undo_is_not_offered_back() {
+    let mut h = in_step();
+    h.msg(ServerMsg::Event(Event::Notice {
+        actor: Some(OTHER),
+        action: NoticeAction::Seeked { from_ms: 5_000, to_ms: 90_000 },
+    }));
+    let effects = h.ui(UiCommand::UndoSeek);
+    assert_eq!(room_requests(&effects), [ClientMsg::Seek { req_id: 1, position_ms: 5_000 }]);
+    h.msg(ServerMsg::Event(Event::Notice {
+        actor: Some(ME),
+        action: NoticeAction::Seeked { from_ms: 90_000, to_ms: 5_000 },
+    }));
+    assert_eq!(h.snap().undo_seek, None);
+}
+
+#[test]
+fn a_speed_change_by_the_user_is_reverted() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    let effects = h.event(PlayerEvent::Speed(2.0));
+    assert_eq!(speeds(&effects), [1.0]);
+    assert_eq!(room_requests(&effects), []);
+}
+
+#[test]
+fn a_failed_command_does_not_swallow_the_users_own_action() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    // The room pauses; my player is told to, but the command fails.
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 1_500, h.now, true)));
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
+    h.player(PlayerInput::CommandFailed {
+        cmd: PlayerCmd::Pause,
+        timed_out: false,
+        message: "ipc".into(),
+    });
+    // Then the user pauses by hand: that is theirs, not the echo of a command that never ran.
+    h.msg(ServerMsg::Playback(playback(Some(1), 1_750, h.now, false)));
+    let effects = h.later(10).event(PlayerEvent::Pause(true));
+    assert_eq!(room_requests(&effects).len(), 1, "{effects:?}");
+}
+
+#[test]
+fn a_seeked_from_a_killed_player_is_ignored() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    h.player(PlayerInput::CommandFailed {
+        cmd: PlayerCmd::Play,
+        timed_out: true,
+        message: "x".into(),
+    });
+    assert_eq!(room_requests(&h.event(PlayerEvent::Seeked { position_ms: 99_000 })), []);
+}
+
+#[test]
+fn the_snapshot_shows_the_players_position() {
+    let mut h = in_step();
+    h.later(2_000);
+    h.event(PlayerEvent::TimePos(2_000));
+    assert_eq!(h.later(500).snap().player_position_ms, Some(2_500));
+}
+
+#[test]
+fn playing_while_the_room_waits_says_why() {
+    let mut h = in_step();
+    let mut held = playback(Some(1), 0, h.now, false);
+    held.hold = Some(Hold { reason: HoldReason::ItemStart, waiting_for: vec![OTHER] });
+    h.msg(ServerMsg::Playback(held));
+    h.event(PlayerEvent::Pause(true));
+    let effects = h.later(2_500).event(PlayerEvent::Pause(false));
+    assert!(
+        player_cmds(&effects)
+            .iter()
+            .any(|c| matches!(c, PlayerCmd::Osd { text, .. } if text.contains("bob"))),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn leaving_the_server_forgets_the_undo() {
+    let mut h = in_step();
+    h.msg(ServerMsg::Event(Event::Notice {
+        actor: Some(OTHER),
+        action: NoticeAction::Seeked { from_ms: 5_000, to_ms: 90_000 },
+    }));
+    h.ui(UiCommand::Disconnect);
+    assert_eq!(h.snap().undo_seek, None);
+}
+
+#[test]
+fn the_player_follows_the_room_at_once_not_on_the_next_tick() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    // The room pauses: the player pauses with it right away (a tick may be 250 ms off,
+    // and every start or stop that late is a lag the player then has to catch up).
+    h.later(10);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 1_510, h.now, true)));
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
+}

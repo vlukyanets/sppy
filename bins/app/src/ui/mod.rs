@@ -206,16 +206,11 @@ mod tests {
 
     #[test]
     fn ready_is_ticked_and_taken_back() {
-        // At the start of an item, and when a resume waits for someone's Ready.
-        for reason in [HoldReason::ItemStart, HoldReason::Resume] {
-            let mut h = waiting(true, reason, false);
+        for ready in [false, true] {
+            let mut h = waiting(true, HoldReason::ItemStart, ready);
             h.get_by_role_and_label(Role::CheckBox, "I'm ready").click();
             h.run();
-            assert_eq!(h.state(), &[true], "{reason:?}");
-            let mut h = waiting(true, reason, true);
-            h.get_by_role_and_label(Role::CheckBox, "I'm ready").click();
-            h.run();
-            assert_eq!(h.state(), &[false], "{reason:?}");
+            assert_eq!(h.state(), &[!ready]);
         }
     }
 

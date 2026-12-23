@@ -212,7 +212,7 @@ fn finish(mut r: Report, weak: Vec<&str>) -> Report {
 pub async fn privilege(t: &Target) -> Result<Report> {
     let mut r = Report::new("privilege", "a guest sending the host's commands");
     let (mut ws, welcome) = t.join("climber").await?;
-    if welcome.is_host {
+    if welcome.is_host() {
         r.info("the link is a host link: give an invite link");
         leave(ws).await;
         return Ok(r);
@@ -448,7 +448,11 @@ pub async fn titles(t: &Target) -> Result<Report> {
     }
     remove(&mut ws, item).await;
 
-    // A library file's title: the player would report its URL.
+    // A library file's title: the player would report its URL. The server sends the library
+    // once, on join, and the wait for the link above skipped it: come in anew
+    // (under another name: the server may not have seen the first one leave yet).
+    leave(ws).await;
+    let (mut ws, _) = t.join("titler-file").await?;
     match library_file(&mut ws).await? {
         Some(file_item) => {
             select(&mut ws, file_item).await?;
@@ -492,7 +496,6 @@ async fn library_file(ws: &mut net::Ws) -> Result<Option<ItemId>> {
             sppy_proto::LibraryNode::Dir { children, .. } => first(children),
         })
     }
-    send(ws, &ClientMsg::GetLibrary).await?;
     let Some(ServerMsg::Library { roots }) =
         until(ws, |m| matches!(m, ServerMsg::Library { .. })).await
     else {

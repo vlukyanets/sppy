@@ -1,10 +1,12 @@
 //! Joining, resuming, disconnecting and leaving.
 
-use sppy_proto::{ErrorCode, HoldReason, MediaStatus, NoticeAction, Participant, ParticipantId};
+use sppy_proto::{
+    ErrorCode, HoldReason, MediaStatus, NoticeAction, Participant, ParticipantId, ServerMsg,
+};
 
 use super::{
-    CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, LIBRARY_BURST,
-    LIBRARY_REFILL_MS, Member, PLAYBACK_BURST, PLAYBACK_REFILL_MS, Room,
+    CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, Member, PLAYBACK_BURST,
+    PLAYBACK_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS, Room,
 };
 use crate::rate::TokenBucket;
 
@@ -41,6 +43,10 @@ impl Room {
         if self.members.len() >= self.config.max_participants {
             return Err(ErrorCode::RoomFull);
         }
+        // The host gets in whatever the guests do.
+        if req.role == JoinRole::Guest && !self.join_rate.try_take(now_ms) {
+            return Err(ErrorCode::TooManyRequests);
+        }
         let pid = ParticipantId(self.next_participant_id);
         self.next_participant_id += 1;
         // Joining while an item plays, they missed its start: ready. Joining while it
@@ -64,17 +70,24 @@ impl Room {
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
             playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
-            library_rate: TokenBucket::new(now_ms, LIBRARY_BURST, LIBRARY_REFILL_MS),
             protocol_errors: Vec::new(),
             lengthened: None,
+            fell_back: None,
+            resume_rate: TokenBucket::new(now_ms, RESUME_BURST, RESUME_REFILL_MS),
         });
         let waited_for = self.join_item_start(pid);
-        let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
+        let mut effects =
+            vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
-            effects.push(self.broadcast_playback());
+            effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback.clone())));
         }
         effects.push(Self::notice(Some(pid), NoticeAction::Joined));
         Ok(Joined { participant_id: pid, effects })
+    }
+
+    /// To those already in the room: `pid` gets the same in its Welcome.
+    fn tell_others(pid: ParticipantId, msg: ServerMsg) -> Effect {
+        Effect::TellOthers { than: pid, msg }
     }
 
     /// Back with `session_token`, which is replaced by `new_token`: a token works for one
@@ -97,15 +110,20 @@ impl Room {
                         .is_some_and(|p| crate::tokens::token_eq(p, session_token))
             })
             .ok_or(ErrorCode::SessionExpired)?;
+        // Refused for now, with the token still good: the seat waits for the next try.
+        if !m.resume_rate.try_take(now_ms) {
+            return Err(ErrorCode::TooManyRequests);
+        }
         m.previous_token = Some(session_token.to_owned());
         m.session_token = new_token;
         m.info.connected = true;
         m.disconnected_at = None;
         let pid = m.info.id;
         let waited_for = self.is_active(pid) && self.join_item_start(pid);
-        let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
+        let mut effects =
+            vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
-            effects.push(self.broadcast_playback());
+            effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback.clone())));
         }
         Ok(Joined { participant_id: pid, effects })
     }

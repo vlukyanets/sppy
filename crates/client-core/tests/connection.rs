@@ -215,3 +215,32 @@ async fn the_new_session_token_is_in_place_before_the_old_one_ends() {
     assert_eq!(media_status(&relay).await, 404);
     server.shutdown().await;
 }
+
+/// The server lets in only so many at once: the app tries again instead of giving up.
+#[tokio::test]
+async fn a_join_refused_for_too_many_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let mut refused = false;
+    for i in 0..200 {
+        let addr = pinned(server.local_addr, &server.cert_pin);
+        let invite = AuthToken::Invite(server.invite_token());
+        // Dropped at the end of the loop, each leaves the room.
+        let mut h = spawn_connection(addr, invite, format!("guest {i}"));
+        loop {
+            match next_event(&mut h).await {
+                ConnEvent::Connected { .. } => break,
+                ConnEvent::Reconnecting { reason, .. } => {
+                    assert!(reason.contains("too many"), "{reason}");
+                    refused = true;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        if refused {
+            break;
+        }
+    }
+    assert!(refused, "the limit was never reached");
+    server.shutdown().await;
+}

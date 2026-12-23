@@ -1,0 +1,213 @@
+//! The client's logic as a pure state machine (like the server's room): inputs come in
+//! with the time, effects go out. No I/O, no clock, no locks: the drivers in
+//! `sppy-client-core` do all of that and bring the results back as inputs.
+
+pub mod api;
+mod conn;
+pub mod io;
+mod item;
+pub mod media;
+pub mod notice;
+mod player;
+mod status;
+mod sync;
+
+use api::{LocalStatus, Snapshot, UiCommand};
+pub use conn::local_connect_addr;
+use io::{Effect, Input, MachineSettings};
+pub use item::cache_paths;
+
+/// The reason a connection gives when the server's certificate is not the one the invite
+/// link was made for.
+pub const PIN_MISMATCH: &str = "the server's certificate does not match the invite link";
+
+pub struct ClientMachine {
+    settings: MachineSettings,
+    /// Local milliseconds of the input being handled.
+    now: u64,
+    out: Vec<Effect>,
+    conn: conn::Conn,
+    player: player::Player,
+    items: item::Items,
+    follow: sync::Follow,
+    local: LocalStatus,
+    /// Counts the servers this machine was on: see [`ClientMachine::epoch`].
+    epoch: u64,
+}
+
+impl ClientMachine {
+    pub fn new(settings: MachineSettings) -> Self {
+        let local = LocalStatus { mode: settings.mode, ..LocalStatus::default() };
+        ClientMachine {
+            follow: sync::Follow::new(&settings.sync),
+            settings,
+            now: 0,
+            out: Vec::new(),
+            conn: conn::Conn::default(),
+            player: player::Player::default(),
+            items: item::Items::default(),
+            local,
+            epoch: 0,
+        }
+    }
+
+    /// Which server's state the machine holds: it changes whenever the machine leaves a
+    /// server. Work started for one server carries it, and its result counts only on it.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn handle(&mut self, now_ms: u64, input: Input) -> Vec<Effect> {
+        self.now = now_ms;
+        match input {
+            Input::Ui(cmd) => self.on_command(cmd),
+            Input::Conn(ev) => self.on_conn(ev),
+            Input::Relay(relay) => self.on_relay(relay),
+            Input::Clock(offset) => self.conn.clock_offset = offset,
+            Input::Player(p) => self.on_player(p),
+            Input::Download(ev) => self.on_download(ev),
+            Input::Located { epoch, .. }
+            | Input::Fingerprinted { epoch, .. }
+            | Input::SubtitlesFetched { epoch, .. }
+                if epoch != self.epoch => {}
+            Input::Located { item_id, purpose, found, .. } => {
+                self.on_located(item_id, purpose, found)
+            }
+            Input::Fingerprinted { item_id, path, result, .. } => {
+                self.on_fingerprinted(item_id, path, result)
+            }
+            Input::SubtitlesFetched { item_id, .. } => self.on_subtitles_fetched(item_id),
+            Input::LocalScanned { files } => self.on_local_scanned(files),
+            Input::CacheUsed { bytes } => self.local.cache_used_bytes = bytes,
+            Input::Tick => self.on_tick(),
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    /// Everything the UI needs to draw, at local time `now_ms`.
+    pub fn snapshot(&self, now_ms: u64) -> Snapshot {
+        let c = &self.conn;
+        Snapshot {
+            connection: c.state.clone(),
+            me: c.me,
+            is_host: c.is_host,
+            room: c.room.clone(),
+            playlist: c.playlist.clone(),
+            playback: c.playback.clone(),
+            progress: c.progress.clone(),
+            library: c.library.clone(),
+            invite_token: c.invite_token.clone(),
+            server_folders: c.server_folders.clone(),
+            chat_history: c.chat_history.clone(),
+            player_open: self.player.is_open(),
+            link_question: self.link_question(),
+            local: self.local.clone(),
+            server_offset_ms: c.clock_offset,
+            player_position_ms: self.loaded_media().map(|m| m.position(now_ms)),
+            undo_seek: self.follow.undo.clone(),
+        }
+    }
+
+    fn on_command(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::Connect { address, nickname } => self.connect(&address, nickname),
+            UiCommand::BecomeHostConnect { listen, host_token, nickname, pin } => {
+                self.connect_as_host(listen, host_token, nickname, pin)
+            }
+            UiCommand::Disconnect => self.disconnect(),
+            UiCommand::Play
+            | UiCommand::Pause
+            | UiCommand::SetSpeed(_)
+            | UiCommand::PlaylistAdd(_)
+            | UiCommand::PlaylistRemove(_)
+            | UiCommand::PlaylistMove { .. }
+            | UiCommand::PlaylistSelect(_)
+            | UiCommand::PlaylistShuffle
+            | UiCommand::SetWatched(..)
+            | UiCommand::SetRepeat(_)
+            | UiCommand::Chat(_)
+            | UiCommand::SetLagPolicy(_)
+            | UiCommand::SetReadyCheck(_)
+            | UiCommand::SetReady(_)
+            | UiCommand::SetControlMode(_)
+            | UiCommand::SetCanControl(..)
+            | UiCommand::Kick(_)
+            | UiCommand::RotateInvite
+            | UiCommand::AddServerFolder { .. }
+            | UiCommand::RemoveServerFolder { .. }
+            | UiCommand::RescanLibrary
+            | UiCommand::StartWithoutWaiting => self.on_request_command(cmd),
+            UiCommand::OpenPlayer => self.open_player(),
+            UiCommand::RestartPlayer => self.restart_player(),
+            UiCommand::ChooseLocalFile { item_id, path } => self.choose_local_file(item_id, path),
+            UiCommand::AllowLink(id) => self.allow_link(id),
+            UiCommand::SkipLink(id) => self.skip_link(id),
+            UiCommand::SetTrustedSites(sites) => self.set_trusted_sites(sites),
+            UiCommand::ClearCache => self.clear_cache(),
+            UiCommand::SetMediaFolders(folders) => self.set_media_folders(folders),
+            UiCommand::SetMode(mode) => self.set_mode(mode),
+            UiCommand::Seek(position_ms) => {
+                self.seek_room(position_ms);
+            }
+            UiCommand::SetCatchUp(catch_up) => self.settings.catch_up = catch_up,
+            UiCommand::SetOffset(offset_ms) => self.settings.offset_ms = offset_ms,
+            UiCommand::UndoSeek => self.undo_seek(),
+            UiCommand::SetTrackLanguages(languages) => self.settings.languages = languages,
+        }
+    }
+
+    // Hooks the player, item and sync parts fill in.
+
+    fn current_item_id(&self) -> Option<sppy_proto::ItemId> {
+        self.conn.playback.as_ref().and_then(|p| p.item_id)
+    }
+
+    pub(crate) fn on_joined(&mut self) {
+        self.player_on_joined();
+        self.items_on_joined();
+    }
+
+    pub(crate) fn on_playback_changed(&mut self) {
+        self.follow_on_playback();
+        self.apply_playback();
+        self.follow_room();
+    }
+
+    pub(crate) fn on_playlist_changed(&mut self) {
+        self.items_on_playlist_changed();
+    }
+
+    fn on_tick(&mut self) {
+        self.items_on_tick();
+        self.follow_on_tick();
+    }
+
+    pub(crate) fn on_item_left(&mut self) {
+        self.follow_on_item_left();
+    }
+    pub(crate) fn on_load_issued(&mut self) {
+        self.follow_on_load_issued();
+    }
+    pub(crate) fn on_player_event(&mut self, ev: sppy_player_types::PlayerEvent) {
+        self.follow_before_event(&ev);
+        self.on_media_event(&ev);
+        self.follow_event(&ev);
+    }
+    pub(crate) fn player_command_failed(&mut self, cmd: &sppy_player_types::PlayerCmd) {
+        self.follow_command_failed(cmd);
+    }
+    pub(crate) fn on_room_changed(&mut self) {
+        self.reassert_status();
+    }
+    pub(crate) fn on_denied(&mut self, req: sppy_proto::ReqId) {
+        self.follow_on_denied(req);
+    }
+    pub(crate) fn offer_undo(
+        &mut self,
+        actor: Option<sppy_proto::ParticipantId>,
+        from_ms: u64,
+        to_ms: u64,
+    ) {
+        self.follow_offer_undo(actor, from_ms, to_ms);
+    }
+}

@@ -80,7 +80,6 @@ fn playback(item: u64) -> PlaybackState {
         paused: false,
         speed: 1e300,
         hold: None,
-        seq: u64::MAX,
         cause: None,
     }
 }
@@ -93,7 +92,6 @@ fn script() -> Vec<(&'static str, Message)> {
             from: ParticipantId(2),
             nickname: "host".into(),
             text: t,
-            at_server_ms: 0,
         })))
     };
     let mut steps = vec![
@@ -192,8 +190,6 @@ async fn treat(
     let welcome = Welcome {
         participant_id: ParticipantId(1),
         session_token: "../token?&#".into(),
-        is_host: true,
-        server_time_ms: u64::MAX,
         room: room(),
         playlist: playlist(),
         playback: playback(1),

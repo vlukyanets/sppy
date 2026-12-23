@@ -13,6 +13,7 @@ sppy-proto.workspace = true
 sppy-sync.workspace = true
 sppy-common.workspace = true
 sppy-player.workspace = true
+sppy-client-machine.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true

@@ -22,27 +22,7 @@ pub const DEFAULT_BACKOFF: [Duration; 5] = [
 /// Spec §5.3: progress is reported at most once per second.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(1000);
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct DownloadJob {
-    pub file_id: FileId,
-    pub url: String,
-    /// Final location; data goes to `<dest>.part` until complete.
-    pub dest: PathBuf,
-    /// `(url, path)` of subtitles fetched after the video (best effort).
-    pub subs: Vec<(String, PathBuf)>,
-    /// The size the fingerprint promises: a server announcing another size is refused.
-    pub total_hint: Option<u64>,
-    /// The fingerprint's hash: the finished file must have it.
-    pub hash: Option<String>,
-    /// The cache limit: the file and its subtitles together may not take more.
-    pub max_bytes: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Priority {
-    Current,
-    Prefetch,
-}
+pub use sppy_client_machine::io::{DownloadJob, Priority};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadEvent {

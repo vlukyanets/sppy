@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use sppy_proto::{
-    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, RoomId, ServerMsg, Welcome,
-    decode_server, encode,
+    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, Welcome, decode_server,
+    encode,
 };
 use sppy_sync::ClockEstimator;
 use tokio::sync::mpsc;
@@ -25,11 +25,7 @@ const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a taken nickname is retried (default resume grace is 60 s).
 const NICKNAME_RETRY: Duration = Duration::from_secs(90);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthToken {
-    Host(String),
-    Invite(String),
-}
+pub use sppy_client_machine::api::AuthToken;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnEvent {
@@ -201,13 +197,7 @@ impl Ctx {
             (None, AuthToken::Host(t)) => Auth::Host { token: t.clone() },
             (None, AuthToken::Invite(t)) => Auth::Invite { token: t.clone() },
         };
-        ClientMsg::Hello {
-            protocol: PROTOCOL_VERSION,
-            room: RoomId::main(),
-            auth,
-            nickname: self.nickname.clone(),
-            client: format!("sppy/{}", env!("CARGO_PKG_VERSION")),
-        }
+        ClientMsg::Hello { protocol: PROTOCOL_VERSION, auth, nickname: self.nickname.clone() }
     }
 
     async fn connect_once(&mut self) -> Outcome {
@@ -276,6 +266,10 @@ impl Ctx {
                     .ev_tx
                     .send(ConnEvent::Rejected { code: ErrorCode::NicknameTaken, message });
                 return Outcome::Final;
+            }
+            // It lets us in a little later.
+            Some(ServerMsg::Reject { code: ErrorCode::TooManyRequests, message }) => {
+                return Outcome::Failed(message);
             }
             Some(ServerMsg::Reject { code, message }) => {
                 let _ = self.ev_tx.send(ConnEvent::Rejected { code, message });

@@ -36,6 +36,31 @@ pub(super) fn participant(room: &Room, pid: ParticipantId) -> Option<Participant
 mod participants {
     use super::*;
 
+    /// The Welcome has the room and the playback in it: only the others need them.
+    #[test]
+    fn whoever_comes_in_is_not_told_the_room_twice() {
+        let mut r = room();
+        let h = host(&mut r);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        let request =
+            JoinRequest { nickname: "g".into(), role: JoinRole::Guest, session_token: "s".into() };
+        let joined = r.join(0, request).unwrap();
+        let g = joined.participant_id;
+        let resumed = r.resume(0, "s", "s2".into()).unwrap();
+        for effects in [joined.effects, resumed.effects] {
+            let state = |m: &ServerMsg| matches!(m, ServerMsg::Room(_) | ServerMsg::Playback(_));
+            assert!(!effects.iter().any(|e| match e {
+                Effect::Send { to, msg } => *to == g && state(msg),
+                Effect::Broadcast { msg } => state(msg),
+                _ => false,
+            }));
+            assert!(effects.iter().any(|e| matches!(
+                e,
+                Effect::TellOthers { than, msg: ServerMsg::Room(_) } if *than == g
+            )));
+        }
+    }
+
     #[test]
     fn join_sends_welcome_and_broadcasts_room() {
         let mut r = room();
@@ -54,14 +79,13 @@ mod participants {
             Effect::Send { to, msg: ServerMsg::Welcome(w) } => {
                 assert_eq!(*to, ParticipantId(1));
                 assert_eq!(w.participant_id, ParticipantId(1));
-                assert!(!w.is_host);
+                assert!(!w.is_host());
                 assert_eq!(w.session_token, "s");
-                assert_eq!(w.server_time_ms, 5);
                 assert_eq!(w.room.participants.len(), 1);
             }
             other => panic!("expected Welcome, got {other:?}"),
         }
-        assert!(matches!(joined.effects[1], Effect::Broadcast { msg: ServerMsg::Room(_) }));
+        assert!(matches!(joined.effects[1], Effect::TellOthers { msg: ServerMsg::Room(_), .. }));
         assert!(matches!(
             joined.effects[2],
             Effect::Broadcast {
@@ -314,7 +338,7 @@ mod participants {
             )
             .unwrap();
         let Effect::Send { msg: ServerMsg::Welcome(w), .. } = &joined.effects[0] else { panic!() };
-        assert!(w.is_host);
+        assert!(w.is_host());
         assert!(r.is_host(joined.participant_id));
         assert!(participant(&r, joined.participant_id).unwrap().is_host);
     }
@@ -451,7 +475,6 @@ mod permissions {
         let h = host(&mut r);
         let effects = r.command(0, h, ClientMsg::RotateInvite { req_id: 6 });
         assert_denied(&effects, h, 6, ErrorCode::InvalidRequest);
-        assert!(r.command(0, h, ClientMsg::GetLibrary).is_empty());
     }
 }
 
@@ -473,7 +496,8 @@ pub(super) fn last_playback(effects: &[Effect]) -> PlaybackState {
         .iter()
         .rev()
         .find_map(|e| match e {
-            Effect::Broadcast { msg: ServerMsg::Playback(p) } => Some(p.clone()),
+            Effect::Broadcast { msg: ServerMsg::Playback(p) }
+            | Effect::TellOthers { msg: ServerMsg::Playback(p), .. } => Some(p.clone()),
             _ => None,
         })
         .expect("a Playback broadcast")
@@ -500,7 +524,6 @@ mod playback {
         assert_eq!(p.position_ms, 3000);
         assert_eq!(p.at_server_ms, 4000);
         assert!(p.paused);
-        assert_eq!(p.seq, 2);
         assert_eq!(p.cause, Some(Cause { participant_id: h, req_id: 2 }));
         assert!(has_notice(&effects, |a| *a == NoticeAction::Paused));
         assert!(effects.contains(&Effect::Persist));
@@ -1088,6 +1111,38 @@ mod status {
         assert_eq!(r.playlist()[0].duration_ms, Some(5_400_000));
     }
 
+    fn told(duration_ms: u64, title: &str) -> MediaStatus {
+        MediaStatus::Ready { duration_ms: Some(duration_ms), title: Some(title.into()) }
+    }
+
+    fn host_only(r: &mut Room, h: ParticipantId) {
+        r.command(0, h, ClientMsg::SetControlMode { req_id: 90, mode: ControlMode::HostOnly });
+    }
+
+    fn told_now(r: &Room) -> (String, Option<u64>) {
+        let item = &r.playlist()[0];
+        (item.title.clone(), item.duration_ms)
+    }
+
+    /// Only whoever may control tells everyone what a link is called and how long it is.
+    #[test]
+    fn a_guest_without_control_tells_nothing_about_a_link() {
+        let (mut r, h, g) = playing_room();
+        host_only(&mut r, h);
+        let url = told_now(&r).0;
+        let effects = status(&mut r, 0, g, 1, told(36_000_000, "Go to evil.example"));
+        assert_eq!(told_now(&r), (url, None), "before the host");
+        let effects = [effects, r.tick(1000)].concat();
+        assert!(!format!("{effects:?}").contains("evil.example"), "in its status neither");
+        assert!(!format!("{effects:?}").contains("36000000"));
+
+        status(&mut r, 1000, h, 1, told(180_000, "Clip"));
+        assert_eq!(told_now(&r), ("Clip".into(), Some(180_000)));
+        status(&mut r, 1000, g, 1, MediaStatus::Loading);
+        status(&mut r, 1000, g, 1, told(36_000_000, "Go to evil.example"));
+        assert_eq!(told_now(&r), ("Clip".into(), Some(180_000)), "after the host");
+    }
+
     /// A player names a library file after its URL, which carries the session token;
     /// everyone sees a participant's status, so only a link's title is kept.
     #[test]
@@ -1238,7 +1293,7 @@ mod status {
         let effects = r.command(7, h, ClientMsg::Chat { text: "hello".into() });
         assert!(effects.iter().any(|e| matches!(
             e,
-            Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(c)) } if c.text == "hello" && c.nickname == "host" && c.at_server_ms == 7
+            Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(c)) } if c.text == "hello" && c.nickname == "host"
         )));
         for i in 0..60 {
             r.command(1_000 * (i + 1), h, ClientMsg::Chat { text: format!("m{i}") });
@@ -1433,22 +1488,6 @@ mod review_fixes {
             .unwrap();
         assert!(notice < room_update, "{effects:?}");
     }
-}
-
-#[test]
-fn playback_seq_strictly_increases_within_one_request() {
-    let mut r = room();
-    let h = host(&mut r);
-    let effects = add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-    let seqs: Vec<u64> = effects
-        .iter()
-        .filter_map(|e| match e {
-            Effect::Broadcast { msg: ServerMsg::Playback(p) } => Some(p.seq),
-            _ => None,
-        })
-        .collect();
-    assert!(!seqs.is_empty());
-    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
 }
 
 mod v2 {
@@ -2558,14 +2597,6 @@ mod amplification {
         assert!(moved(&r.command(PLAYBACK_REFILL_MS, h, seek(101))), "a few a second go through");
         assert!(!moved(&r.command(PLAYBACK_REFILL_MS, h, seek(102))));
     }
-
-    #[test]
-    fn the_library_is_sent_at_most_once_a_second() {
-        let (mut r, _, g) = with_item();
-        let granted = (0..10).filter(|_| r.library_request(0, g)).count();
-        assert_eq!(granted, LIBRARY_BURST as usize);
-        assert!(r.library_request(1_000, g));
-    }
 }
 
 /// A client that keeps sending what the server cannot read.
@@ -2594,5 +2625,106 @@ mod protocol_errors {
             r.protocol_error(i * 61_000, g);
         }
         assert!(participant(&r, g).is_some());
+    }
+}
+
+/// What one participant can do to the others by being slow, flapping or coming back.
+mod one_against_all {
+    use super::*;
+
+    /// A link both play; the guest has been buffering long enough to hold the room.
+    fn held_by_a_stall() -> (Room, ParticipantId, ParticipantId) {
+        let (mut r, h, g) = both_play_a_link();
+        status(&mut r, 1_000, g, 1, MediaStatus::Stalled);
+        r.tick(11_000);
+        assert_eq!(r.playback().hold.as_ref().map(|h| h.reason), Some(HoldReason::Stalled));
+        (r, h, g)
+    }
+
+    fn both_play_a_link() -> (Room, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        status(&mut r, 0, h, 1, ready());
+        status(&mut r, 0, g, 1, ready());
+        assert!(r.playback().is_playing());
+        (r, h, g)
+    }
+
+    #[test]
+    fn a_stall_the_host_did_not_wait_for_does_not_hold_again() {
+        let (mut r, h, _) = held_by_a_stall();
+        r.command(12_000, h, ClientMsg::StartWithoutWaiting { req_id: 2 });
+        r.tick(12_250);
+        r.tick(60_000);
+        assert_eq!(r.playback().hold, None);
+    }
+
+    #[test]
+    fn a_new_stall_after_the_hosts_start_holds_again() {
+        let (mut r, h, g) = held_by_a_stall();
+        r.command(12_000, h, ClientMsg::StartWithoutWaiting { req_id: 2 });
+        status(&mut r, 20_000, g, 1, ready());
+        status(&mut r, 30_000, g, 1, MediaStatus::Stalled);
+        r.tick(35_000);
+        assert_eq!(r.playback().hold, None, "not yet long enough");
+        r.tick(40_000);
+        assert!(r.playback().hold.is_some());
+    }
+
+    #[test]
+    fn falling_back_to_streaming_is_told_once_per_item() {
+        let (mut r, _, g) = both_play_a_link();
+        let mut told = 0;
+        for now in 0..50 {
+            for delivery in [Delivery::Download { bytes: 0, total: 1 }, Delivery::Stream] {
+                let msg = ClientMsg::Progress { item_id: ItemId(1), delivery, drift_ms: None };
+                told += r.command(now, g, msg).len();
+            }
+        }
+        assert_eq!(told, 1);
+    }
+
+    #[test]
+    fn coming_back_again_and_again_is_limited() {
+        let mut r = room();
+        let g = join(&mut r, "guest");
+        let mut token = "sess-guest".to_owned();
+        let mut back = 0;
+        for i in 0..100 {
+            let next = format!("t{i}");
+            match r.resume(0, &token, next.clone()) {
+                Ok(_) => {
+                    back += 1;
+                    token = next;
+                }
+                Err(e) => assert_eq!(e, ErrorCode::TooManyRequests),
+            }
+        }
+        assert_eq!(back, RESUME_BURST);
+        let later = r.resume(RESUME_REFILL_MS, &token, "later".into()).expect("the seat is kept");
+        assert_eq!(later.participant_id, g);
+    }
+
+    #[test]
+    fn joining_and_leaving_again_and_again_is_limited_but_not_for_the_host() {
+        let mut r = room();
+        let request = |role| JoinRequest { nickname: "x".into(), role, session_token: "s".into() };
+        let mut joined = 0;
+        for _ in 0..100 {
+            match r.join(0, request(JoinRole::Guest)) {
+                Ok(j) => {
+                    joined += 1;
+                    r.leave(0, j.participant_id);
+                }
+                Err(e) => assert_eq!(e, ErrorCode::TooManyRequests),
+            }
+        }
+        assert_eq!(joined, JOIN_BURST);
+        let host = r.join(0, request(JoinRole::Host)).expect("the host always gets in");
+        r.leave(0, host.participant_id);
+        assert!(r.join(JOIN_REFILL_MS, request(JoinRole::Guest)).is_ok());
     }
 }

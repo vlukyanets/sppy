@@ -110,7 +110,6 @@ async fn the_library_is_shared_but_only_the_admin_changes_folders() {
     };
     let server = start_server(dir.path(), cfg).await;
     let (mut room_host, _) = TestClient::join(server.local_addr, host(&movies), "rh").await;
-    room_host.send(ClientMsg::GetLibrary).await;
     let lib = room_host.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await;
     assert!(matches!(lib, ServerMsg::Library { roots } if !roots.is_empty()), "shared library");
 
@@ -221,5 +220,77 @@ async fn a_room_removed_while_the_server_runs_closes_at_once() {
     let (_c, w) = TestClient::join(addr, invite(&again), "cid").await;
     assert_eq!(w.room.room_id, RoomId("movies".into()));
     assert!(w.playlist.is_empty(), "a new room");
+    server.shutdown().await;
+}
+
+/// One movie shared; fingerprints are hashed only much later, so that no scan's own
+/// `Library` can stand in for the one a join must bring.
+fn with_a_movie(media: &std::path::Path) -> ServerConfig {
+    std::fs::write(media.join("Movie.mkv"), b"x").unwrap();
+    ServerConfig {
+        media: vec![MediaRoot { name: "Movies".into(), path: media.to_path_buf() }],
+        hash_delay_ms: 600_000,
+        ..test_config()
+    }
+}
+
+/// The kinds of the messages that carry state, in the order they came, up to the library.
+async fn state_until_library(c: &mut TestClient) -> Vec<&'static str> {
+    let mut kinds = Vec::new();
+    loop {
+        let kind = match c.recv().await {
+            ServerMsg::InviteToken { .. } => "InviteToken",
+            ServerMsg::MediaFolders { .. } => "MediaFolders",
+            ServerMsg::Library { .. } => "Library",
+            _ => continue,
+        };
+        kinds.push(kind);
+        if kind == "Library" {
+            return kinds;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_guest_gets_the_library_right_after_the_welcome() {
+    let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = start_server(dir.path(), with_a_movie(media.path())).await;
+    let (mut c, _) =
+        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "ann")
+            .await;
+    let ServerMsg::Library { roots } =
+        c.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await
+    else {
+        unreachable!()
+    };
+    assert!(matches!(&roots[..], [LibraryNode::Dir { name, .. }] if name == "Movies"), "{roots:?}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_host_gets_its_state_in_a_fixed_order() {
+    let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = start_server(dir.path(), with_a_movie(media.path())).await;
+    let tokens = sppy_server::tokens::load(dir.path()).unwrap().expect("tokens");
+    let (mut c, _) = TestClient::join(server.local_addr, host(&tokens), "ann").await;
+    assert_eq!(state_until_library(&mut c).await, ["InviteToken", "MediaFolders", "Library"]);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_resumed_participant_gets_the_library_again() {
+    let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = start_server(dir.path(), with_a_movie(media.path())).await;
+    let (c, w) =
+        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "ann")
+            .await;
+    drop(c);
+    let (mut again, _) = TestClient::join(
+        server.local_addr,
+        Auth::Resume { session_token: w.session_token.clone() },
+        "ann",
+    )
+    .await;
+    assert_eq!(state_until_library(&mut again).await, ["Library"]);
     server.shutdown().await;
 }

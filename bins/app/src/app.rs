@@ -35,7 +35,6 @@ pub struct UiState {
     pub library_query: String,
     pub last_error: Option<String>,
     pub url: String,
-    pub library_requested: bool,
     pub chat: String,
     pub chat_seeded_for: Option<sppy_proto::ParticipantId>,
     pub settings_open: bool,
@@ -164,7 +163,6 @@ impl SppyApp {
             library_query: String::new(),
             last_error: None,
             url: String::new(),
-            library_requested: false,
             chat: String::new(),
             chat_seeded_for: None,
             settings_open: false,
@@ -575,7 +573,6 @@ impl eframe::App for SppyApp {
         ui::updates::confirm_dialog(self, &ctx);
         ui::about::licenses_window(self, &ctx);
         if snap.room.is_none() {
-            self.ui.library_requested = false;
             let content = ui::theme::content_frame(ui);
             egui::CentralPanel::default().frame(content).show(ui, |ui| {
                 ui::banners(self, ui, &snap);

@@ -1,0 +1,417 @@
+//! Keeping the loaded item in step with the room: following it (speed, jumps, play and
+//! pause), taking the user's own actions to it, and the undo of someone's jump.
+
+use sppy_player_types::{PlayerCmd, PlayerEvent};
+use sppy_proto::{ClientMsg, LagPolicy, ParticipantId, ReqId};
+use sppy_sync::{
+    CatchUp, Classified, Correction, DriftController, EchoFilter, Observed, PendingOp, RawEvent,
+    SyncParams, Target, UserAction,
+};
+
+use crate::ClientMachine;
+use crate::api::UndoSeek;
+use crate::item::Media;
+use crate::notice::{nickname, waiting_line};
+
+const ECHO_TIMEOUT_MS: u64 = 1000;
+/// After a user action, leave the player alone until the server answers (or this long).
+const AWAIT_REPLY_MS: u64 = 2000;
+/// A jump we did not cause gets this long to land before the player is corrected.
+const FOREIGN_JUMP_GRACE_MS: u64 = 1500;
+/// The drift goes to the room at most this often.
+const DRIFT_REPORT_MS: u64 = 1000;
+/// How long the room's last jump can be taken back.
+const UNDO_WINDOW_MS: u64 = 30_000;
+/// A seek key held down moves the player many times a second: the room gets the latest of
+/// those seeks at most this often, as the server refuses more than a few a second.
+const SEEK_EVERY_MS: u64 = 250;
+
+#[derive(Debug)]
+pub(crate) struct Follow {
+    echo: EchoFilter,
+    controller: DriftController,
+    /// A request of mine the room has not answered yet, and until when it is waited for.
+    awaiting: Option<(ReqId, u64)>,
+    /// When the room was last asked to seek ([`SEEK_EVERY_MS`]).
+    last_seek_ms: Option<u64>,
+    /// A seek that came sooner than that: sent on a later tick, unless replaced.
+    held_seek: Option<u64>,
+    pub undo: Option<UndoSeek>,
+    /// When the jump in `undo` happened.
+    undo_since: u64,
+    /// I took a jump back to this position: its own notice offers no undo.
+    undoing: Option<u64>,
+}
+
+impl Follow {
+    pub fn new(params: &SyncParams) -> Follow {
+        Follow {
+            echo: EchoFilter::new(ECHO_TIMEOUT_MS),
+            controller: DriftController::new(params.clone()),
+            awaiting: None,
+            last_seek_ms: None,
+            held_seek: None,
+            undo: None,
+            undo_since: 0,
+            undoing: None,
+        }
+    }
+}
+
+impl Media {
+    /// Where the player is now, from its last report: players report no position while
+    /// they stand still.
+    pub(crate) fn position(&self, now: u64) -> u64 {
+        if self.paused || self.buffering {
+            self.pos_ms
+        } else {
+            self.pos_ms + (now.saturating_sub(self.pos_at_ms) as f64 * self.speed).round() as u64
+        }
+    }
+
+    /// Take the position as it is now, before the player starts or stops moving or changes
+    /// speed.
+    fn hold_position(&mut self, now: u64) {
+        self.pos_ms = self.position(now);
+        self.pos_at_ms = now;
+    }
+}
+
+impl ClientMachine {
+    /// Where my player is now, if it has the item.
+    pub(crate) fn player_position(&self) -> Option<u64> {
+        self.loaded_media().map(|m| m.position(self.now))
+    }
+
+    /// A new player starts with nothing to echo and nothing to settle.
+    pub(crate) fn follow_on_player_opened(&mut self) {
+        self.follow.echo = EchoFilter::new(ECHO_TIMEOUT_MS);
+        self.follow.controller = DriftController::new(self.settings.sync.clone());
+    }
+
+    pub(crate) fn follow_on_load_issued(&mut self) {
+        self.follow.echo.issued(self.now, PendingOp::Load);
+    }
+
+    pub(crate) fn follow_on_item_left(&mut self) {
+        self.follow.held_seek = None;
+    }
+
+    /// Before an event that starts, stops or changes how the player moves, take its
+    /// position as it is: before the item's own handling of the event.
+    pub(crate) fn follow_before_event(&mut self, ev: &PlayerEvent) {
+        let now = self.now;
+        if let PlayerEvent::Pause(_) | PlayerEvent::Speed(_) | PlayerEvent::Buffering(_) = ev
+            && let Some(m) = self.media_mut()
+        {
+            m.hold_position(now);
+        }
+    }
+
+    /// Position reports and what the user did in the player: after the item's own handling.
+    pub(crate) fn follow_event(&mut self, ev: &PlayerEvent) {
+        let now = self.now;
+        let threshold = self.settings.sync.seek_threshold_ms;
+        let seek_pending = self.follow.echo.seek_pending(now);
+        let loaded = self.loaded_media().is_some();
+        let Some(m) = self.media_mut() else { return };
+        let raw = match *ev {
+            PlayerEvent::TimePos(ms) => {
+                if loaded && ms.abs_diff(m.position(now)) > threshold && !seek_pending {
+                    m.foreign_jump_until = now + FOREIGN_JUMP_GRACE_MS;
+                }
+                m.pos_ms = ms;
+                m.pos_at_ms = now;
+                return;
+            }
+            PlayerEvent::Pause(paused) => {
+                m.paused = paused;
+                RawEvent::Pause(paused)
+            }
+            PlayerEvent::Seeked { position_ms } => {
+                m.foreign_jump_until = 0;
+                m.pos_ms = position_ms;
+                m.pos_at_ms = now;
+                RawEvent::Seeked { position_ms }
+            }
+            PlayerEvent::Speed(speed) => {
+                m.speed = speed;
+                RawEvent::Speed(speed)
+            }
+            PlayerEvent::FileLoaded { .. } => {
+                m.pos_ms = 0;
+                m.pos_at_ms = now;
+                self.follow.echo.load_finished();
+                self.follow.controller.reset_settle(now);
+                return;
+            }
+            _ => return,
+        };
+        if loaded {
+            self.classify(raw);
+        }
+    }
+
+    /// The configured way of catching up, as far as the player can do it.
+    fn catch_up(&self) -> CatchUp {
+        match self.settings.catch_up {
+            CatchUp::Speed if self.player.capabilities().is_some_and(|c| !c.speed) => {
+                CatchUp::Jumps
+            }
+            other => other,
+        }
+    }
+
+    fn classify(&mut self, ev: RawEvent) {
+        // A player left alone neither follows the room nor steers it.
+        if self.settings.catch_up == CatchUp::Off {
+            return;
+        }
+        let now = self.now;
+        let Some(position_ms) = self.player_position() else { return };
+        match self.follow.echo.observe(now, ev, position_ms) {
+            Classified::Ours => {
+                if let RawEvent::Seeked { position_ms } = ev
+                    && let Some(target) = self.target()
+                {
+                    self.follow.controller.seek_landed(&target, position_ms);
+                }
+            }
+            Classified::Ignored => {}
+            // Waiting at the start for a negative offset, the player is kept paused: a
+            // Play there would tell the room the player's 0:00, which is the rest of the
+            // offset ahead of the room. It is paused again on the next tick.
+            Classified::User(UserAction::Play { .. }) if self.waiting_for_offset() => {}
+            Classified::User(action) => self.user_action(action),
+            Classified::RevertSpeed => {
+                let room_speed = self.conn.playback.as_ref().map_or(1.0, |p| p.speed);
+                let speed = self.follow.controller.desired_speed(room_speed);
+                self.follow.echo.issued(now, PendingOp::Speed(speed));
+                self.player_cmd(PlayerCmd::SetSpeed(speed));
+            }
+        }
+    }
+
+    /// The user played, paused or jumped in the player: the room does it for everyone.
+    fn user_action(&mut self, action: UserAction) {
+        // The room's timeline, not my shifted one.
+        let offset = self.settings.offset_ms;
+        let room = |p| sppy_sync::room_position(p, offset);
+        let req = match action {
+            UserAction::Pause { position_ms } => {
+                // It carries the position: a seek held back is no longer needed.
+                self.follow.held_seek = None;
+                let position_ms = Some(room(position_ms));
+                Some(self.request(|req_id| ClientMsg::Pause { req_id, position_ms }))
+            }
+            UserAction::Play { position_ms } => {
+                // The room may be waiting for someone: playing locally would just be
+                // undone, so say why.
+                if let Some(text) = self.waiting_text() {
+                    self.osd(&text);
+                }
+                self.follow.held_seek = None;
+                let position_ms = Some(room(position_ms));
+                Some(self.request(|req_id| ClientMsg::Play { req_id, position_ms }))
+            }
+            UserAction::Seek { position_ms } => self.seek_room(room(position_ms)),
+        };
+        if let Some(req) = req {
+            self.follow.awaiting = Some((req, self.now + AWAIT_REPLY_MS));
+        }
+    }
+
+    /// Asks the room to seek, unless it was asked less than [`SEEK_EVERY_MS`] ago: then the
+    /// position is held for a later tick, and a newer seek replaces it.
+    pub(crate) fn seek_room(&mut self, position_ms: u64) -> Option<ReqId> {
+        let now = self.now;
+        if self.follow.last_seek_ms.is_some_and(|t| now.saturating_sub(t) < SEEK_EVERY_MS) {
+            self.follow.held_seek = Some(position_ms);
+            return None;
+        }
+        self.follow.held_seek = None;
+        self.follow.last_seek_ms = Some(now);
+        Some(self.request(|req_id| ClientMsg::Seek { req_id, position_ms }))
+    }
+
+    /// "Waiting for alice, bob" while the server holds the room.
+    fn waiting_text(&self) -> Option<String> {
+        let hold = self.conn.playback.as_ref()?.hold.as_ref()?;
+        let room = self.conn.room.as_ref()?;
+        Some(waiting_line(hold, room, &self.conn.progress, self.conn.me))
+    }
+
+    /// The room plays, but not yet as far in as my negative offset: my player waits at
+    /// the start of the item.
+    fn waiting_for_offset(&self) -> bool {
+        self.settings.offset_ms < 0
+            && self.conn.playback.as_ref().is_some_and(|pb| pb.is_playing())
+            && self.target().is_some_and(|t| !t.playing)
+    }
+
+    /// Where my player should be now, for the item it has: the room's position shifted by
+    /// my offset.
+    fn target(&self) -> Option<Target> {
+        let pb = self.conn.playback.as_ref()?;
+        if pb.item_id.is_none() || pb.item_id != self.loaded_item() {
+            return None;
+        }
+        let now_server = self.conn.server_ms(self.now)?;
+        let room = Target {
+            position_ms: pb.expected_position_ms(now_server),
+            playing: pb.is_playing(),
+            room_speed: pb.speed,
+        };
+        Some(sppy_sync::player_target(room, self.settings.offset_ms))
+    }
+
+    /// The room's state changed: an answer to my request lets the player follow again.
+    pub(crate) fn follow_on_playback(&mut self) {
+        if let (Some((req, _)), Some(pb)) = (self.follow.awaiting, &self.conn.playback)
+            && let Some(cause) = pb.cause
+            && Some(cause.participant_id) == self.conn.me
+            && cause.req_id == req
+        {
+            self.follow.awaiting = None;
+        }
+        self.expire_undo();
+    }
+
+    pub(crate) fn follow_on_denied(&mut self, req: ReqId) {
+        if self.follow.awaiting.is_some_and(|(r, _)| r == req) {
+            self.follow.awaiting = None;
+        }
+    }
+
+    /// A command that never ran leaves no echo to wait for.
+    pub(crate) fn follow_command_failed(&mut self, cmd: &PlayerCmd) {
+        let op = match *cmd {
+            PlayerCmd::Load { .. } => PendingOp::Load,
+            PlayerCmd::Play => PendingOp::Pause(false),
+            PlayerCmd::Pause => PendingOp::Pause(true),
+            PlayerCmd::Seek(target_ms) => PendingOp::Seek { target_ms },
+            PlayerCmd::SetSpeed(speed) => PendingOp::Speed(speed),
+            PlayerCmd::SetTrackLanguages(_) | PlayerCmd::Osd { .. } => return,
+        };
+        self.follow.echo.withdraw(op);
+    }
+
+    pub(crate) fn follow_on_tick(&mut self) {
+        self.expire_undo();
+        let now = self.now;
+        if let Some(position_ms) = self.follow.held_seek
+            && let Some(req) = self.seek_room(position_ms)
+        {
+            self.follow.awaiting = Some((req, now + AWAIT_REPLY_MS));
+        }
+        if self.follow.awaiting.is_some_and(|(_, deadline)| now > deadline) {
+            self.follow.awaiting = None;
+        }
+        self.follow_room();
+    }
+
+    /// Bring the player to where the room is: on every tick, and at once when the room
+    /// starts, stops or jumps, as a start that waits for the next tick is up to a tick late.
+    pub(crate) fn follow_room(&mut self) {
+        let now = self.now;
+        if self.follow.awaiting.is_some()
+            // The player is where the user took it, not yet where the room is.
+            || self.follow.held_seek.is_some()
+            || !self.player.is_open()
+        {
+            return;
+        }
+        let Some(m) = self.loaded_media() else { return };
+        // The player cannot move while buffering; long stalls are the server's business.
+        if now < m.foreign_jump_until || m.buffering {
+            return;
+        }
+        let observed = Observed { position_ms: m.position(now), paused: m.paused, speed: m.speed };
+        let (delivery, last_report) = (m.delivery.clone(), m.last_drift_report_ms);
+        let Some(target) = self.target() else { return };
+        let catch_up = self.catch_up();
+        self.follow.controller.set_catch_up(catch_up);
+        let waits =
+            self.conn.room.as_ref().is_some_and(|r| r.lag_policy == LagPolicy::FollowSlowest);
+        self.follow.controller.set_room_comes_back(waits.then_some(sppy_proto::FOLLOW_SLOWEST_MS));
+        // A player left alone is no measure for the room.
+        if catch_up != CatchUp::Off
+            && target.playing
+            && now.saturating_sub(last_report) >= DRIFT_REPORT_MS
+            && let Some(item_id) = self.loaded_item()
+        {
+            if let Some(m) = self.media_mut() {
+                m.last_drift_report_ms = now;
+            }
+            let drift_ms = Some(sppy_sync::difference_ms(observed.position_ms, target.position_ms));
+            self.send(ClientMsg::Progress { item_id, delivery, drift_ms });
+        }
+        for c in self.follow.controller.update(now, &target, &observed) {
+            self.apply_correction(c);
+        }
+    }
+
+    fn apply_correction(&mut self, c: Correction) {
+        let (op, cmd) = match c {
+            Correction::SetSpeed(speed) => (PendingOp::Speed(speed), PlayerCmd::SetSpeed(speed)),
+            Correction::Seek { position_ms } => {
+                (PendingOp::Seek { target_ms: position_ms }, PlayerCmd::Seek(position_ms))
+            }
+            Correction::Pause => (PendingOp::Pause(true), PlayerCmd::Pause),
+            Correction::Play => (PendingOp::Pause(false), PlayerCmd::Play),
+        };
+        self.follow.echo.issued(self.now, op);
+        self.player_cmd(cmd);
+    }
+
+    /// A jump in the room can be taken back for a while, unless it was my own undo.
+    pub(crate) fn follow_offer_undo(
+        &mut self,
+        actor: Option<ParticipantId>,
+        from_ms: u64,
+        to_ms: u64,
+    ) {
+        let Some(item_id) = self.current_item_id() else { return };
+        if actor.is_some() && actor == self.conn.me && self.follow.undoing.take() == Some(to_ms) {
+            self.follow.undo = None;
+            return;
+        }
+        let by = match (&self.conn.room, actor) {
+            (Some(room), Some(a)) => nickname(room, a),
+            _ => "someone".into(),
+        };
+        self.follow.undo = Some(UndoSeek { item_id, back_to_ms: from_ms, to_ms, by });
+        self.follow.undo_since = self.now;
+    }
+
+    /// An undo is offered for a while, and only on the item it was made on.
+    fn expire_undo(&mut self) {
+        let current = self.current_item_id();
+        let stale = self.follow.undo.as_ref().is_some_and(|u| {
+            Some(u.item_id) != current
+                || self.now.saturating_sub(self.follow.undo_since) > UNDO_WINDOW_MS
+        });
+        if stale {
+            self.follow.undo = None;
+        }
+    }
+
+    pub(crate) fn undo_seek(&mut self) {
+        if let Some(undo) = self.follow.undo.take()
+            && Some(undo.item_id) == self.current_item_id()
+        {
+            self.follow.undoing = Some(undo.back_to_ms);
+            let position_ms = undo.back_to_ms;
+            self.request(|req_id| ClientMsg::Seek { req_id, position_ms });
+        }
+    }
+
+    /// Item ids belong to one server.
+    pub(crate) fn follow_forget_server(&mut self) {
+        self.follow.undo = None;
+        self.follow.undoing = None;
+        self.follow.awaiting = None;
+        self.follow.held_seek = None;
+        self.follow.last_seek_ms = None;
+    }
+}

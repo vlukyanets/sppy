@@ -147,3 +147,9 @@ async fn fake_overlapping_seeks_report_once() {
     .await;
     assert!(more.is_err(), "a superseded seek must not report a second Seeked");
 }
+
+#[test]
+fn player_commands_are_plain_values() {
+    let cmd = sppy_player::PlayerCmd::Seek(1_000);
+    assert_eq!(cmd.clone(), sppy_player::PlayerCmd::Seek(1_000));
+}

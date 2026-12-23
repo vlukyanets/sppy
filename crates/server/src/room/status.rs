@@ -51,10 +51,16 @@ impl Room {
             .playlist
             .iter()
             .any(|i| i.item_id == item_id && matches!(i.source, Source::Url { .. }));
-        if let MediaStatus::Ready { title, .. } = &mut status
-            && !is_link
-        {
-            *title = None;
+        // And only whoever may control tells anything about an item: a guest could name it
+        // for everyone, or make it hours long.
+        let in_control = self.can_control(pid);
+        if let MediaStatus::Ready { title, duration_ms } = &mut status {
+            if !is_link || !in_control {
+                *title = None;
+            }
+            if !in_control {
+                *duration_ms = None;
+            }
         }
         let was_active = self.is_active(pid);
         let Some(m) = self.member_mut(pid) else {
@@ -202,8 +208,11 @@ impl Room {
         if !self.is_host(pid) {
             return self.denied(pid, req_id, ErrorCode::NotHost);
         }
-        if self.playback.hold.take().is_none() {
-            return Vec::new();
+        let Some(hold) = self.playback.hold.take() else { return Vec::new() };
+        // The room goes on without them: the stall it waited for does not hold it again,
+        // only a new one does.
+        for pid in &hold.waiting_for {
+            self.stalled_since.remove(pid);
         }
         self.playback.at_server_ms = now_ms;
         self.playback_changed();
@@ -333,7 +342,9 @@ impl Room {
         self.progress
             .insert(pid, ProgressEntry { participant_id: pid, item_id, delivery, drift_ms });
         self.progress_dirty = true;
-        if fell_back {
+        let first = fell_back
+            && self.member_mut(pid).is_some_and(|m| m.fell_back.replace(item_id) != Some(item_id));
+        if first {
             vec![Self::notice(Some(pid), NoticeAction::DeliveryFellBack { participant_id: pid })]
         } else {
             Vec::new()
@@ -370,12 +381,7 @@ impl Room {
         if !m.chat_rate.try_take(now_ms) {
             return Vec::new();
         }
-        let msg = ChatMessage {
-            from: pid,
-            nickname: m.info.nickname.clone(),
-            text,
-            at_server_ms: now_ms,
-        };
+        let msg = ChatMessage { from: pid, nickname: m.info.nickname.clone(), text };
         self.chat.push_back(msg.clone());
         while self.chat.len() > CHAT_HISTORY {
             self.chat.pop_front();

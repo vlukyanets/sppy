@@ -8,6 +8,7 @@ license.workspace = true
 fake = []
 
 [dependencies]
+sppy-player-types.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tokio.workspace = true

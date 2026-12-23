@@ -41,9 +41,14 @@ const CHANGE_REFILL_MS: u64 = 300;
 /// one per [`PLAYBACK_REFILL_MS`]. Each moves every player in the room.
 pub(crate) const PLAYBACK_BURST: u32 = 10;
 pub(crate) const PLAYBACK_REFILL_MS: u64 = 200;
-/// Library trees a participant may ask for at once; after that one a second.
-pub(crate) const LIBRARY_BURST: u32 = 3;
-const LIBRARY_REFILL_MS: u64 = 1000;
+/// Times a participant may come back (resume) at once; after that once per
+/// [`RESUME_REFILL_MS`]. Each sends it the whole state, the library with it.
+pub(crate) const RESUME_BURST: u32 = 10;
+pub(crate) const RESUME_REFILL_MS: u64 = 2_000;
+/// Guests who may join at once; after that one per [`JOIN_REFILL_MS`]. Counted for the
+/// room, as one who leaves and joins again is a new participant each time.
+pub(crate) const JOIN_BURST: u32 = 20;
+pub(crate) const JOIN_REFILL_MS: u64 = 1_000;
 /// Texts players report (a failure, a link's title) are cut to this many characters.
 pub(crate) const MAX_REPORTED_CHARS: usize = 200;
 /// Messages the server cannot read that cost a participant its place: this many...
@@ -69,9 +74,22 @@ pub struct RoomConfig {
 /// Something the I/O layer must do after the room handled an input.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    Send { to: ParticipantId, msg: ServerMsg },
-    Broadcast { msg: ServerMsg },
-    Close { to: ParticipantId, reason: CloseReason },
+    Send {
+        to: ParticipantId,
+        msg: ServerMsg,
+    },
+    Broadcast {
+        msg: ServerMsg,
+    },
+    /// To everyone but `than`, who has it already.
+    TellOthers {
+        than: ParticipantId,
+        msg: ServerMsg,
+    },
+    Close {
+        to: ParticipantId,
+        reason: CloseReason,
+    },
     Persist,
 }
 
@@ -86,12 +104,15 @@ struct Member {
     chat_rate: TokenBucket,
     change_rate: TokenBucket,
     playback_rate: TokenBucket,
-    library_rate: TokenBucket,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
     /// The item whose length this participant's player raised since it opened it (once
     /// per opening).
     lengthened: Option<ItemId>,
+    /// The item everyone was told this participant went over to streaming for (once per
+    /// item, however often its reports go back and forth).
+    fell_back: Option<ItemId>,
+    resume_rate: TokenBucket,
 }
 
 /// The whole pure state of the single room.
@@ -100,6 +121,7 @@ pub struct Room {
     config: RoomConfig,
     members: Vec<Member>,
     next_participant_id: u64,
+    join_rate: TokenBucket,
     control_mode: ControlMode,
     lag_policy: LagPolicy,
     /// A new item also waits for everyone to press Ready.
@@ -130,6 +152,7 @@ impl Room {
             config,
             members: Vec::new(),
             next_participant_id: 1,
+            join_rate: TokenBucket::new(0, JOIN_BURST, JOIN_REFILL_MS),
             control_mode: ControlMode::Everyone,
             lag_policy: LagPolicy::default(),
             ready_check: false,
@@ -144,7 +167,6 @@ impl Room {
                 paused: true,
                 speed: 1.0,
                 hold: None,
-                seq: 0,
                 cause: None,
             },
             chat: VecDeque::new(),
@@ -188,17 +210,18 @@ impl Room {
         self.member(pid).is_some_and(|m| m.info.is_host)
     }
 
-    /// Session tokens of all current (possibly disconnected) participants.
-    pub fn session_tokens(&self) -> impl Iterator<Item = &str> {
-        self.members
-            .iter()
-            .flat_map(|m| std::iter::once(&m.session_token).chain(&m.previous_token))
-            .map(String::as_str)
+    /// Session tokens of all current (possibly disconnected) participants, with whose each is.
+    pub fn session_tokens(&self) -> impl Iterator<Item = (&str, ParticipantId)> {
+        self.members.iter().flat_map(|m| {
+            std::iter::once(&m.session_token)
+                .chain(&m.previous_token)
+                .map(|t| (t.as_str(), m.info.id))
+        })
     }
 
     /// Whether a session token belongs to a current (possibly disconnected) participant.
     pub fn session_valid(&self, session_token: &str) -> bool {
-        self.session_tokens().any(|t| t == session_token)
+        self.session_tokens().any(|(t, _)| t == session_token)
     }
 
     /// Periodic housekeeping (every 250 ms from the I/O layer).
@@ -216,11 +239,6 @@ impl Room {
         effects.extend(self.flush_progress(now_ms));
         effects.extend(self.check_item_end(now_ms));
         effects
-    }
-
-    /// Whether `pid` may have the library tree now (it can be large).
-    pub fn library_request(&mut self, now_ms: u64, pid: ParticipantId) -> bool {
-        self.member_mut(pid).is_some_and(|m| m.library_rate.try_take(now_ms))
     }
 
     /// One of `pid`'s connections sent something the server could not read (that connection
@@ -351,7 +369,6 @@ impl Room {
     /// Every change of the playback state goes through here. Drift measured against the old
     /// state would be shown until the next measurement, so it is forgotten.
     fn playback_changed(&mut self) {
-        self.playback.seq += 1;
         for e in self.progress.values_mut().filter(|e| e.drift_ms.is_some()) {
             e.drift_ms = None;
             self.progress_dirty = true;
@@ -387,15 +404,13 @@ impl Room {
         self.members.iter_mut().find(|m| m.info.id == pid)
     }
 
-    fn welcome(&self, now_ms: u64, pid: ParticipantId) -> Effect {
+    fn welcome(&self, pid: ParticipantId) -> Effect {
         let m = self.member(pid).expect("welcome for existing member");
         Effect::Send {
             to: pid,
             msg: ServerMsg::Welcome(Welcome {
                 participant_id: pid,
                 session_token: m.session_token.clone(),
-                is_host: m.info.is_host,
-                server_time_ms: now_ms,
                 room: self.state(),
                 playlist: self.playlist.clone(),
                 playback: self.playback.clone(),
