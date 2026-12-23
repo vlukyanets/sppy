@@ -41,6 +41,14 @@ const CHANGE_REFILL_MS: u64 = 300;
 /// one per [`PLAYBACK_REFILL_MS`]. Each moves every player in the room.
 pub(crate) const PLAYBACK_BURST: u32 = 10;
 pub(crate) const PLAYBACK_REFILL_MS: u64 = 200;
+/// Times a participant may come back (resume) at once; after that once per
+/// [`RESUME_REFILL_MS`]. Each sends it the whole state, the library with it.
+pub(crate) const RESUME_BURST: u32 = 10;
+pub(crate) const RESUME_REFILL_MS: u64 = 2_000;
+/// Guests who may join at once; after that one per [`JOIN_REFILL_MS`]. Counted for the
+/// room, as one who leaves and joins again is a new participant each time.
+pub(crate) const JOIN_BURST: u32 = 20;
+pub(crate) const JOIN_REFILL_MS: u64 = 1_000;
 /// Texts players report (a failure, a link's title) are cut to this many characters.
 pub(crate) const MAX_REPORTED_CHARS: usize = 200;
 /// Messages the server cannot read that cost a participant its place: this many...
@@ -91,6 +99,7 @@ struct Member {
     /// The item everyone was told this participant went over to streaming for (once per
     /// item, however often its reports go back and forth).
     fell_back: Option<ItemId>,
+    resume_rate: TokenBucket,
 }
 
 /// The whole pure state of the single room.
@@ -99,6 +108,7 @@ pub struct Room {
     config: RoomConfig,
     members: Vec<Member>,
     next_participant_id: u64,
+    join_rate: TokenBucket,
     control_mode: ControlMode,
     lag_policy: LagPolicy,
     /// A new item also waits for everyone to press Ready.
@@ -129,6 +139,7 @@ impl Room {
             config,
             members: Vec::new(),
             next_participant_id: 1,
+            join_rate: TokenBucket::new(0, JOIN_BURST, JOIN_REFILL_MS),
             control_mode: ControlMode::Everyone,
             lag_policy: LagPolicy::default(),
             ready_check: false,

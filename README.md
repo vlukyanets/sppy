@@ -258,6 +258,9 @@ Built-in limits keep one participant from spoiling the room for the others:
 - play, pause, seek and speed changes allow a burst of 10, then five a second, since each
   one moves every player in the room (a seek key held down in the player sends the room
   its latest position four times a second);
+- a participant may come back after a lost connection 10 times at once, then every two
+  seconds, and 20 guests may join a room at once, then one a second (the app tries again
+  by itself): each gets the playlist and the library whole;
 - texts players report (a failure, a link's title) are cut to 200 characters;
 - a nickname or a chat message is one line without invisible characters, so that nobody
   can pass for someone else;

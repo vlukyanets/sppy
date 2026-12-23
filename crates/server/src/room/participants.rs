@@ -4,7 +4,7 @@ use sppy_proto::{ErrorCode, HoldReason, MediaStatus, NoticeAction, Participant, 
 
 use super::{
     CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, Member, PLAYBACK_BURST,
-    PLAYBACK_REFILL_MS, Room,
+    PLAYBACK_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS, Room,
 };
 use crate::rate::TokenBucket;
 
@@ -41,6 +41,10 @@ impl Room {
         if self.members.len() >= self.config.max_participants {
             return Err(ErrorCode::RoomFull);
         }
+        // The host gets in whatever the guests do.
+        if req.role == JoinRole::Guest && !self.join_rate.try_take(now_ms) {
+            return Err(ErrorCode::TooManyRequests);
+        }
         let pid = ParticipantId(self.next_participant_id);
         self.next_participant_id += 1;
         // Joining while an item plays, they missed its start: ready. Joining while it
@@ -67,6 +71,7 @@ impl Room {
             protocol_errors: Vec::new(),
             lengthened: None,
             fell_back: None,
+            resume_rate: TokenBucket::new(now_ms, RESUME_BURST, RESUME_REFILL_MS),
         });
         let waited_for = self.join_item_start(pid);
         let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
@@ -97,6 +102,10 @@ impl Room {
                         .is_some_and(|p| crate::tokens::token_eq(p, session_token))
             })
             .ok_or(ErrorCode::SessionExpired)?;
+        // Refused for now, with the token still good: the seat waits for the next try.
+        if !m.resume_rate.try_take(now_ms) {
+            return Err(ErrorCode::TooManyRequests);
+        }
         m.previous_token = Some(session_token.to_owned());
         m.session_token = new_token;
         m.info.connected = true;

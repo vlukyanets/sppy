@@ -2646,4 +2646,45 @@ mod one_against_all {
         }
         assert_eq!(told, 1);
     }
+
+    #[test]
+    fn coming_back_again_and_again_is_limited() {
+        let mut r = room();
+        let g = join(&mut r, "guest");
+        let mut token = "sess-guest".to_owned();
+        let mut back = 0;
+        for i in 0..100 {
+            let next = format!("t{i}");
+            match r.resume(0, &token, next.clone()) {
+                Ok(_) => {
+                    back += 1;
+                    token = next;
+                }
+                Err(e) => assert_eq!(e, ErrorCode::TooManyRequests),
+            }
+        }
+        assert_eq!(back, RESUME_BURST);
+        let later = r.resume(RESUME_REFILL_MS, &token, "later".into()).expect("the seat is kept");
+        assert_eq!(later.participant_id, g);
+    }
+
+    #[test]
+    fn joining_and_leaving_again_and_again_is_limited_but_not_for_the_host() {
+        let mut r = room();
+        let request = |role| JoinRequest { nickname: "x".into(), role, session_token: "s".into() };
+        let mut joined = 0;
+        for _ in 0..100 {
+            match r.join(0, request(JoinRole::Guest)) {
+                Ok(j) => {
+                    joined += 1;
+                    r.leave(0, j.participant_id);
+                }
+                Err(e) => assert_eq!(e, ErrorCode::TooManyRequests),
+            }
+        }
+        assert_eq!(joined, JOIN_BURST);
+        let host = r.join(0, request(JoinRole::Host)).expect("the host always gets in");
+        r.leave(0, host.participant_id);
+        assert!(r.join(JOIN_REFILL_MS, request(JoinRole::Guest)).is_ok());
+    }
 }

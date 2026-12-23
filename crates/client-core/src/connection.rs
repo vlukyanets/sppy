@@ -273,6 +273,10 @@ impl Ctx {
                     .send(ConnEvent::Rejected { code: ErrorCode::NicknameTaken, message });
                 return Outcome::Final;
             }
+            // It lets us in a little later.
+            Some(ServerMsg::Reject { code: ErrorCode::TooManyRequests, message }) => {
+                return Outcome::Failed(message);
+            }
             Some(ServerMsg::Reject { code, message }) => {
                 let _ = self.ev_tx.send(ConnEvent::Rejected { code, message });
                 return Outcome::Final;

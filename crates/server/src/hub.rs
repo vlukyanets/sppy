@@ -766,6 +766,7 @@ fn reject_message(code: &ErrorCode) -> String {
         ErrorCode::NicknameTaken => "nickname is already taken".into(),
         ErrorCode::RoomFull => "room is full".into(),
         ErrorCode::InvalidRequest => "invalid nickname".into(),
+        ErrorCode::TooManyRequests => "too many connections, try again in a moment".into(),
         other => format!("{other:?}"),
     }
 }
