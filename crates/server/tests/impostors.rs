@@ -112,6 +112,7 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
         ClientMsg::command(14, Action::RotateInvite),
         ClientMsg::command(15, Action::RescanLibrary),
         ClientMsg::command(16, Action::StartWithoutWaiting),
+        ClientMsg::command(19, Action::SetWait { participant_id: ParticipantId(1), wait: false }),
         ClientMsg::command(17, Action::AddMediaFolder { path: "/".into(), name: None }),
         ClientMsg::command(18, Action::RemoveMediaFolder { name: "x".into() }),
         ClientMsg::Hello {

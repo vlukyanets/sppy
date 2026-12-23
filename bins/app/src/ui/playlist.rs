@@ -330,6 +330,7 @@ mod tests {
             nickname: "me".into(),
             is_host: false,
             can_control: false,
+            waited_for: true,
             connected: true,
             status: PlayerReport::Loading,
             ready: false,

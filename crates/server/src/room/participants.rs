@@ -57,6 +57,7 @@ impl Room {
                 nickname: nick,
                 is_host: req.role == JoinRole::Host,
                 can_control: false,
+                waited_for: true,
                 connected: true,
                 status: PlayerReport::Loading,
                 ready,

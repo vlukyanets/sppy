@@ -53,6 +53,7 @@ fn room() -> RoomState {
         nickname: nick.into(),
         is_host: id == 2,
         can_control: true,
+        waited_for: true,
         connected: true,
         status: PlayerReport::Failed { message: "x".repeat(100_000) },
         ready: true,

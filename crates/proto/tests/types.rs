@@ -92,6 +92,7 @@ fn rights_follow_the_control_mode() {
         nickname: format!("p{id}"),
         is_host,
         can_control,
+        waited_for: true,
         connected: true,
         status: PlayerReport::Loading,
         ready: false,

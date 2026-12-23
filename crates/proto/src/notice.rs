@@ -61,6 +61,11 @@ pub enum NoticeAction {
         participant_id: ParticipantId,
         allowed: bool,
     },
+    /// The actor told the room to go on without waiting for them, or to wait again.
+    WaitChanged {
+        participant_id: ParticipantId,
+        wait: bool,
+    },
     WaitStarted {
         wait: Wait,
     },

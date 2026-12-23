@@ -18,7 +18,8 @@ expression: msg
         "status": {
           "kind": "Ready"
         },
-        "ready": true
+        "ready": true,
+        "waited_for": true
       }
     ],
     "control_mode": "Selected",

@@ -1669,11 +1669,16 @@ mod v2 {
     }
 
     #[test]
-    fn guest_cannot_start_without_waiting() {
-        let (mut r, _, g) = waiting_room();
+    fn whoever_controls_may_start_without_the_others() {
+        let (mut r, h, g) = waiting_room();
+        let mode = |mode| ClientMsg::command(2, Action::SetControlMode { mode });
+        r.command(0, h, mode(ControlMode::HostOnly));
         let effects = r.command(0, g, ClientMsg::command(3, Action::StartWithoutWaiting));
-        assert_denied(&effects, g, 3, ErrorCode::NotHost);
+        assert_denied(&effects, g, 3, ErrorCode::NotPermitted);
         assert!(r.playback().wait().is_some());
+        r.command(0, h, mode(ControlMode::Everyone));
+        r.command(0, g, ClientMsg::command(4, Action::StartWithoutWaiting));
+        assert!(r.playback().is_playing());
     }
 
     #[test]
@@ -3068,5 +3073,136 @@ mod one_against_all {
         let host = r.join(0, request(JoinRole::Host)).expect("the host always gets in");
         r.leave(0, host.participant_id);
         assert!(r.join(JOIN_REFILL_MS, request(JoinRole::Guest)).is_ok());
+    }
+}
+
+/// Whoever controls the room may tell it to go on without waiting for someone.
+mod do_not_wait {
+    use super::*;
+
+    fn set_wait(
+        r: &mut Room,
+        now: u64,
+        by: ParticipantId,
+        target: ParticipantId,
+        wait: bool,
+    ) -> Vec<Effect> {
+        r.command(now, by, ClientMsg::command(50, Action::SetWait { participant_id: target, wait }))
+    }
+
+    /// Host, two guests, links 1 and 2; the first waits to start, the host is ready.
+    fn starting() -> (Room, ParticipantId, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let (a, b) = (join(&mut r, "a"), join(&mut r, "b"));
+        let links = ["https://a/", "https://b/"].map(|url| Source::Url { url: url.into() });
+        add(&mut r, 0, h, links.to_vec(), None);
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 0, h, 1, ready());
+        (r, h, a, b)
+    }
+
+    fn waiting_for(r: &Room) -> Vec<ParticipantId> {
+        r.playback().wait().map(|w| w.waiting_for.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_room_goes_on_without_whoever_it_does_not_wait_for() {
+        let (mut r, h, a, b) = starting();
+        set_wait(&mut r, 0, h, a, false);
+        assert!(!waiting_for(&r).contains(&a));
+        assert!(r.playback().wait().is_some(), "b still counts");
+        let effects = set_wait(&mut r, 0, h, b, false);
+        assert!(r.playback().is_playing(), "nobody is left to wait for");
+        assert!(has_notice(&effects, |n| *n
+            == NoticeAction::WaitChanged { participant_id: b, wait: false }));
+        // A stall of theirs holds nobody; of someone who counts, it does until told not to.
+        set_wait(&mut r, 0, h, b, true);
+        status(&mut r, 0, b, 1, ready());
+        status(&mut r, 1_000, a, 1, PlayerReport::Stalled);
+        r.tick(60_000);
+        assert!(r.playback().is_playing());
+        status(&mut r, 60_000, b, 1, PlayerReport::Stalled);
+        r.tick(70_000);
+        assert_eq!(waiting_for(&r), [b]);
+        set_wait(&mut r, 70_000, h, b, false);
+        assert!(r.playback().is_playing());
+        status(&mut r, 71_000, b, 1, ready());
+        status(&mut r, 72_000, b, 1, PlayerReport::Stalled);
+        r.tick(100_000);
+        assert!(r.playback().is_playing());
+        // And the next item starts without them.
+        r.command(100_000, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        assert_eq!(waiting_for(&r), [h]);
+    }
+
+    #[test]
+    fn waited_for_again_during_a_start_they_hold_it() {
+        let (mut r, h, a, b) = starting();
+        set_wait(&mut r, 0, h, a, false);
+        set_wait(&mut r, 0, h, a, true);
+        status(&mut r, 0, b, 1, ready());
+        assert!(waiting_for(&r).contains(&a));
+        status(&mut r, 0, a, 1, ready());
+        assert!(r.playback().is_playing());
+    }
+
+    #[test]
+    fn a_host_is_always_waited_for() {
+        let (mut r, h, a, _) = starting();
+        for target in [h, ParticipantId(99)] {
+            let effects = set_wait(&mut r, 0, a, target, false);
+            assert_denied(&effects, a, 50, ErrorCode::InvalidRequest);
+        }
+        assert!(participant(&r, h).unwrap().waited_for);
+    }
+
+    #[test]
+    fn the_mark_survives_a_resume_but_not_a_new_join() {
+        let (mut r, h, a, _) = starting();
+        set_wait(&mut r, 0, h, a, false);
+        r.disconnected(0, a);
+        r.resume(1_000, "sess-a", "new".into()).unwrap();
+        assert!(!participant(&r, a).unwrap().waited_for);
+        assert!(!waiting_for(&r).contains(&a), "back during a start");
+        r.leave(2_000, a);
+        let again = join_as(&mut r, 3_000, "a", JoinRole::Guest);
+        assert!(participant(&r, again).unwrap().waited_for);
+    }
+
+    #[test]
+    fn an_item_ends_with_nobody_to_wait_for() {
+        let (mut r, h, a, b) = starting();
+        status(&mut r, 0, h, 1, opened(Some(60_000), None));
+        for p in [a, b] {
+            set_wait(&mut r, 0, h, p, false);
+            status(&mut r, 0, p, 1, ready());
+        }
+        status(&mut r, 0, h, 1, PlayerReport::Closed);
+        assert!(r.playback().is_playing());
+        r.tick(30_000);
+        status(&mut r, 30_000, a, 1, PlayerReport::Ended);
+        r.tick(69_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "one guest does not end it");
+        r.tick(70_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+    }
+
+    #[test]
+    fn a_broken_link_is_skipped_whatever_the_unwaited_say() {
+        for mark_first in [true, false] {
+            let (mut r, h, a, b) = starting();
+            r.leave(0, b);
+            status(&mut r, 0, a, 1, ready());
+            if mark_first {
+                set_wait(&mut r, 0, h, a, false);
+            }
+            status(&mut r, 0, h, 1, PlayerReport::Failed { message: "no".into() });
+            if !mark_first {
+                assert_eq!(r.playback().item_id, Some(ItemId(1)), "a can watch it");
+                set_wait(&mut r, 0, h, a, false);
+            }
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "marked first: {mark_first}");
+        }
     }
 }

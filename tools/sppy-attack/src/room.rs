@@ -248,7 +248,6 @@ pub async fn privilege(t: &Target) -> Result<Report> {
         ("who controls", Action::SetControlMode { mode: ControlMode::Everyone }),
         ("the lag policy", Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
         ("the Ready check", Action::SetReadyCheck { on: true }),
-        ("start without waiting", Action::StartWithoutWaiting),
         ("rescan the library", Action::RescanLibrary),
         ("share /", Action::AddMediaFolder { path: "/".into(), name: None }),
         ("unshare a folder", Action::RemoveMediaFolder { name: "Movies".into() }),

@@ -220,6 +220,7 @@ mod tests {
                     nickname: "me".into(),
                     is_host,
                     can_control,
+                    waited_for: true,
                     connected: true,
                     status: PlayerReport::Loading,
                     ready: false,

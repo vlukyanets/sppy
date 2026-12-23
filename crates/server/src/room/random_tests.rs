@@ -65,6 +65,7 @@ fn requests(item_id: ItemId, target: ParticipantId, n: u64) -> Vec<Action> {
         RotateInvite,
         RescanLibrary,
         StartWithoutWaiting,
+        SetWait { participant_id: target, wait: n.is_multiple_of(2) },
         AddMediaFolder { path: "/".into(), name: None },
         RemoveMediaFolder { name: "Movies".into() },
     ]
@@ -91,9 +92,12 @@ fn guest_msg(
     }
 }
 
-fn host_msg(rng: &mut Rng, r: &Room, item_id: ItemId) -> ClientMsg {
+fn host_msg(rng: &mut Rng, r: &Room, item_id: ItemId, g: ParticipantId) -> ClientMsg {
     let n = rng.below(100_000);
-    match rng.below(4) {
+    match rng.below(5) {
+        4 => {
+            ClientMsg::command(1, Action::SetWait { participant_id: g, wait: n.is_multiple_of(2) })
+        }
         0 => ClientMsg::command(1, Action::Play { position_ms: Some(n) }),
         1 => ClientMsg::command(1, Action::Pause { position_ms: None }),
         2 => ClientMsg::command(1, Action::PlaylistSelect { item_id }),
@@ -129,7 +133,7 @@ fn run(seed: u64) {
         r.tick(now);
         let item = ItemId(1 + rng.below(4));
         if rng.below(3) == 0 {
-            let msg = host_msg(&mut rng, &r, item);
+            let msg = host_msg(&mut rng, &r, item, g);
             r.command(now, h, msg);
         } else {
             let before = (steered(&r), r.playback());
@@ -148,6 +152,12 @@ fn run(seed: u64) {
             }
             let guest = r.state().participants.into_iter().find(|p| p.id == g).expect("in");
             assert!(!guest.is_host && !guest.can_control, "seed {seed}, step {step}: {msg:?}");
+        }
+        if let Some(wait) = r.playback().wait() {
+            let marked = r.state().participants.into_iter().find(|p| !p.waited_for);
+            if let Some(p) = marked {
+                assert!(!wait.waiting_for.contains(&p.id), "seed {seed}, step {step}: {wait:?}");
+            }
         }
         if let Some(wait) = r.playback().wait()
             && !r.counted().is_empty()

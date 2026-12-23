@@ -350,6 +350,9 @@ impl Room {
             }
             Action::SetRepeat { repeat } => self.set_repeat(pid, repeat),
             Action::StartWithoutWaiting => self.start_without_waiting(now_ms, pid, req_id),
+            Action::SetWait { participant_id, wait } => {
+                self.set_wait(now_ms, pid, req_id, participant_id, wait)
+            }
             Action::SetControlMode { mode } => self.set_control_mode(pid, mode),
             Action::SetLagPolicy { policy } => self.set_lag_policy(pid, policy),
             Action::SetReadyCheck { on } => self.set_ready_check(now_ms, pid, on),
@@ -376,7 +379,7 @@ impl Room {
         ]
     }
 
-    /// Participants who can block the room: connected, player open, not failed.
+    /// Participants who can block the room: see [`sppy_proto::Participant::takes_part`].
     fn counted(&self) -> Vec<ParticipantId> {
         self.members.iter().map(|m| m.info.id).filter(|pid| self.counts(*pid)).collect()
     }

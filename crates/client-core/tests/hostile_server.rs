@@ -98,6 +98,7 @@ fn participant(id: u64) -> Participant {
         nickname: format!("p{id}"),
         is_host: false,
         can_control: true,
+        waited_for: true,
         connected: true,
         status: PlayerReport::Loading,
         ready: false,

@@ -1,0 +1,13 @@
+---
+source: crates/proto/tests/golden.rs
+expression: msg
+---
+{
+  "type": "Command",
+  "req_id": 15,
+  "action": {
+    "kind": "SetWait",
+    "participant_id": 2,
+    "wait": false
+  }
+}

@@ -56,6 +56,7 @@ pub fn osd_worthy(action: &NoticeAction, actor_is_me: bool) -> bool {
         | NoticeAction::LagPolicyChanged { .. }
         | NoticeAction::ReadyCheckChanged { .. }
         | NoticeAction::CanControlChanged { .. }
+        | NoticeAction::WaitChanged { .. }
         | NoticeAction::DeliveryFellBack { .. } => false,
     }
 }
@@ -168,6 +169,14 @@ pub fn render_notice(
                 format!("{n} can now control playback")
             } else {
                 format!("{n} can no longer control playback")
+            }
+        }
+        NoticeAction::WaitChanged { participant_id, wait } => {
+            let n = nickname(room, *participant_id);
+            if *wait {
+                format!("The room waits for {n} again")
+            } else {
+                format!("The room no longer waits for {n}")
             }
         }
         NoticeAction::WaitStarted { wait } => {
@@ -449,6 +458,7 @@ mod tests {
             nickname: nick.into(),
             is_host: false,
             can_control: false,
+            waited_for: true,
             connected: true,
             status: PlayerReport::Loading,
             ready: false,
@@ -589,6 +599,7 @@ mod v2_tests {
             nickname: nick.into(),
             is_host: false,
             can_control: false,
+            waited_for: true,
             connected: true,
             status,
             ready: false,
