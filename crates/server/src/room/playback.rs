@@ -15,6 +15,9 @@ pub(super) const GO_BACK_EVERY_MS: u64 = 5_000;
 /// A reported lag beyond this is not believed.
 const MAX_PLAUSIBLE_LAG_MS: i64 = 60_000;
 const MAX_SPEED: f64 = 4.0;
+/// A pause or play says where its player is, a little off the room: less than this back is
+/// no jump, and a player at its end would not report the end again after it.
+const NO_JUMP_MS: u64 = 1_000;
 
 pub(super) enum PlaybackCmd {
     Play(Option<u64>),
@@ -64,6 +67,10 @@ impl Room {
                 NoticeAction::SpeedChanged { speed }
             }
         };
+        // Back before the end, whoever had reached it has it ahead of them again.
+        if self.playback.position_ms.saturating_add(NO_JUMP_MS) < current {
+            self.ended.clear();
+        }
         self.playback_changed();
         self.playback.cause = Some(Cause { participant_id: pid, req_id });
         vec![self.broadcast_playback(), Self::notice(Some(pid), action), Effect::Persist]

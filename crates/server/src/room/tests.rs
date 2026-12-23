@@ -1603,6 +1603,34 @@ mod item_end {
         (r, h, g)
     }
 
+    /// Who reached the end was remembered until the next item: played again, the last link
+    /// stopped at once.
+    #[test]
+    fn the_last_link_can_be_watched_again() {
+        let mut r = room();
+        let h = host(&mut r);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        status(&mut r, 0, h, 1, ready());
+        r.command(60_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        r.tick(60_250);
+        assert!(r.playback().paused, "over");
+        r.command(70_000, h, ClientMsg::Play { req_id: 2, position_ms: Some(0) });
+        r.tick(70_250);
+        assert!(r.playback().is_playing(), "it plays again, not stops at once");
+    }
+
+    /// A player at its end does not report it again after a pause that is a little behind.
+    #[test]
+    fn a_pause_does_not_take_the_end_back() {
+        let (mut r, h, g) = library_room(None);
+        r.command(60_000, g, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        r.command(60_100, h, ClientMsg::Pause { req_id: 2, position_ms: Some(60_000) });
+        r.command(61_000, h, ClientMsg::Play { req_id: 3, position_ms: Some(60_000) });
+        r.command(61_500, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        assert_eq!(r.playback().item_id, Some(ItemId(2)), "both reached the end");
+    }
+
     #[test]
     fn the_files_own_duration_is_sent_and_beats_reports() {
         let (mut r, _, g) = library_room(Some(90_000));
