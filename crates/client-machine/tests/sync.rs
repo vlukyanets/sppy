@@ -448,3 +448,60 @@ fn a_held_seek_is_dropped_with_the_right_to_it() {
     h.msg(ServerMsg::Room(RoomState { control_mode: ControlMode::HostOnly, ..room() }));
     assert_eq!(room_requests(&h.later(500).input(Input::Tick)), []);
 }
+
+/// The room comes back for those who lag. That is no way for a guest without control to
+/// move it: their player is taken back like any other, and the jump is not told as a lag.
+#[test]
+fn a_guest_without_control_cannot_pass_a_seek_off_as_a_lag() {
+    let mut h = in_step();
+    let lag_policy = LagPolicy::FollowSlowest;
+    h.msg(ServerMsg::Room(RoomState { control_mode: ControlMode::HostOnly, lag_policy, ..room() }));
+    h.later(19_000);
+    h.event(PlayerEvent::TimePos(h.now - 1_000));
+    report(&mut h, 2_500, 0);
+    report(&mut h, 1_500, 0);
+    h.later(1_100);
+    let here = h.now - 1_000;
+    let effects = h.event(PlayerEvent::Seeked { position_ms: here - 10_000 });
+    assert_eq!(seeks(&effects).len(), 1, "taken back at once: {effects:?}");
+    assert!(drifts(&effects).iter().all(|d| *d > -1_000), "{:?}", drifts(&effects));
+}
+
+/// The drift the next ping would tell.
+fn told_last(effects: &[Effect]) -> Option<Option<i64>> {
+    telemetry(effects).last().map(|t| t.as_ref().and_then(|t| t.drift_ms))
+}
+
+/// A lag measured before a jump says nothing of the place after it: told after it, the
+/// room would go back from there.
+#[test]
+fn a_jump_forgets_the_drift_measured_before_it() {
+    let lagging = |behind_ms| {
+        let mut h = in_step();
+        let lag_policy = LagPolicy::FollowSlowest;
+        h.msg(ServerMsg::Room(RoomState { lag_policy, ..room() }));
+        report(&mut h, 2_500, 0);
+        assert_eq!(drifts(&report(&mut h, 1_500, behind_ms)), [-(behind_ms as i64)]);
+        h
+    };
+    let mut h = lagging(1_300);
+    let effects = h.later(100).event(PlayerEvent::Seeked { position_ms: 60_000 });
+    assert_eq!(room_requests(&effects).len(), 1);
+    assert_eq!(told_last(&effects), Some(None), "my own jump");
+
+    let mut h = lagging(300);
+    let at = h.later(100).now;
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), at - 1_000, at, false)));
+    assert!(seeks(&effects).is_empty());
+    assert_eq!(told_last(&effects), Some(None), "a jump of the room");
+}
+
+#[test]
+fn a_correcting_seek_takes_its_drift_with_it() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    report(&mut h, 1_500, 1_400);
+    let effects = report(&mut h, 1_500, 2_800);
+    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
+    assert!(drifts(&effects).is_empty(), "over before a ping could tell it");
+}

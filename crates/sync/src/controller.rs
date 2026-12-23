@@ -98,6 +98,12 @@ impl DriftController {
         self.room_comes_back_ms = after_ms;
     }
 
+    /// Being behind is the user's own doing, not a lag the room comes back for: do not wait
+    /// for it to.
+    pub fn catch_up_now(&mut self, now_ms: u64) {
+        self.waiting_since = Some(now_ms.saturating_sub(LATECOMER_WAIT_MS));
+    }
+
     pub fn catch_up(&self) -> CatchUp {
         self.catch_up
     }

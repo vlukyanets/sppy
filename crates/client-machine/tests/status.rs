@@ -314,3 +314,24 @@ fn the_delivery_mode_and_media_folders_can_change() {
     assert_eq!(h.ui(UiCommand::SetMediaFolders(folders.clone())), [Effect::ScanLocal(folders)]);
     assert_eq!(h.snap().local.indexed_files, None, "being scanned");
 }
+
+/// A restarted server numbers its runs anew: the same number is another start.
+#[test]
+fn a_new_join_is_not_ready_even_in_a_run_of_the_same_number() {
+    for (resumed, still_ready) in [(true, true), (false, false)] {
+        let mut h = Harness::new();
+        let item = || vec![file_item(1, None)];
+        let mut room_waits = playback(Some(1), 0, 1_000, false);
+        room_waits.stage = Stage::Waiting(Wait {
+            reason: WaitReason::ItemStart,
+            waiting_for: vec![ME],
+            then_play: true,
+        });
+        h.connected(welcome(item(), room_waits.clone()));
+        assert!(reports(&h.ui(UiCommand::SetReady(true))).last().unwrap().ready);
+        h.conn(ConnInput::Disconnected { reason: "x".into() });
+        let effects =
+            h.conn(ConnInput::Connected { welcome: welcome(item(), room_waits), resumed });
+        assert_eq!(reports(&effects).last().map(|r| r.ready), Some(still_ready));
+    }
+}

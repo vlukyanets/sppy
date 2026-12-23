@@ -77,7 +77,8 @@ pub fn waiting_line(
         let p = room.participants.iter().find(|p| p.id == *pid);
         let detail = match (p.map(|p| &p.status), progress.get(pid).map(|e| &e.delivery)) {
             (_, Some(Delivery::Download { bytes, total })) if *total > 0 && bytes < total => {
-                format!("downloading {}%", bytes * 100 / total)
+                let percent = u128::from(*bytes) * 100 / u128::from(*total);
+                format!("downloading {percent}%")
             }
             (Some(PlayerReport::Stalled), _) => "buffering".into(),
             (Some(PlayerReport::Loading), _) => "loading".into(),
@@ -628,5 +629,24 @@ mod v2_tests {
             waiting_line(&wait, &room(), &progress, Some(ParticipantId(1))),
             "Waiting for: you (downloading 45%), yaroslav (buffering), ann (loading)"
         );
+    }
+
+    /// The numbers come from another participant, who may send any.
+    #[test]
+    fn a_download_of_any_size_has_a_percentage() {
+        let wait = Wait {
+            reason: sppy_proto::WaitReason::ItemStart,
+            waiting_for: vec![ParticipantId(2)],
+            then_play: true,
+        };
+        let entry = ProgressEntry {
+            participant_id: ParticipantId(2),
+            item_id: ItemId(1),
+            delivery: Delivery::Download { bytes: u64::MAX - 1, total: u64::MAX },
+            drift_ms: None,
+        };
+        let progress = HashMap::from([(ParticipantId(2), entry)]);
+        let line = waiting_line(&wait, &room(), &progress, None);
+        assert!(line.contains("downloading 99%"), "{line}");
     }
 }

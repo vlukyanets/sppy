@@ -199,9 +199,16 @@ impl ClientMachine {
 
     /// The user played, paused or jumped in the player: the room does it for everyone.
     fn user_action(&mut self, action: UserAction) {
+        // A lag measured before it is not one after it, and a jump of the user's is none.
+        let now = self.now;
+        if let Some(m) = self.media_mut() {
+            m.drift_ms = None;
+            m.drift_at_ms = now;
+        }
         // The server would refuse it, a round trip later: back to where the room is now.
         if !self.controls_room() {
             self.say_why_not();
+            self.follow.controller.catch_up_now(now);
             self.follow_room();
             return;
         }
