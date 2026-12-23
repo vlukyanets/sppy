@@ -300,6 +300,7 @@ impl Room {
         };
         self.go(now_ms, ev);
         self.item_id = next;
+        self.run.0 += 1;
         self.position_ms = 0;
         self.playback_changed();
         self.cause = None;

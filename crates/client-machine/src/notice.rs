@@ -40,8 +40,8 @@ pub fn osd_worthy(action: &NoticeAction, actor_is_me: bool) -> bool {
         | NoticeAction::SpeedChanged { .. }
         | NoticeAction::ReadyChanged { .. } => !actor_is_me,
         NoticeAction::ItemChanged { .. }
-        | NoticeAction::HoldStarted { .. }
-        | NoticeAction::HoldEnded
+        | NoticeAction::WaitStarted { .. }
+        | NoticeAction::WaitEnded
         | NoticeAction::ItemSkipped { .. }
         | NoticeAction::WentBackFor { .. }
         | NoticeAction::Kicked { .. } => true,
@@ -62,16 +62,16 @@ pub fn osd_worthy(action: &NoticeAction, actor_is_me: bool) -> bool {
 
 /// "Waiting for: you (downloading 45%), yaroslav (buffering), ann (loading)".
 pub fn waiting_line(
-    hold: &sppy_proto::Hold,
+    wait: &sppy_proto::Wait,
     room: &RoomState,
     progress: &std::collections::HashMap<ParticipantId, sppy_proto::ProgressEntry>,
     me: Option<ParticipantId>,
 ) -> String {
     use sppy_proto::{Delivery, MediaStatus};
-    if hold.waiting_for.is_empty() {
+    if wait.waiting_for.is_empty() {
         return "Waiting for a player to open the item".into();
     }
-    let wants_ready = room.ready_needed() && hold.reason.wants_ready();
+    let wants_ready = room.ready_needed() && wait.reason.wants_ready();
     let line = |pid: &ParticipantId| {
         let name = if Some(*pid) == me { "you".to_owned() } else { nickname(room, *pid) };
         let p = room.participants.iter().find(|p| p.id == *pid);
@@ -87,7 +87,7 @@ pub fn waiting_line(
         (detail.is_empty(), if detail.is_empty() { name } else { format!("{name} ({detail})") })
     };
     // The server no longer waits for those who dropped out (see `takes_part`).
-    let all: Vec<(bool, String)> = hold
+    let all: Vec<(bool, String)> = wait
         .waiting_for
         .iter()
         .filter(|pid| room.participants.iter().any(|p| p.id == **pid && p.takes_part()))
@@ -169,11 +169,11 @@ pub fn render_notice(
                 format!("{n} can no longer control playback")
             }
         }
-        NoticeAction::HoldStarted { hold } => {
-            let names: Vec<String> = hold.waiting_for.iter().map(|p| nickname(room, *p)).collect();
+        NoticeAction::WaitStarted { wait } => {
+            let names: Vec<String> = wait.waiting_for.iter().map(|p| nickname(room, *p)).collect();
             format!("Waiting for {}", names.join(", "))
         }
-        NoticeAction::HoldEnded => "Everyone is ready".into(),
+        NoticeAction::WaitEnded => "Everyone is ready".into(),
         NoticeAction::ItemSkipped { item_id, reason } => match reason {
             SkipReason::FileMissing => {
                 format!("Skipped {}: the file is missing", title(playlist, *item_id))
@@ -404,11 +404,12 @@ mod tests {
         r.participants[0].status = MediaStatus::Ready { duration_ms: None, title: None };
         r.participants[1].status = MediaStatus::Ready { duration_ms: None, title: None };
         r.participants[1].ready = true;
-        let hold = Hold {
-            reason: HoldReason::ItemStart,
+        let wait = Wait {
+            reason: WaitReason::ItemStart,
             waiting_for: vec![ParticipantId(1), ParticipantId(2)],
+            then_play: true,
         };
-        let line = waiting_line(&hold, &r, &Default::default(), Some(ParticipantId(2)));
+        let line = waiting_line(&wait, &r, &Default::default(), Some(ParticipantId(2)));
         assert_eq!(line, "Waiting for: alice (not ready)");
     }
 
@@ -418,9 +419,10 @@ mod tests {
     fn the_wait_leaves_out_who_is_not_waited_for() {
         let mut r = room();
         r.participants[1].connected = false;
-        let gone = Hold {
-            reason: HoldReason::ItemStart,
+        let gone = Wait {
+            reason: WaitReason::ItemStart,
             waiting_for: vec![ParticipantId(1), ParticipantId(2)],
+            then_play: true,
         };
         let line = waiting_line(&gone, &r, &Default::default(), None);
         assert_eq!(line, "Waiting for: alice (loading)");
@@ -435,8 +437,8 @@ mod tests {
     /// Nobody's player was open when the item started: the room waits for the first one.
     #[test]
     fn an_empty_wait_says_what_it_waits_for() {
-        let hold = Hold { reason: HoldReason::ItemStart, waiting_for: vec![] };
-        let line = waiting_line(&hold, &room(), &Default::default(), Some(ParticipantId(2)));
+        let wait = Wait { reason: WaitReason::ItemStart, waiting_for: vec![], then_play: true };
+        let line = waiting_line(&wait, &room(), &Default::default(), Some(ParticipantId(2)));
         assert_eq!(line, "Waiting for a player to open the item");
     }
 
@@ -494,17 +496,22 @@ mod tests {
             ),
             "bob jumped to 1:02:05"
         );
-        let hold = Hold { reason: HoldReason::Stalled, waiting_for: vec![ParticipantId(2)] };
-        assert_eq!(
-            render_notice(None, &NoticeAction::HoldStarted { hold }, &r, &playlist()),
-            "Waiting for bob"
-        );
-        let hold = Hold {
-            reason: HoldReason::ItemStart,
-            waiting_for: vec![ParticipantId(1), ParticipantId(2)],
+        let wait = Wait {
+            reason: WaitReason::Stalled,
+            waiting_for: vec![ParticipantId(2)],
+            then_play: true,
         };
         assert_eq!(
-            render_notice(None, &NoticeAction::HoldStarted { hold }, &r, &playlist()),
+            render_notice(None, &NoticeAction::WaitStarted { wait }, &r, &playlist()),
+            "Waiting for bob"
+        );
+        let wait = Wait {
+            reason: WaitReason::ItemStart,
+            waiting_for: vec![ParticipantId(1), ParticipantId(2)],
+            then_play: true,
+        };
+        assert_eq!(
+            render_notice(None, &NoticeAction::WaitStarted { wait }, &r, &playlist()),
             "Waiting for alice, bob"
         );
         assert_eq!(
@@ -556,10 +563,10 @@ mod v2_tests {
         assert!(other(NoticeAction::Seeked { from_ms: 0, to_ms: 1 }));
         assert!(other(NoticeAction::SpeedChanged { speed: 1.5 }));
         assert!(other(NoticeAction::ItemChanged { item_id: ItemId(1) }));
-        assert!(other(NoticeAction::HoldStarted {
-            hold: Hold { reason: HoldReason::Stalled, waiting_for: vec![] }
+        assert!(other(NoticeAction::WaitStarted {
+            wait: Wait { reason: WaitReason::Stalled, waiting_for: vec![], then_play: true }
         }));
-        assert!(other(NoticeAction::HoldEnded));
+        assert!(other(NoticeAction::WaitEnded));
         assert!(!other(NoticeAction::Joined));
         assert!(!other(NoticeAction::Left));
         assert!(!other(NoticeAction::PlaylistAdded { item_ids: vec![] }));
@@ -602,9 +609,10 @@ mod v2_tests {
 
     #[test]
     fn waiting_line_explains_each_participant() {
-        let hold = Hold {
-            reason: HoldReason::ItemStart,
+        let wait = Wait {
+            reason: WaitReason::ItemStart,
             waiting_for: vec![ParticipantId(1), ParticipantId(2), ParticipantId(3)],
+            then_play: true,
         };
         let mut progress = HashMap::new();
         progress.insert(
@@ -617,7 +625,7 @@ mod v2_tests {
             },
         );
         assert_eq!(
-            waiting_line(&hold, &room(), &progress, Some(ParticipantId(1))),
+            waiting_line(&wait, &room(), &progress, Some(ParticipantId(1))),
             "Waiting for: you (downloading 45%), yaroslav (buffering), ann (loading)"
         );
     }

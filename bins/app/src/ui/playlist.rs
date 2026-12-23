@@ -56,13 +56,14 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     {
                         app.send(UiCommand::PlaylistSelect(id));
                     }
-                    let (icon, hint) = if pb.paused {
-                        (theme::Transport::Play, "Play")
-                    } else {
+                    let plays = pb.wants_to_play();
+                    let (icon, hint) = if plays {
                         (theme::Transport::Pause, "Pause")
+                    } else {
+                        (theme::Transport::Play, "Play")
                     };
                     if button(ui, has, icon, true, hint) {
-                        app.send(if pb.paused { UiCommand::Play } else { UiCommand::Pause });
+                        app.send(if plays { UiCommand::Pause } else { UiCommand::Play });
                     }
                     if button(ui, next.is_some(), theme::Transport::Next, false, "Next")
                         && let Some(id) = next
@@ -336,12 +337,12 @@ mod tests {
         let room =
             RoomState { participants: vec![me], control_mode: control, ..room(1, Repeat::Off).0 };
         let playback = PlaybackState {
+            run: RunId(1),
             item_id: Some(ItemId(1)),
+            stage: Stage::Playing,
             position_ms: 2_700_000,
             at_server_ms: 0,
-            paused: false,
             speed: 1.0,
-            hold: None,
             cause: None,
         };
         Snapshot {

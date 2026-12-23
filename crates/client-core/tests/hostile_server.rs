@@ -131,12 +131,12 @@ fn room() -> RoomState {
 
 fn playback(item: Option<u64>, position_ms: u64, at_server_ms: u64, speed: f64) -> PlaybackState {
     PlaybackState {
+        run: RunId(1),
         item_id: item.map(ItemId),
+        stage: Stage::Playing,
         position_ms,
         at_server_ms,
-        paused: false,
         speed,
-        hold: None,
         cause: None,
     }
 }

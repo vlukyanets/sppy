@@ -4,7 +4,7 @@ expression: msg
 ---
 {
   "type": "Hello",
-  "protocol": 10,
+  "protocol": 11,
   "auth": {
     "kind": "Resume",
     "session_token": "sess"

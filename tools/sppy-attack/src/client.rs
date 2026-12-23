@@ -74,12 +74,12 @@ const FAR_MS: u64 = (1 << 63) + 12_345;
 
 fn playback(item: u64) -> PlaybackState {
     PlaybackState {
+        run: RunId(1),
         item_id: Some(ItemId(item)),
+        stage: Stage::Playing,
         position_ms: FAR_MS,
         at_server_ms: 0,
-        paused: false,
         speed: 1e300,
-        hold: None,
         cause: None,
     }
 }

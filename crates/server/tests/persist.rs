@@ -43,7 +43,7 @@ async fn state_survives_restart() {
     );
     assert_eq!(w.room.control_mode, ControlMode::HostOnly);
     assert_eq!(w.playback.item_id, Some(ItemId(1)));
-    assert!(w.playback.paused);
+    assert!(!w.playback.wants_to_play());
     assert!((30_000..31_000).contains(&w.playback.position_ms), "{}", w.playback.position_ms);
     server.shutdown().await;
 }

@@ -103,7 +103,7 @@ type Steered =
 fn steered(r: &Room) -> Steered {
     let items = r.playlist().iter().map(|i| (i.item_id, i.title.clone(), i.duration_ms)).collect();
     let s = r.state();
-    let paused = r.playback().paused;
+    let paused = !r.playback().wants_to_play();
     (items, r.playback().speed, paused, s.control_mode, s.lag_policy, s.ready_check, s.repeat)
 }
 
@@ -142,12 +142,12 @@ fn run(seed: u64) {
             let guest = r.state().participants.into_iter().find(|p| p.id == g).expect("in");
             assert!(!guest.is_host && !guest.can_control, "seed {seed}, step {step}: {msg:?}");
         }
-        if let Some(hold) = r.playback().hold
+        if let Some(wait) = r.playback().wait()
             && !r.counted().is_empty()
         {
             assert!(
-                hold.waiting_for.iter().any(|p| r.counts(*p)),
-                "seed {seed}, step {step}: waits for nobody: {hold:?}"
+                wait.waiting_for.iter().any(|p| r.counts(*p)),
+                "seed {seed}, step {step}: waits for nobody: {wait:?}"
             );
         }
     }

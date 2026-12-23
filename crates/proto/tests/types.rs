@@ -1,41 +1,45 @@
 use serde_json::json;
 use sppy_proto::*;
 
-fn playback(position_ms: u64, at_server_ms: u64, paused: bool, speed: f64) -> PlaybackState {
+fn playback(position_ms: u64, at_server_ms: u64, stage: Stage, speed: f64) -> PlaybackState {
     PlaybackState {
+        run: RunId(1),
         item_id: Some(ItemId(1)),
+        stage,
         position_ms,
         at_server_ms,
-        paused,
         speed,
-        hold: None,
         cause: None,
     }
 }
 
 #[test]
 fn expected_position_paused() {
-    let p = playback(5000, 1000, true, 1.0);
+    let p = playback(5000, 1000, Stage::Paused, 1.0);
     assert_eq!(p.expected_position_ms(9000), 5000);
 }
 
 #[test]
 fn expected_position_playing() {
-    assert_eq!(playback(5000, 1000, false, 1.0).expected_position_ms(3500), 7500);
-    assert_eq!(playback(5000, 1000, false, 1.5).expected_position_ms(3500), 8750);
+    assert_eq!(playback(5000, 1000, Stage::Playing, 1.0).expected_position_ms(3500), 7500);
+    assert_eq!(playback(5000, 1000, Stage::Playing, 1.5).expected_position_ms(3500), 8750);
 }
 
 #[test]
-fn expected_position_hold_freezes() {
-    let mut p = playback(5000, 1000, false, 1.0);
-    p.hold = Some(Hold { reason: HoldReason::ItemStart, waiting_for: vec![ParticipantId(2)] });
-    assert!(!p.is_playing());
+fn expected_position_waiting_freezes() {
+    let wait = Wait {
+        reason: WaitReason::ItemStart,
+        waiting_for: vec![ParticipantId(2)],
+        then_play: true,
+    };
+    let p = playback(5000, 1000, Stage::Waiting(wait), 1.0);
+    assert!(!p.is_playing() && p.wants_to_play());
     assert_eq!(p.expected_position_ms(9000), 5000);
 }
 
 #[test]
 fn expected_position_now_before_at() {
-    let p = playback(5000, 1000, false, 1.0);
+    let p = playback(5000, 1000, Stage::Playing, 1.0);
     assert_eq!(p.expected_position_ms(500), 5000);
 }
 

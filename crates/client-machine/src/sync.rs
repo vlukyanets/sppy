@@ -234,11 +234,11 @@ impl ClientMachine {
         Some(self.request(|req_id| ClientMsg::Seek { req_id, position_ms }))
     }
 
-    /// "Waiting for alice, bob" while the server holds the room.
+    /// "Waiting for alice, bob" while the room waits.
     fn waiting_text(&self) -> Option<String> {
-        let hold = self.conn.playback.as_ref()?.hold.as_ref()?;
+        let wait = self.conn.playback.as_ref()?.wait()?;
         let room = self.conn.room.as_ref()?;
-        Some(waiting_line(hold, room, &self.conn.progress, self.conn.me))
+        Some(waiting_line(wait, room, &self.conn.progress, self.conn.me))
     }
 
     /// The room plays, but not yet as far in as my negative offset: my player waits at

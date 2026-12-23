@@ -34,13 +34,15 @@ fn room() -> RoomState {
 }
 
 fn playback() -> PlaybackState {
+    let wait =
+        Wait { reason: WaitReason::Stalled, waiting_for: vec![ParticipantId(2)], then_play: true };
     PlaybackState {
+        run: RunId(5),
         item_id: Some(ItemId(3)),
+        stage: Stage::Waiting(wait),
         position_ms: 120_000,
         at_server_ms: 42_000,
-        paused: false,
         speed: 1.0,
-        hold: Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![ParticipantId(2)] }),
         cause: Some(Cause { participant_id: ParticipantId(1), req_id: 9 }),
     }
 }
@@ -158,6 +160,26 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
         ),
         ("Pong", ServerMsg::Pong { client_time_ms: 123, server_time_ms: 42_000 }),
         ("Playback", ServerMsg::Playback(playback())),
+        (
+            "PlaybackPlaying",
+            ServerMsg::Playback(PlaybackState { stage: Stage::Playing, ..playback() }),
+        ),
+        (
+            "PlaybackPaused",
+            ServerMsg::Playback(PlaybackState { stage: Stage::Paused, ..playback() }),
+        ),
+        (
+            "PlaybackEmpty",
+            ServerMsg::Playback(PlaybackState {
+                run: RunId(6),
+                item_id: None,
+                stage: Stage::Empty,
+                position_ms: 0,
+                at_server_ms: 42_000,
+                speed: 1.0,
+                cause: None,
+            }),
+        ),
         ("Room", ServerMsg::Room(room())),
         ("Playlist", ServerMsg::Playlist { items: vec![item()] }),
         ("ItemChanged", ServerMsg::ItemChanged { item: item() }),

@@ -77,7 +77,7 @@ async fn preload_mode_loads_local_file_after_download() {
         snap(&h.handle).progress.values().any(|p| p.delivery == Delivery::Local)
     })
     .await;
-    eventually("hold released", 5, || snap(&h.handle).playback.is_some_and(|p| p.hold.is_none()))
+    eventually("hold released", 5, || snap(&h.handle).playback.is_some_and(|p| p.wait().is_none()))
         .await;
     server.shutdown().await;
 }

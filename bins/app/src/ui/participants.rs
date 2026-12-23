@@ -1,7 +1,7 @@
 //! Participants: colored status, delivery, sync indicator; host actions in a menu.
 
 use sppy_client_core::api::{Snapshot, UiCommand};
-use sppy_proto::{ControlMode, Delivery, Hold, MediaStatus, Participant, RoomState};
+use sppy_proto::{ControlMode, Delivery, MediaStatus, Participant, RoomState, Wait};
 
 use super::{GREEN, RED, YELLOW, theme};
 use crate::app::SppyApp;
@@ -39,9 +39,9 @@ pub fn sync_text(drift_ms: i64, dead_band_ms: u64) -> (String, egui::Color32) {
 
 /// Whether the start of the item waits for `p` to press Ready: the room's ready check
 /// counts (it is on, and there is someone else to wait for), and the start waits for them.
-pub fn waits_for_ready(room: &RoomState, hold: Option<&Hold>, p: &Participant) -> bool {
+pub fn waits_for_ready(room: &RoomState, wait: Option<&Wait>, p: &Participant) -> bool {
     room.ready_needed()
-        && hold.is_some_and(|h| h.reason.wants_ready() && h.waiting_for.contains(&p.id))
+        && wait.is_some_and(|w| w.reason.wants_ready() && w.waiting_for.contains(&p.id))
         && p.takes_part()
 }
 
@@ -57,7 +57,7 @@ pub fn ready_pill(waits_for_ready: bool, ready: bool) -> Option<(&'static str, e
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let Some(room) = &snap.room else { return };
     let playing = snap.playback.as_ref().is_some_and(|p| p.is_playing());
-    let hold = snap.playback.as_ref().and_then(|p| p.hold.as_ref());
+    let wait = snap.playback.as_ref().and_then(|p| p.wait());
     for p in &room.participants {
         let id = ui.scope_id().with(("participant", p.id));
         theme::row(ui, id, false, |ui, _| {
@@ -109,7 +109,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     if let Some(details) = details {
                         pill.on_hover_text(details);
                     }
-                    if let Some((text, color)) = ready_pill(waits_for_ready(room, hold, p), p.ready)
+                    if let Some((text, color)) = ready_pill(waits_for_ready(room, wait, p), p.ready)
                     {
                         theme::pill(ui, text, color);
                     }
@@ -265,25 +265,33 @@ mod tests {
             repeat: Repeat::Off,
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         };
-        for (hold, shown) in [
-            (None, false),
-            (Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![] }), false),
+        for (stage, shown) in [
+            (Stage::Playing, false),
             (
-                Some(Hold {
-                    reason: HoldReason::ItemStart,
+                Stage::Waiting(Wait {
+                    reason: WaitReason::Stalled,
+                    waiting_for: vec![],
+                    then_play: true,
+                }),
+                false,
+            ),
+            (
+                Stage::Waiting(Wait {
+                    reason: WaitReason::ItemStart,
                     waiting_for: vec![ParticipantId(1), ParticipantId(2), ParticipantId(3)],
+                    then_play: true,
                 }),
                 true,
             ),
         ] {
             let mut app = crate::testing::app(crate::testing::config());
             let playback = PlaybackState {
+                run: RunId(1),
                 item_id: Some(ItemId(1)),
+                stage: stage.clone(),
                 position_ms: 0,
                 at_server_ms: 0,
-                paused: false,
                 speed: 1.0,
-                hold: hold.clone(),
                 cause: None,
             };
             let snap = Snapshot {
@@ -297,9 +305,9 @@ mod tests {
             app.harness.run();
             let h = &app.harness;
             let not_ready = h.query_all_by_label("not ready").count();
-            assert_eq!(not_ready, usize::from(shown), "ann only, {hold:?}");
-            assert_eq!(h.query_by_label("ready").is_some(), shown, "me, {hold:?}");
-            assert!(h.query_by_role_and_label(Role::CheckBox, "ready").is_none(), "{hold:?}");
+            assert_eq!(not_ready, usize::from(shown), "ann only, {stage:?}");
+            assert_eq!(h.query_by_label("ready").is_some(), shown, "me, {stage:?}");
+            assert!(h.query_by_role_and_label(Role::CheckBox, "ready").is_none(), "{stage:?}");
         }
     }
 }

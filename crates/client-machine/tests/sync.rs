@@ -303,7 +303,11 @@ fn the_snapshot_shows_the_players_position() {
 fn playing_while_the_room_waits_says_why() {
     let mut h = in_step();
     let mut held = playback(Some(1), 0, h.now, false);
-    held.hold = Some(Hold { reason: HoldReason::ItemStart, waiting_for: vec![OTHER] });
+    held.stage = Stage::Waiting(Wait {
+        reason: WaitReason::ItemStart,
+        waiting_for: vec![OTHER],
+        then_play: true,
+    });
     h.msg(ServerMsg::Playback(held));
     h.event(PlayerEvent::Pause(true));
     let effects = h.later(2_500).event(PlayerEvent::Pause(false));

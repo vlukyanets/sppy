@@ -342,10 +342,7 @@ pub async fn values(t: &Target) -> Result<Report> {
         _ => None,
     });
     if let Some(p) = &last {
-        r.line(format!(
-            "the room: at {} ms, speed {}, paused {}",
-            p.position_ms, p.speed, p.paused
-        ));
+        r.line(format!("the room: at {} ms, speed {}, {:?}", p.position_ms, p.speed, p.stage));
         if !(0.25..=4.0).contains(&p.speed) || !p.speed.is_finite() {
             weak.push("a speed out of range was taken");
         }

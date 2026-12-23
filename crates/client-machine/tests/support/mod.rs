@@ -170,12 +170,16 @@ pub fn playback(
     paused: bool,
 ) -> PlaybackState {
     PlaybackState {
+        run: RunId(1),
         item_id: item.map(ItemId),
+        stage: match item {
+            None => Stage::Empty,
+            Some(_) if paused => Stage::Paused,
+            Some(_) => Stage::Playing,
+        },
         position_ms,
         at_server_ms,
-        paused,
         speed: 1.0,
-        hold: None,
         cause: None,
     }
 }

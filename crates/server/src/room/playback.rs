@@ -5,7 +5,7 @@ use sppy_proto::{
     ReqId, ServerMsg,
 };
 
-use super::{Effect, MAX_REPORTED_DURATION_MS, Room, Stage, StageEvent};
+use super::{Effect, MAX_REPORTED_DURATION_MS, Room, Stage, StageEvent, stage};
 
 const MIN_SPEED: f64 = 0.25;
 /// The room goes back by at most this much at a time for a participant behind...
@@ -68,7 +68,7 @@ impl Room {
 
     /// With [`LagPolicy::FollowSlowest`]: go back to the participant furthest behind, if
     /// they are more than [`FOLLOW_SLOWEST_MS`] behind. Only participants who are ready
-    /// and measured their drift count; buffering ones are the stall hold's business.
+    /// and measured their drift count; buffering ones are the stall wait's business.
     pub(super) fn follow_slowest(&mut self, now_ms: u64) -> Vec<Effect> {
         if self.lag_policy != LagPolicy::FollowSlowest
             || !(self.stage == Stage::Playing)
@@ -131,7 +131,7 @@ impl Room {
     pub(super) fn go(&mut self, now_ms: u64, ev: StageEvent) {
         self.position_ms = self.expected_position_ms(now_ms);
         self.at_server_ms = now_ms;
-        self.stage = std::mem::replace(&mut self.stage, Stage::Empty).next(ev);
+        self.stage = stage::next(std::mem::replace(&mut self.stage, Stage::Empty), ev);
     }
 
     pub(super) fn broadcast_playback(&self) -> Effect {
@@ -146,10 +146,12 @@ impl Room {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_set_hold(&mut self, hold: Option<sppy_proto::Hold>) {
+    pub(crate) fn test_set_wait(&mut self, wait: Option<(sppy_proto::WaitReason, ParticipantId)>) {
         let then_play = self.stage.wants_to_play();
-        self.stage = match hold {
-            Some(h) => Stage::Waiting { reason: h.reason, waiting_for: h.waiting_for, then_play },
+        self.stage = match wait {
+            Some((reason, pid)) => {
+                Stage::Waiting(sppy_proto::Wait { reason, waiting_for: vec![pid], then_play })
+            }
             None if then_play => Stage::Playing,
             None => Stage::Paused,
         };

@@ -66,8 +66,13 @@ fn some_playback(rng: &mut Rng, now: u64) -> PlaybackState {
     let item = if rng.below(5) == 0 { None } else { Some(some_item(rng).0) };
     let mut p =
         playback(item, rng.below(120_000), now.saturating_sub(rng.below(3_000)), rng.chance());
-    if rng.below(4) == 0 {
-        p.hold = Some(Hold { reason: HoldReason::ItemStart, waiting_for: vec![OTHER] });
+    if p.item_id.is_some() && rng.below(4) == 0 {
+        let then_play = p.wants_to_play();
+        p.stage = Stage::Waiting(Wait {
+            reason: WaitReason::ItemStart,
+            waiting_for: vec![OTHER],
+            then_play,
+        });
     }
     p
 }

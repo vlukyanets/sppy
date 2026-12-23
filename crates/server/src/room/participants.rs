@@ -49,7 +49,7 @@ impl Room {
         self.next_participant_id += 1;
         // Joining while an item plays, they missed its start: ready. Joining while it
         // waits to start, they are asked like everyone.
-        let starting = self.stage.is_starting();
+        let starting = super::stage::is_starting(&self.stage);
         let ready = self.item_id.is_some() && !starting;
         self.members.push(Member {
             info: Participant {
@@ -142,7 +142,7 @@ impl Room {
         m.disconnected_at = Some(now_ms);
         self.stalled_since.remove(&pid);
         let mut effects = vec![self.broadcast_room()];
-        effects.extend(self.reevaluate_hold(now_ms));
+        effects.extend(self.reevaluate_wait(now_ms));
         effects
     }
 
@@ -152,7 +152,7 @@ impl Room {
             // The notice goes first so clients still know the nickname when rendering it.
             let mut effects =
                 vec![Self::notice(Some(pid), NoticeAction::Left), self.broadcast_room()];
-            effects.extend(self.reevaluate_hold(now_ms));
+            effects.extend(self.reevaluate_wait(now_ms));
             effects
         } else {
             Vec::new()

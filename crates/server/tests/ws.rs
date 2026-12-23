@@ -106,7 +106,7 @@ async fn pause_broadcast_to_all() {
     .await;
     let req = h.req();
     h.send(ClientMsg::Play { req_id: req, position_ms: None }).await;
-    let m = g.recv_until(|m| matches!(m, ServerMsg::Playback(p) if !p.paused)).await;
+    let m = g.recv_until(|m| matches!(m, ServerMsg::Playback(p) if p.wants_to_play())).await;
     let ServerMsg::Playback(p) = m else { unreachable!() };
     assert_eq!(p.item_id, Some(ItemId(1)));
     server.shutdown().await;

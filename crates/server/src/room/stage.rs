@@ -1,21 +1,6 @@
-//! What the room is doing, as one value, and every way from one stage to another.
+//! Every way the room goes from one [`Stage`] to another.
 
-use sppy_proto::{HoldReason, ParticipantId};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Stage {
-    /// No current item.
-    Empty,
-    /// The item stands still until those in `waiting_for` are there; then it plays, or
-    /// stays paused if someone paused it meanwhile.
-    Waiting {
-        reason: HoldReason,
-        waiting_for: Vec<ParticipantId>,
-        then_play: bool,
-    },
-    Playing,
-    Paused,
-}
+use sppy_proto::{ParticipantId, Stage, Wait, WaitReason};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum StageEvent {
@@ -36,50 +21,40 @@ pub(super) enum StageEvent {
     LastEnded,
 }
 
-impl Stage {
-    pub(super) fn next(self, ev: StageEvent) -> Stage {
-        use StageEvent as E;
-        match (self, ev) {
-            (_, E::Selected { waiting_for, play }) => {
-                Stage::Waiting { reason: HoldReason::ItemStart, waiting_for, then_play: play }
-            }
-            (_, E::Cleared) | (Stage::Empty, _) => Stage::Empty,
-
-            // Play and pause say only what comes after the wait.
-            (Stage::Waiting { reason, waiting_for, .. }, E::Play) => {
-                Stage::Waiting { reason, waiting_for, then_play: true }
-            }
-            (Stage::Waiting { reason, waiting_for, .. }, E::Pause) => {
-                Stage::Waiting { reason, waiting_for, then_play: false }
-            }
-            (Stage::Waiting { then_play: true, .. }, E::WaitOver) => Stage::Playing,
-            (Stage::Waiting { then_play: false, .. }, E::WaitOver) => Stage::Paused,
-            (waiting @ Stage::Waiting { .. }, E::Stalled(_) | E::LastEnded) => waiting,
-
-            (Stage::Playing, E::Pause | E::LastEnded) => Stage::Paused,
-            (Stage::Playing, E::Stalled(waiting_for)) => {
-                Stage::Waiting { reason: HoldReason::Stalled, waiting_for, then_play: true }
-            }
-            (Stage::Playing, E::Play | E::WaitOver) => Stage::Playing,
-
-            (Stage::Paused, E::Play) => Stage::Playing,
-            (Stage::Paused, E::Pause | E::Stalled(_) | E::WaitOver | E::LastEnded) => Stage::Paused,
+pub(super) fn next(stage: Stage, ev: StageEvent) -> Stage {
+    use StageEvent as E;
+    match (stage, ev) {
+        (_, E::Selected { waiting_for, play }) => {
+            Stage::Waiting(Wait { reason: WaitReason::ItemStart, waiting_for, then_play: play })
         }
-    }
+        (_, E::Cleared) | (Stage::Empty, _) => Stage::Empty,
 
-    /// Whether the item plays, or will once the wait is over.
-    pub(super) fn wants_to_play(&self) -> bool {
-        matches!(self, Stage::Playing | Stage::Waiting { then_play: true, .. })
-    }
+        // Play and pause say only what comes after the wait.
+        (Stage::Waiting(wait), E::Play) => Stage::Waiting(Wait { then_play: true, ..wait }),
+        (Stage::Waiting(wait), E::Pause) => Stage::Waiting(Wait { then_play: false, ..wait }),
+        (Stage::Waiting(wait), E::WaitOver) => {
+            if wait.then_play {
+                Stage::Playing
+            } else {
+                Stage::Paused
+            }
+        }
+        (waiting @ Stage::Waiting(_), E::Stalled(_) | E::LastEnded) => waiting,
 
-    pub(super) fn is_waiting(&self) -> bool {
-        matches!(self, Stage::Waiting { .. })
-    }
+        (Stage::Playing, E::Pause | E::LastEnded) => Stage::Paused,
+        (Stage::Playing, E::Stalled(waiting_for)) => {
+            Stage::Waiting(Wait { reason: WaitReason::Stalled, waiting_for, then_play: true })
+        }
+        (Stage::Playing, E::Play | E::WaitOver) => Stage::Playing,
 
-    /// Whether the item waits to start, and has not played yet.
-    pub(super) fn is_starting(&self) -> bool {
-        matches!(self, Stage::Waiting { reason: HoldReason::ItemStart, .. })
+        (Stage::Paused, E::Play) => Stage::Playing,
+        (Stage::Paused, E::Pause | E::Stalled(_) | E::WaitOver | E::LastEnded) => Stage::Paused,
     }
+}
+
+/// Whether the item waits to start, and has not played yet.
+pub(super) fn is_starting(stage: &Stage) -> bool {
+    stage.wait().is_some_and(|w| w.reason == WaitReason::ItemStart)
 }
 
 #[cfg(test)]
@@ -89,15 +64,15 @@ mod tests {
     const P1: ParticipantId = ParticipantId(1);
     const P2: ParticipantId = ParticipantId(2);
 
-    fn waiting(reason: HoldReason, then_play: bool) -> Stage {
-        Stage::Waiting { reason, waiting_for: vec![P1], then_play }
+    fn waiting(reason: WaitReason, then_play: bool) -> Stage {
+        Stage::Waiting(Wait { reason, waiting_for: vec![P1], then_play })
     }
 
     #[test]
     fn every_stage_answers_every_event() {
-        use HoldReason::{ItemStart, Stalled};
         use Stage::{Empty, Paused, Playing};
         use StageEvent as E;
+        use WaitReason::{ItemStart, Stalled};
         let stall = || E::Stalled(vec![P1]);
         let mut table = vec![
             (Empty, E::Play, Empty),
@@ -130,14 +105,14 @@ mod tests {
         }
         for from in [Empty, Playing, Paused, waiting(ItemStart, true), waiting(Stalled, false)] {
             for play in [true, false] {
-                let to =
-                    Stage::Waiting { reason: ItemStart, waiting_for: vec![P2], then_play: play };
+                let wait = Wait { reason: ItemStart, waiting_for: vec![P2], then_play: play };
+                let to = Stage::Waiting(wait);
                 table.push((from.clone(), E::Selected { waiting_for: vec![P2], play }, to));
             }
             table.push((from, E::Cleared, Empty));
         }
         for (from, ev, to) in table {
-            assert_eq!(from.clone().next(ev.clone()), to, "{from:?} on {ev:?}");
+            assert_eq!(next(from.clone(), ev.clone()), to, "{from:?} on {ev:?}");
         }
     }
 }

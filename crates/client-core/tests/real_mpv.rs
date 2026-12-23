@@ -79,7 +79,11 @@ async fn two_real_mpv_clients_stay_in_sync() {
     .await;
     a.commands.send(UiCommand::PlaylistAdd(vec![Source::File { file_id }])).unwrap();
     wait("ready", 10, || {
-        a.state.borrow().playback.as_ref().is_some_and(|p| p.item_id.is_some() && p.hold.is_none())
+        a.state
+            .borrow()
+            .playback
+            .as_ref()
+            .is_some_and(|p| p.item_id.is_some() && p.wait().is_none())
     })
     .await;
     a.commands.send(UiCommand::Play).unwrap();
@@ -148,12 +152,12 @@ end)
     a.commands.send(UiCommand::PlaylistAdd(vec![Source::File { file_id }])).unwrap();
     let playback = || a.state.borrow().playback.clone();
     let room = |f: fn(&sppy_proto::PlaybackState) -> bool| playback().as_ref().is_some_and(f);
-    wait("loaded", 10, || room(|p| p.item_id.is_some() && p.hold.is_none())).await;
+    wait("loaded", 10, || room(|p| p.item_id.is_some() && p.wait().is_none())).await;
     a.commands.send(UiCommand::Play).unwrap();
-    wait("playing", 5, || room(|p| !p.paused)).await;
-    wait("paused in mpv", 15, || room(|p| p.paused)).await;
+    wait("playing", 5, || room(|p| p.wants_to_play())).await;
+    wait("paused in mpv", 15, || room(|p| !p.wants_to_play())).await;
     let paused_at = playback().unwrap().position_ms;
-    wait("resumed in mpv", 10, || room(|p| !p.paused)).await;
+    wait("resumed in mpv", 10, || room(|p| p.wants_to_play())).await;
     let resumed_at = playback().unwrap().position_ms;
     eprintln!("paused at {paused_at} ms, resumed at {resumed_at} ms");
     assert!(resumed_at < paused_at + 1000, "paused at {paused_at} ms, resumed at {resumed_at} ms");
@@ -190,7 +194,11 @@ async fn real_mpv_keeps_its_offset() {
     wait("connected", 10, || a.state.borrow().connection == ConnState::Connected).await;
     a.commands.send(UiCommand::PlaylistAdd(vec![Source::File { file_id }])).unwrap();
     wait("ready", 10, || {
-        a.state.borrow().playback.as_ref().is_some_and(|p| p.item_id.is_some() && p.hold.is_none())
+        a.state
+            .borrow()
+            .playback
+            .as_ref()
+            .is_some_and(|p| p.item_id.is_some() && p.wait().is_none())
     })
     .await;
     a.commands.send(UiCommand::Play).unwrap();
@@ -205,6 +213,6 @@ async fn real_mpv_keeps_its_offset() {
     let band = sppy_sync::SyncParams::default().dead_band_ms as i64;
     assert!(worst <= band, "worst {worst} ms off the offset");
     let room = a.state.borrow().playback.clone().unwrap();
-    assert!(!room.paused, "the room plays on");
+    assert!(room.wants_to_play(), "the room plays on");
     server.shutdown().await;
 }

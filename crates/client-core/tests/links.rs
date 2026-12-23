@@ -80,7 +80,7 @@ async fn skipping_a_link_lets_the_room_go_on_without_me() {
     .await;
     assert!(!loaded(&h, LINK));
     eventually("the room no longer waits for me", 5, || {
-        snap(&h.handle).playback.is_some_and(|p| p.hold.is_none())
+        snap(&h.handle).playback.is_some_and(|p| p.wait().is_none())
     })
     .await;
     server.shutdown().await;

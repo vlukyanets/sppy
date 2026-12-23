@@ -1,29 +1,37 @@
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ItemId, ParticipantId, ReqId, RoomId};
+use crate::ids::{ItemId, ParticipantId, ReqId, RoomId, RunId};
 use crate::library::{Fingerprint, Subtitle};
 
 /// Server-authoritative playback state (spec §6.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackState {
+    pub run: RunId,
+    /// `None` only in [`Stage::Empty`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<ItemId>,
+    pub stage: Stage,
+    /// Where the item was at `at_server_ms`.
     pub position_ms: u64,
     pub at_server_ms: u64,
-    /// Human intent.
-    pub paused: bool,
     pub speed: f64,
-    /// System block (waiting for participants).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hold: Option<Hold>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Cause>,
 }
 
 impl PlaybackState {
-    /// The video plays only when nobody paused it and the server is not holding the room.
     pub fn is_playing(&self) -> bool {
-        !self.paused && self.hold.is_none()
+        self.stage == Stage::Playing
+    }
+
+    /// See [`Stage::wait`].
+    pub fn wait(&self) -> Option<&Wait> {
+        self.stage.wait()
+    }
+
+    /// See [`Stage::wants_to_play`].
+    pub fn wants_to_play(&self) -> bool {
+        self.stage.wants_to_play()
     }
 
     /// Position the room should be at, at server time `now_server_ms`.
@@ -36,22 +44,56 @@ impl PlaybackState {
     }
 }
 
+/// What the room is doing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hold {
-    pub reason: HoldReason,
+#[serde(tag = "kind")]
+pub enum Stage {
+    /// No current item.
+    Empty,
+    /// The item stands still until those waited for are there.
+    Waiting(Wait),
+    Playing,
+    Paused,
+}
+
+impl Stage {
+    pub fn wait(&self) -> Option<&Wait> {
+        match self {
+            Stage::Waiting(wait) => Some(wait),
+            Stage::Empty | Stage::Playing | Stage::Paused => None,
+        }
+    }
+
+    /// Whether the item plays, or will once the wait is over.
+    pub fn wants_to_play(&self) -> bool {
+        match self {
+            Stage::Playing => true,
+            Stage::Waiting(wait) => wait.then_play,
+            Stage::Empty | Stage::Paused => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub reason: WaitReason,
     pub waiting_for: Vec<ParticipantId>,
+    /// Whether the item plays after the wait, or stays paused.
+    pub then_play: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HoldReason {
+pub enum WaitReason {
+    /// The item has not played yet.
     ItemStart,
+    /// Someone has been buffering for too long.
     Stalled,
 }
 
-impl HoldReason {
-    /// Whether this hold waits for Ready (when [`ready_needed`]), not only for the players.
+impl WaitReason {
+    /// Whether this wait is also for Ready (when [`ready_needed`]), not only for the players.
     pub fn wants_ready(self) -> bool {
-        self == HoldReason::ItemStart
+        self == WaitReason::ItemStart
     }
 }
 
@@ -97,7 +139,7 @@ pub struct Participant {
 }
 
 impl Participant {
-    /// Connected, with a player that has the item or is getting it: holds wait only for
+    /// Connected, with a player that has the item or is getting it: the room waits only for
     /// such participants. One rule for the server and the app.
     pub fn takes_part(&self) -> bool {
         self.connected

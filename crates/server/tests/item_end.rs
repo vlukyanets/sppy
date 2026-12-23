@@ -63,7 +63,7 @@ async fn the_room_moves_on_when_the_file_ends_with_nobody_watching() {
     h.send(ClientMsg::SetStatus { item_id: items[0], status: ready }).await;
     h.recv_until(|m| {
         matches!(m, ServerMsg::Playback(p)
-            if p.item_id == Some(items[0]) && p.hold.is_none() && !p.paused)
+            if p.item_id == Some(items[0]) && p.wait().is_none() && p.wants_to_play())
     })
     .await;
     // The host closes the player and does nothing else.

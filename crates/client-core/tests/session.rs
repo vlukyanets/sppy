@@ -69,7 +69,8 @@ async fn user_pause_in_player_propagates() {
     let band = sppy_sync::SyncParams::default().pause_band_ms as i64;
     eventually("both within the pause band of the room's pause", 5, || {
         let (ra, rb) = (a.remote(), b.remote());
-        let room = snap(&b.handle).playback.filter(|p| p.paused).map(|p| p.position_ms as i64);
+        let room =
+            snap(&b.handle).playback.filter(|p| !p.wants_to_play()).map(|p| p.position_ms as i64);
         trace(format!(
             "a pos={} paused={} | b pos={} paused={} | room {room:?}",
             ra.position_ms(),
@@ -159,7 +160,7 @@ async fn item_end_advances_both() {
     eventually("both on item 2", 8, || loaded_u2(&a) && loaded_u2(&b)).await;
     // Item 2 is short and may already have ended: check that it started (hold released).
     eventually("room started item 2", 5, || {
-        snap(&a.handle).playback.is_some_and(|p| p.item_id == Some(ItemId(2)) && p.hold.is_none())
+        snap(&a.handle).playback.is_some_and(|p| p.item_id == Some(ItemId(2)) && p.wait().is_none())
     })
     .await;
     server.shutdown().await;
@@ -271,7 +272,7 @@ async fn reselecting_the_current_item_does_not_wait_forever() {
     })
     .await;
     eventually("hold released again", 5, || {
-        snap(&a.handle).playback.is_some_and(|p| p.hold.is_none())
+        snap(&a.handle).playback.is_some_and(|p| p.wait().is_none())
     })
     .await;
     eventually("both playing in sync", SYNC_SECS, || a.synced() && b.synced()).await;

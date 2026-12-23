@@ -12,16 +12,16 @@ mod status;
 use std::collections::{HashMap, VecDeque};
 
 use sppy_proto::{
-    Cause, ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Hold, Item,
+    Cause, ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Item,
     ItemId, LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry,
-    Repeat, ReqId, RoomId, RoomSettings, RoomState, ServerMsg, Welcome,
+    Repeat, ReqId, RoomId, RoomSettings, RoomState, RunId, ServerMsg, Stage, Welcome,
 };
 
 pub use participants::{JoinRequest, JoinRole, Joined};
 pub use persist::PersistedState;
 use playback::PlaybackCmd;
 pub use playlist::FileInfo;
-use stage::{Stage, StageEvent};
+use stage::StageEvent;
 
 use crate::rate::TokenBucket;
 
@@ -133,6 +133,8 @@ pub struct Room {
     playlist: Vec<Item>,
     next_item_id: u64,
     catalog: HashMap<FileId, FileInfo>,
+    /// How many items have been started so far: the number of the current run.
+    run: RunId,
     /// Changed only by [`Room::go`].
     stage: Stage,
     /// The current item; `None` only in [`Stage::Empty`].
@@ -174,6 +176,7 @@ impl Room {
             playlist: Vec::new(),
             next_item_id: 1,
             catalog: HashMap::new(),
+            run: RunId(0),
             stage: Stage::Empty,
             item_id: None,
             position_ms: 0,
@@ -216,17 +219,12 @@ impl Room {
     /// The playback as clients are told it.
     pub fn playback(&self) -> PlaybackState {
         PlaybackState {
+            run: self.run,
             item_id: self.item_id,
+            stage: self.stage.clone(),
             position_ms: self.position_ms,
             at_server_ms: self.at_server_ms,
-            paused: !self.stage.wants_to_play(),
             speed: self.speed,
-            hold: match &self.stage {
-                Stage::Waiting { reason, waiting_for, .. } => {
-                    Some(Hold { reason: *reason, waiting_for: waiting_for.clone() })
-                }
-                Stage::Empty | Stage::Playing | Stage::Paused => None,
-            },
             cause: self.cause,
         }
     }

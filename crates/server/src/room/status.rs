@@ -1,11 +1,12 @@
 //! Participant statuses, holds, end of item, delivery progress and chat (spec §4.5, §6.4).
 
 use sppy_proto::{
-    ChatMessage, Delivery, Event, Hold, HoldReason, ItemId, MediaStatus, NoticeAction,
-    ParticipantId, ProgressEntry, Repeat, ReqId, ServerMsg, SkipReason, Source,
+    ChatMessage, Delivery, Event, ItemId, MediaStatus, NoticeAction, ParticipantId, ProgressEntry,
+    Repeat, ReqId, ServerMsg, SkipReason, Source, Stage, Wait, WaitReason,
 };
 
-use super::{Effect, Room, Stage, StageEvent};
+use super::stage::is_starting;
+use super::{Effect, Room, StageEvent};
 
 const CHAT_HISTORY: usize = 50;
 const MAX_CHAT_CHARS: usize = 500;
@@ -133,7 +134,7 @@ impl Room {
         if joined_the_start {
             effects.push(self.broadcast_playback());
         }
-        effects.extend(self.reevaluate_hold(now_ms));
+        effects.extend(self.reevaluate_wait(now_ms));
         effects
     }
 
@@ -142,7 +143,7 @@ impl Room {
     /// start before their player has loaded it. Whether `pid` was added.
     pub(super) fn join_item_start(&mut self, pid: ParticipantId) -> bool {
         match &mut self.stage {
-            Stage::Waiting { reason: HoldReason::ItemStart, waiting_for, .. }
+            Stage::Waiting(Wait { reason: WaitReason::ItemStart, waiting_for, .. })
                 if !waiting_for.contains(&pid) =>
             {
                 waiting_for.push(pid);
@@ -160,7 +161,7 @@ impl Room {
         pid: ParticipantId,
         ready: bool,
     ) -> Vec<Effect> {
-        if !self.stage.is_starting() {
+        if !is_starting(&self.stage) {
             return Vec::new();
         }
         let Some(m) = self.member_mut(pid) else { return Vec::new() };
@@ -170,18 +171,16 @@ impl Room {
         m.info.ready = ready;
         self.room_dirty = true;
         let mut effects = vec![Self::notice(Some(pid), NoticeAction::ReadyChanged { ready })];
-        effects.extend(self.reevaluate_hold(now_ms));
+        effects.extend(self.reevaluate_wait(now_ms));
         effects
     }
 
-    /// Release the hold once everyone it waits for is ready or inactive.
-    pub(super) fn reevaluate_hold(&mut self, now_ms: u64) -> Vec<Effect> {
-        let Stage::Waiting { reason, waiting_for, .. } = &self.stage else {
-            return Vec::new();
-        };
-        let wants_ready = reason.wants_ready()
+    /// End the wait once everyone it waits for is ready or inactive.
+    pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
+        let Some(wait) = self.stage.wait() else { return Vec::new() };
+        let wants_ready = wait.reason.wants_ready()
             && sppy_proto::ready_needed(self.ready_check, self.members.iter().map(|m| &m.info));
-        let still_waiting = waiting_for.iter().any(|pid| {
+        let still_waiting = wait.waiting_for.iter().any(|pid| {
             self.member(*pid).is_some_and(|m| {
                 self.counts(m.info.id)
                     && (!matches!(m.info.status, MediaStatus::Ready { .. })
@@ -194,29 +193,29 @@ impl Room {
         self.go(now_ms, StageEvent::WaitOver);
         self.playback_changed();
         self.cause = None;
-        vec![self.broadcast_playback(), Self::notice(None, NoticeAction::HoldEnded)]
+        vec![self.broadcast_playback(), Self::notice(None, NoticeAction::WaitEnded)]
     }
 
-    /// Host override: end the current hold even though someone is not ready.
+    /// Host override: end the current wait even though someone is not ready.
     pub(super) fn start_without_waiting(
         &mut self,
         now_ms: u64,
         pid: ParticipantId,
         req_id: ReqId,
     ) -> Vec<Effect> {
-        let Stage::Waiting { waiting_for, .. } = &self.stage else { return Vec::new() };
+        let Some(wait) = self.stage.wait() else { return Vec::new() };
         // The room goes on without them: the stall it waited for does not hold it again,
         // only a new one does.
-        for pid in waiting_for {
+        for pid in &wait.waiting_for {
             self.stalled_since.remove(pid);
         }
         self.go(now_ms, StageEvent::WaitOver);
         self.playback_changed();
         self.cause = Some(sppy_proto::Cause { participant_id: pid, req_id });
-        vec![self.broadcast_playback(), Self::notice(Some(pid), NoticeAction::HoldEnded)]
+        vec![self.broadcast_playback(), Self::notice(Some(pid), NoticeAction::WaitEnded)]
     }
 
-    /// Start a `Stalled` hold for participants stalled for at least `stall_hold_secs`.
+    /// Start a `Stalled` wait for participants stalled for at least `stall_hold_secs`.
     pub(super) fn check_stalls(&mut self, now_ms: u64) -> Vec<Effect> {
         let limit_ms = u64::from(self.config.settings.stall_hold_secs) * 1000;
         if limit_ms == 0 || !(self.stage == Stage::Playing) {
@@ -232,13 +231,16 @@ impl Room {
             return Vec::new();
         }
         stalled.sort();
-        let hold = Hold { reason: HoldReason::Stalled, waiting_for: stalled.clone() };
         let position = self.expected_position_ms(now_ms);
         self.rebase(now_ms, position);
         self.go(now_ms, StageEvent::Stalled(stalled));
         self.playback_changed();
         self.cause = None;
-        vec![self.broadcast_playback(), Self::notice(None, NoticeAction::HoldStarted { hold })]
+        let mut effects = vec![self.broadcast_playback()];
+        if let Some(wait) = self.stage.wait() {
+            effects.push(Self::notice(None, NoticeAction::WaitStarted { wait: wait.clone() }));
+        }
+        effects
     }
 
     /// A player reached the end. Counts only when the server cannot tell the end itself (no
@@ -256,7 +258,7 @@ impl Room {
         // reported length for shorter clips, must have played.
         let reported = self.current_item().and_then(|i| i.duration_ms);
         let min_played = reported.map_or(MIN_PLAYED_MS, |d| MIN_PLAYED_MS.min(d / 2));
-        if self.stage.is_waiting() || self.expected_position_ms(now_ms) < min_played {
+        if self.stage.wait().is_some() || self.expected_position_ms(now_ms) < min_played {
             return Vec::new();
         }
         self.ended.insert(pid, self.expected_position_ms(now_ms));
@@ -266,7 +268,7 @@ impl Room {
     /// Called every tick and on every end report: move on when the item is over.
     pub(super) fn check_item_end(&mut self, now_ms: u64) -> Vec<Effect> {
         let Some(item) = self.current_item() else { return Vec::new() };
-        if self.stage.is_waiting() {
+        if self.stage.wait().is_some() {
             return Vec::new();
         }
         let expected = self.expected_position_ms(now_ms);

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{ItemId, ParticipantId};
-use crate::state::{ControlMode, Hold, LagPolicy, Repeat};
+use crate::state::{ControlMode, LagPolicy, Repeat, Wait};
 
 /// Structured notification; clients render the text themselves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,10 +61,10 @@ pub enum NoticeAction {
         participant_id: ParticipantId,
         allowed: bool,
     },
-    HoldStarted {
-        hold: Hold,
+    WaitStarted {
+        wait: Wait,
     },
-    HoldEnded,
+    WaitEnded,
     ItemSkipped {
         item_id: ItemId,
         reason: SkipReason,
