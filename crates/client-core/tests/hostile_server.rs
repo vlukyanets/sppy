@@ -99,7 +99,7 @@ fn participant(id: u64) -> Participant {
         is_host: false,
         can_control: true,
         connected: true,
-        status: MediaStatus::Loading,
+        status: PlayerReport::Loading,
         ready: false,
     }
 }

@@ -54,7 +54,7 @@ fn room() -> RoomState {
         is_host: id == 2,
         can_control: true,
         connected: true,
-        status: MediaStatus::Failed { message: "x".repeat(100_000) },
+        status: PlayerReport::Failed { message: "x".repeat(100_000) },
         ready: true,
     };
     RoomState {

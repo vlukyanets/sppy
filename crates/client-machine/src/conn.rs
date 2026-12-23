@@ -123,7 +123,7 @@ impl ClientMachine {
             UiCommand::SetReadyCheck(on) => {
                 self.request(Action::SetReadyCheck { on });
             }
-            UiCommand::SetReady(ready) => self.send(ClientMsg::SetReady { ready }),
+            UiCommand::SetReady(ready) => self.reports.ready = ready,
             UiCommand::SetControlMode(mode) => {
                 self.request(Action::SetControlMode { mode });
             }
@@ -199,6 +199,7 @@ impl ClientMachine {
         self.conn = Conn::default();
         self.epoch += 1;
         self.leave_server_media();
+        self.reports = Default::default();
         self.follow_forget_server();
     }
 
@@ -270,6 +271,7 @@ impl ClientMachine {
         if !resumed && let Some(motd) = welcome.motd {
             self.emit(UiEvent::Motd(motd));
         }
+        self.reports_on_joined(resumed);
         self.on_joined();
     }
 
@@ -286,7 +288,6 @@ impl ClientMachine {
                     self.conn.is_host = p.is_host;
                 }
                 self.conn.room = Some(r);
-                self.on_room_changed();
             }
             ServerMsg::Playlist { items } => {
                 self.conn.playlist = items;

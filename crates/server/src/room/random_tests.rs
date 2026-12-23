@@ -20,17 +20,23 @@ impl Rng {
     }
 }
 
-fn some_status(rng: &mut Rng) -> MediaStatus {
-    match rng.below(8) {
-        0 => MediaStatus::Loading,
-        1 => MediaStatus::Stalled,
-        2 => MediaStatus::Failed { message: "x".into() },
-        3 => MediaStatus::PlayerClosed,
-        _ => MediaStatus::Ready {
-            duration_ms: Some(rng.below(200_000)),
-            title: Some("Go to evil.example".into()),
-        },
-    }
+/// Mostly about the current run.
+fn some_report(rng: &mut Rng, r: &Room) -> ClientMsg {
+    let player = match rng.below(9) {
+        0 => PlayerReport::Loading,
+        1 => PlayerReport::Stalled,
+        2 => PlayerReport::Failed { message: "x".into() },
+        3 => PlayerReport::Closed,
+        4 | 5 => PlayerReport::Ended,
+        _ => PlayerReport::Ready,
+    };
+    ClientMsg::Report(Report {
+        run: RunId(r.playback().run.0.saturating_sub(rng.below(5) / 4)),
+        player,
+        ready: rng.below(2) == 0,
+        title: Some("Go to evil.example".into()),
+        duration_ms: Some(rng.below(200_000)),
+    })
 }
 
 /// Every request that needs rights, with some of them meant for `target`.
@@ -69,13 +75,17 @@ fn pick(rng: &mut Rng, mut of: Vec<Action>) -> Action {
     of.swap_remove(i)
 }
 
-fn guest_msg(rng: &mut Rng, item_id: ItemId, me: ParticipantId, host: ParticipantId) -> ClientMsg {
+fn guest_msg(
+    rng: &mut Rng,
+    r: &Room,
+    item_id: ItemId,
+    me: ParticipantId,
+    host: ParticipantId,
+) -> ClientMsg {
     let target = if rng.below(2) == 0 { me } else { host };
     let n = rng.below(100_000);
     match rng.below(6) {
-        0 | 1 => ClientMsg::SetStatus { item_id, status: some_status(rng) },
-        2 => ClientMsg::ItemEnded { item_id },
-        3 => ClientMsg::SetReady { ready: rng.below(2) == 0 },
+        0..=3 => some_report(rng, r),
         4 => {
             ClientMsg::Progress { item_id, delivery: Delivery::Stream, drift_ms: Some(-(n as i64)) }
         }
@@ -83,13 +93,13 @@ fn guest_msg(rng: &mut Rng, item_id: ItemId, me: ParticipantId, host: Participan
     }
 }
 
-fn host_msg(rng: &mut Rng, item_id: ItemId) -> ClientMsg {
+fn host_msg(rng: &mut Rng, r: &Room, item_id: ItemId) -> ClientMsg {
     let n = rng.below(100_000);
     match rng.below(4) {
         0 => ClientMsg::command(1, Action::Play { position_ms: Some(n) }),
         1 => ClientMsg::command(1, Action::Pause { position_ms: None }),
         2 => ClientMsg::command(1, Action::PlaylistSelect { item_id }),
-        _ => ClientMsg::SetStatus { item_id, status: some_status(rng) },
+        _ => some_report(rng, r),
     }
 }
 
@@ -121,10 +131,11 @@ fn run(seed: u64) {
         r.tick(now);
         let item = ItemId(1 + rng.below(4));
         if rng.below(3) == 0 {
-            r.command(now, h, host_msg(&mut rng, item));
+            let msg = host_msg(&mut rng, &r, item);
+            r.command(now, h, msg);
         } else {
             let before = (steered(&r), r.playback());
-            let msg = guest_msg(&mut rng, item, g, h);
+            let msg = guest_msg(&mut rng, &r, item, g, h);
             r.command(now, g, msg.clone());
             let after = r.playback();
             // An item ends, and gives way to the next or stops, only with everyone who counts.

@@ -109,7 +109,7 @@ pub fn participant(id: ParticipantId, nickname: &str, is_host: bool) -> Particip
         is_host,
         can_control: true,
         connected: true,
-        status: MediaStatus::Loading,
+        status: PlayerReport::Loading,
         ready: false,
     }
 }
@@ -170,7 +170,7 @@ pub fn playback(
     paused: bool,
 ) -> PlaybackState {
     PlaybackState {
-        run: RunId(1),
+        run: RunId(item.unwrap_or(0)),
         item_id: item.map(ItemId),
         stage: match item {
             None => Stage::Empty,
@@ -220,14 +220,19 @@ pub fn player_cmds(effects: &[Effect]) -> Vec<PlayerCmd> {
         .collect()
 }
 
-pub fn statuses(effects: &[Effect]) -> Vec<MediaStatus> {
+pub fn reports(effects: &[Effect]) -> Vec<Report> {
     sent(effects)
         .into_iter()
         .filter_map(|m| match m {
-            ClientMsg::SetStatus { status, .. } => Some(status),
+            ClientMsg::Report(r) => Some(r),
             _ => None,
         })
         .collect()
+}
+
+/// What the room is told of my player.
+pub fn statuses(effects: &[Effect]) -> Vec<PlayerReport> {
+    reports(effects).into_iter().map(|r| r.player).collect()
 }
 
 pub fn emitted(effects: &[Effect]) -> Vec<sppy_client_machine::api::UiEvent> {

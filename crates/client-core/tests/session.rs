@@ -185,7 +185,7 @@ async fn player_crash_restarts_once() {
     server.shutdown().await;
 }
 
-fn my_status(p: &Peer) -> Option<MediaStatus> {
+fn my_status(p: &Peer) -> Option<PlayerReport> {
     let s = snap(&p.handle);
     let me = s.me?;
     s.room?.participants.into_iter().find(|x| x.id == me).map(|x| x.status)
@@ -201,7 +201,7 @@ async fn second_crash_marks_closed() {
     eventually("relaunched", 3, || a.launcher.launches() == 2).await;
     a.remote().exit(None);
     eventually("closed", 3, || !snap(&a.handle).player_open).await;
-    eventually("server knows", 3, || my_status(&a) == Some(MediaStatus::PlayerClosed)).await;
+    eventually("server knows", 3, || my_status(&a) == Some(PlayerReport::Closed)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(a.launcher.launches(), 2);
     server.shutdown().await;
@@ -215,7 +215,7 @@ async fn clean_exit_marks_closed_and_open_player_relaunches() {
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
     b.remote().exit(Some(0));
-    eventually("b closed", 3, || my_status(&b) == Some(MediaStatus::PlayerClosed)).await;
+    eventually("b closed", 3, || my_status(&b) == Some(PlayerReport::Closed)).await;
     assert_eq!(b.launcher.launches(), 1);
     assert!(is_playing(&a), "room goes on without b");
     b.send(UiCommand::OpenPlayer);
@@ -232,7 +232,7 @@ async fn load_failure_reported_room_continues() {
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
     b.remote().fail_load("yt-dlp failed");
-    eventually("failed status", 3, || matches!(my_status(&b), Some(MediaStatus::Failed { .. })))
+    eventually("failed status", 3, || matches!(my_status(&b), Some(PlayerReport::Failed { .. })))
         .await;
     assert!(is_playing(&a));
     eventually("a in sync", SYNC_SECS, || a.synced()).await;

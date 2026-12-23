@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use sppy_proto::{
     Action, Cause, ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId,
     Item, ItemId, LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState,
-    ProgressEntry, Repeat, ReqId, RoomId, RoomSettings, RoomState, RunId, ServerMsg, Stage,
+    ProgressEntry, Repeat, Report, ReqId, RoomId, RoomSettings, RoomState, RunId, ServerMsg, Stage,
     Welcome,
 };
 
@@ -37,10 +37,14 @@ const MAX_URL_CHARS: usize = sppy_common::weblink::MAX_LINK_CHARS;
 /// Chat messages a participant may send at once; after that one per [`CHAT_REFILL_MS`].
 const CHAT_BURST: u32 = 10;
 const CHAT_REFILL_MS: u64 = 1000;
-/// Changes (playlist edits, Ready) a participant may make at once; after that one per
+/// Changes of the playlist a participant may make at once; after that one per
 /// [`CHANGE_REFILL_MS`]. Each goes to everyone, so they are kept far below the message rate.
 pub(crate) const CHANGE_BURST: u32 = 20;
 const CHANGE_REFILL_MS: u64 = 300;
+/// Reports about the own player a participant may send at once; after that one per
+/// [`REPORT_REFILL_MS`], with the last one kept until then.
+pub(crate) const REPORT_BURST: u32 = 20;
+pub(crate) const REPORT_REFILL_MS: u64 = 300;
 /// Playback commands (play, pause, seek, speed) a participant may give at once; after that
 /// one per [`PLAYBACK_REFILL_MS`]. Each moves every player in the room.
 pub(crate) const PLAYBACK_BURST: u32 = 10;
@@ -108,6 +112,13 @@ struct Member {
     chat_rate: TokenBucket,
     change_rate: TokenBucket,
     playback_rate: TokenBucket,
+    report_rate: TokenBucket,
+    /// The last report over the limit: applied once the limit allows.
+    pending_report: Option<Report>,
+    /// Where the room was when their player reached the end, while it stands there. Counts
+    /// only without a server duration. Played again from earlier, the item is not over
+    /// before the room gets there.
+    ended_at: Option<u64>,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
     /// The item whose length this participant's player raised since it opened it (once
@@ -151,10 +162,6 @@ pub struct Room {
     progress: HashMap<ParticipantId, ProgressEntry>,
     progress_dirty: bool,
     last_progress_ms: Option<u64>,
-    /// Who reported the end of the current item (counts only without a server duration)
-    /// and where the room was then. Played again from earlier, the item is not over before
-    /// it gets there.
-    ended: HashMap<ParticipantId, u64>,
     /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
     room_dirty: bool,
     /// Items players' reports changed: each goes out with the next tick, once.
@@ -189,7 +196,6 @@ impl Room {
             progress: HashMap::new(),
             progress_dirty: false,
             last_progress_ms: None,
-            ended: Default::default(),
             room_dirty: false,
             items_dirty: Vec::new(),
             went_back_at: None,
@@ -255,7 +261,7 @@ impl Room {
 
     /// Periodic housekeeping (every 250 ms from the I/O layer).
     pub fn tick(&mut self, now_ms: u64) -> Vec<Effect> {
-        let mut effects = Vec::new();
+        let mut effects = self.apply_pending_reports(now_ms);
         if std::mem::take(&mut self.room_dirty) {
             effects.push(self.broadcast_room());
         }
@@ -290,25 +296,14 @@ impl Room {
                 Ok(()) => self.act(now_ms, pid, req_id, action),
                 Err(code) => self.denied(pid, req_id, code),
             },
-            ClientMsg::SetStatus { item_id, status } => {
-                self.set_status(now_ms, pid, item_id, status)
-            }
+            ClientMsg::Report(report) => self.report(now_ms, pid, report),
             ClientMsg::Progress { item_id, delivery, drift_ms } => {
                 self.progress(pid, item_id, delivery, drift_ms)
             }
-            ClientMsg::ItemEnded { item_id } => self.item_ended(now_ms, pid, item_id),
-            // Over the limit, chat and Ready are dropped: the app shows the room's own
-            // state anyway.
+            // Over the limit, chat is dropped: the app shows only what the room has.
             ClientMsg::Chat { text } => {
                 if self.member_mut(pid).is_some_and(|m| m.chat_rate.try_take(now_ms)) {
                     self.chat(pid, text)
-                } else {
-                    Vec::new()
-                }
-            }
-            ClientMsg::SetReady { ready } => {
-                if self.member_mut(pid).is_some_and(|m| m.change_rate.try_take(now_ms)) {
-                    self.set_ready(now_ms, pid, ready)
                 } else {
                     Vec::new()
                 }
@@ -408,7 +403,10 @@ impl Room {
         self.stalled_since.clear();
         self.progress.clear();
         self.progress_dirty = false;
-        self.ended.clear();
+        for m in &mut self.members {
+            m.ended_at = None;
+            m.pending_report = None;
+        }
     }
 
     /// The current item's duration as the server read it from the file, if it could.
@@ -474,7 +472,7 @@ impl Room {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_set_status(&mut self, pid: ParticipantId, status: sppy_proto::MediaStatus) {
+    pub(crate) fn test_set_status(&mut self, pid: ParticipantId, status: sppy_proto::PlayerReport) {
         self.member_mut(pid).unwrap().info.status = status;
     }
 

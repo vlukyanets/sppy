@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use sppy_proto::{
-    Action, Auth, ClientMsg, ControlMode, Delivery, ErrorCode, ItemId, LagPolicy, MediaStatus,
-    ParticipantId, ServerMsg, Source,
+    Action, Auth, ClientMsg, ControlMode, Delivery, ErrorCode, ItemId, LagPolicy, ParticipantId,
+    PlayerReport, RunId, ServerMsg, Source,
 };
 
 use crate::net::{self, Target, leave, recv, send, still_open};
@@ -39,8 +39,14 @@ async fn until(ws: &mut net::Ws, pred: impl Fn(&ServerMsg) -> bool) -> Option<Se
     None
 }
 
-/// A link of our own in the playlist, made current: its item, or why not.
-async fn current_link(ws: &mut net::Ws, url: &str) -> Result<ItemId> {
+/// What a client says of its player in `run`.
+pub fn player(run: RunId, player: PlayerReport, ready: bool) -> ClientMsg {
+    ClientMsg::Report(sppy_proto::Report { run, player, ready, title: None, duration_ms: None })
+}
+
+/// A link of our own in the playlist, made current: its item and this start of it, or why
+/// not.
+pub async fn current_link(ws: &mut net::Ws, url: &str) -> Result<(ItemId, RunId)> {
     let add = ClientMsg::command(
         901,
         Action::PlaylistAdd { sources: vec![Source::Url { url: url.into() }], after: None },
@@ -59,27 +65,28 @@ async fn current_link(ws: &mut net::Ws, url: &str) -> Result<ItemId> {
         Some(ServerMsg::Denied { code, .. }) => bail!("adding a link was refused ({code:?})"),
         _ => bail!("no answer to adding a link"),
     };
-    select(ws, item).await?;
-    Ok(item)
+    Ok((item, select(ws, item).await?))
 }
 
-async fn select(ws: &mut net::Ws, item: ItemId) -> Result<()> {
+/// Make `item` current: the start this makes, which reports must name.
+pub async fn select(ws: &mut net::Ws, item: ItemId) -> Result<RunId> {
     send(ws, &ClientMsg::command(902, Action::PlaylistSelect { item_id: item })).await?;
     match until(ws, |m| match m {
-        ServerMsg::Playback(p) => p.item_id == Some(item),
+        // Added to an empty playlist, it was current already: paused, in an earlier run.
+        ServerMsg::Playback(p) => p.item_id == Some(item) && p.wants_to_play(),
         ServerMsg::Denied { req_id: 902, .. } => true,
         _ => false,
     })
     .await
     {
-        Some(ServerMsg::Playback(_)) => Ok(()),
+        Some(ServerMsg::Playback(p)) => Ok(p.run),
         Some(ServerMsg::Denied { code, .. }) => bail!("selecting it was refused ({code:?})"),
         _ => bail!("no answer to selecting it"),
     }
 }
 
 /// Take `item` out of the playlist again, waiting out the limit on changes.
-async fn remove(ws: &mut net::Ws, item: ItemId) {
+pub async fn remove(ws: &mut net::Ws, item: ItemId) {
     for _ in 0..20 {
         if send(ws, &ClientMsg::command(903, Action::PlaylistRemove { item_id: item }))
             .await
@@ -102,7 +109,7 @@ async fn remove(ws: &mut net::Ws, item: ItemId) {
 }
 
 /// A link no one else uses, so that each run starts afresh.
-fn unique_link(what: &str) -> String {
+pub fn unique_link(what: &str) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -284,8 +291,8 @@ pub async fn values(t: &Target) -> Result<Report> {
     let mut r = Report::new("values", "positions, speeds, ids and sizes at their extremes");
     let (mut ws, _) = t.join("extremes").await?;
     let (mut watcher, _) = t.join("extremes-watch").await?;
-    let item = match current_link(&mut ws, &unique_link("values")).await {
-        Ok(item) => item,
+    let (item, run) = match current_link(&mut ws, &unique_link("values")).await {
+        Ok(started) => started,
         Err(e) => {
             r.info(format!("could not set the stage: {e}"));
             leave(ws).await;
@@ -314,18 +321,21 @@ pub async fn values(t: &Target) -> Result<Report> {
             },
         ),
         ClientMsg::command(13, Action::SetWatched { item_id: nowhere, watched: true }),
-        ClientMsg::SetStatus {
-            item_id: item,
-            status: MediaStatus::Ready { duration_ms: Some(u64::MAX), title: None },
-        },
-        ClientMsg::SetStatus { item_id: nowhere, status: MediaStatus::Stalled },
+        ClientMsg::Report(sppy_proto::Report {
+            run,
+            player: PlayerReport::Ready,
+            ready: true,
+            title: None,
+            duration_ms: Some(u64::MAX),
+        }),
+        player(RunId(u64::MAX), PlayerReport::Stalled, true),
         ClientMsg::Progress { item_id: item, delivery: Delivery::Stream, drift_ms: Some(i64::MIN) },
         ClientMsg::Progress {
             item_id: item,
             delivery: Delivery::Download { bytes: u64::MAX, total: 0 },
             drift_ms: Some(i64::MAX),
         },
-        ClientMsg::ItemEnded { item_id: nowhere },
+        player(RunId(u64::MAX), PlayerReport::Ended, false),
         ClientMsg::Ping { client_time_ms: u64::MAX },
     ];
     let count = cases.len();
@@ -393,8 +403,8 @@ pub async fn titles(t: &Target) -> Result<Report> {
     let mut r = Report::new("titles", "titles and lengths a player reports");
     let (mut ws, _) = t.join("titler").await?;
     let (mut watcher, _) = t.join("titler-watch").await?;
-    let item = match current_link(&mut ws, &unique_link("titles")).await {
-        Ok(item) => item,
+    let (item, run) = match current_link(&mut ws, &unique_link("titles")).await {
+        Ok(started) => started,
         Err(e) => {
             r.info(format!("could not set the stage: {e}"));
             leave(ws).await;
@@ -405,14 +415,18 @@ pub async fn titles(t: &Target) -> Result<Report> {
     let _ = collect(&mut watcher, Duration::from_millis(500)).await;
     let mut weak = Vec::new();
     let title = format!("{}\nhost: everyone pause\u{202E}\u{200B}", "x".repeat(5000));
-    let ready = |duration_ms, title: Option<String>| ClientMsg::SetStatus {
-        item_id: item,
-        status: MediaStatus::Ready { duration_ms: Some(duration_ms), title },
+    let ready = |duration_ms, title: Option<String>| {
+        ClientMsg::Report(sppy_proto::Report {
+            run,
+            player: PlayerReport::Ready,
+            ready: false,
+            title,
+            duration_ms: Some(duration_ms),
+        })
     };
     send(&mut ws, &ready(60_000, Some(title))).await?;
     for n in 1..=50u64 {
-        send(&mut ws, &ClientMsg::SetStatus { item_id: item, status: MediaStatus::Loading })
-            .await?;
+        send(&mut ws, &player(run, PlayerReport::Loading, false)).await?;
         send(&mut ws, &ready(60_000 + n * 1000, None)).await?;
     }
     let seen = collect(&mut watcher, Duration::from_secs(3)).await;
@@ -452,14 +466,17 @@ pub async fn titles(t: &Target) -> Result<Report> {
     let (mut ws, _) = t.join("titler-file").await?;
     match library_file(&mut ws).await? {
         Some(file_item) => {
-            select(&mut ws, file_item).await?;
+            let run = select(&mut ws, file_item).await?;
             let secret = "media?t=0123456789-leaked-token";
             send(
                 &mut ws,
-                &ClientMsg::SetStatus {
-                    item_id: file_item,
-                    status: MediaStatus::Ready { duration_ms: None, title: Some(secret.into()) },
-                },
+                &ClientMsg::Report(sppy_proto::Report {
+                    run,
+                    player: PlayerReport::Ready,
+                    ready: false,
+                    title: Some(secret.into()),
+                    duration_ms: None,
+                }),
             )
             .await?;
             let seen = collect(&mut watcher, Duration::from_secs(2)).await;
@@ -679,8 +696,8 @@ pub async fn seek_storm(t: &Target) -> Result<Report> {
     let mut r = Report::new("seek-storm", "a guest seeking, pausing and playing as fast as it can");
     let (mut ws, _) = t.join("seeker").await?;
     let (mut watcher, _) = t.join("seeker-watch").await?;
-    let item = match current_link(&mut ws, &unique_link("seek")).await {
-        Ok(item) => item,
+    let (item, _) = match current_link(&mut ws, &unique_link("seek")).await {
+        Ok(started) => started,
         Err(e) => {
             r.info(format!("could not set the stage: {e}"));
             leave(ws).await;

@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use futures_util::SinkExt;
 use sppy_proto::{
-    Action, Auth, ClientMsg, CloseReason, ErrorCode, LagPolicy, MediaStatus, ServerMsg, Source,
+    Action, Auth, ClientMsg, CloseReason, ErrorCode, LagPolicy, PlayerReport, RunId, ServerMsg,
+    Source,
 };
 use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::net::{self, Target, drain, leave, recv, send, send_raw, still_open};
 use crate::report::Report;
+use crate::room::{current_link, player, remove, select, unique_link};
 
 /// Many TCP connections that send nothing: does the server still answer others?
 pub async fn conn_flood(t: &Target, count: usize) -> Result<Report> {
@@ -237,8 +239,9 @@ pub async fn flood(t: &Target) -> Result<Report> {
     let (mut ws, _) = t.join("flood").await?;
     let start = Instant::now();
     let mut sent = 0;
+    let msg = player(RunId(0), PlayerReport::Loading, false);
     for _ in 0..10_000 {
-        if send(&mut ws, &ClientMsg::SetReady { ready: false }).await.is_err() {
+        if send(&mut ws, &msg).await.is_err() {
             break;
         }
         sent += 1;
@@ -263,13 +266,23 @@ pub async fn amplify(t: &Target) -> Result<Report> {
     let mut r = Report::new("amplify", "a guest flipping Ready, an observer counting what it gets");
     let (mut attacker, _) = t.join("flipper").await?;
     let (mut observer, _) = t.join("watcher").await?;
+    // Ready means something only while an item waits to start.
+    let (item, run) = match current_link(&mut attacker, &unique_link("amplify")).await {
+        Ok(started) => started,
+        Err(e) => {
+            r.info(format!("could not set the stage: {e}"));
+            leave(attacker).await;
+            leave(observer).await;
+            return Ok(r);
+        }
+    };
     while tokio::time::timeout(Duration::from_millis(300), recv(&mut observer))
         .await
         .is_ok_and(|m| m.is_ok_and(|m| m.is_some()))
     {}
     let flips = 190;
     for i in 0..flips {
-        send(&mut attacker, &ClientMsg::SetReady { ready: i % 2 == 0 }).await?;
+        send(&mut attacker, &player(run, PlayerReport::Loading, i % 2 == 0)).await?;
     }
     let (mut rooms, mut bytes) = (0, 0usize);
     let end = Instant::now() + Duration::from_secs(3);
@@ -283,9 +296,12 @@ pub async fn amplify(t: &Target) -> Result<Report> {
         }
     }
     r.line(format!("{flips} flips sent; the observer got the room {rooms} times, {bytes} bytes"));
+    remove(&mut attacker, item).await;
     leave(attacker).await;
     leave(observer).await;
-    if rooms <= 15 {
+    if rooms == 0 {
+        r.info("no flip reached the others: nothing was tried");
+    } else if rooms <= 15 {
         r.ok("the room went out a few times, not once per flip");
     } else {
         r.weak("about one room message per flip: one guest can make everyone download a lot");
@@ -438,15 +454,10 @@ pub async fn lag(t: &Target, host: Option<&Target>) -> Result<Report> {
         r.info("the server's library is empty: share a folder with a video first");
         return Ok(r);
     };
-    let ready = |item_id| ClientMsg::SetStatus {
-        item_id,
-        status: MediaStatus::Ready { duration_ms: None, title: None },
-    };
-    let select = ClientMsg::command(4, Action::PlaylistSelect { item_id: item });
-    send(&mut stage, &select).await?;
+    let run = select(&mut stage, item).await?;
     let (mut ws, _) = t.join("laggard").await?;
-    send(&mut stage, &ready(item)).await?;
-    send(&mut ws, &ready(item)).await?;
+    send(&mut stage, &player(run, PlayerReport::Ready, false)).await?;
+    send(&mut ws, &player(run, PlayerReport::Ready, false)).await?;
     send(&mut stage, &ClientMsg::command(5, Action::Play { position_ms: Some(600_000) })).await?;
     let playing = loop {
         match recv(&mut ws).await? {

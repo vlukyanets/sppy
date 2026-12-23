@@ -1,0 +1,14 @@
+---
+source: crates/proto/tests/golden.rs
+expression: msg
+---
+{
+  "type": "Report",
+  "run": 5,
+  "player": {
+    "kind": "Ready"
+  },
+  "ready": true,
+  "title": "Clip",
+  "duration_ms": 5400000
+}

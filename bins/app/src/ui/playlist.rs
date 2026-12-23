@@ -331,7 +331,7 @@ mod tests {
             is_host: false,
             can_control: false,
             connected: true,
-            status: MediaStatus::Loading,
+            status: PlayerReport::Loading,
             ready: false,
         };
         let room =

@@ -22,7 +22,7 @@ fn room() -> RoomState {
             is_host: true,
             can_control: true,
             connected: true,
-            status: MediaStatus::Ready { duration_ms: Some(5_400_000), title: None },
+            status: PlayerReport::Ready,
             ready: true,
         }],
         control_mode: ControlMode::Selected,
@@ -95,11 +95,24 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
         ),
         ("PlaylistSelect", ClientMsg::command(8, Action::PlaylistSelect { item_id: ItemId(3) })),
         (
-            "SetStatus",
-            ClientMsg::SetStatus {
-                item_id: ItemId(3),
-                status: MediaStatus::Failed { message: "boom".into() },
-            },
+            "Report",
+            ClientMsg::Report(Report {
+                run: RunId(5),
+                player: PlayerReport::Ready,
+                ready: true,
+                title: Some("Clip".into()),
+                duration_ms: Some(5_400_000),
+            }),
+        ),
+        (
+            "ReportFailed",
+            ClientMsg::Report(Report {
+                run: RunId(5),
+                player: PlayerReport::Failed { message: "boom".into() },
+                ready: false,
+                title: None,
+                duration_ms: None,
+            }),
         ),
         (
             "Progress",
@@ -109,7 +122,6 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
                 drift_ms: None,
             },
         ),
-        ("ItemEnded", ClientMsg::ItemEnded { item_id: ItemId(3) }),
         ("Chat", ClientMsg::Chat { text: "hi".into() }),
         (
             "SetControlMode",
@@ -120,7 +132,6 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
             ClientMsg::command(11, Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
         ),
         ("SetReadyCheck", ClientMsg::command(12, Action::SetReadyCheck { on: true })),
-        ("SetReady", ClientMsg::SetReady { ready: true }),
         ("PlaylistShuffle", ClientMsg::command(13, Action::PlaylistShuffle)),
         (
             "SetWatched",

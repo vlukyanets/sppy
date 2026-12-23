@@ -1,10 +1,10 @@
 //! Joining, resuming, disconnecting and leaving.
 
-use sppy_proto::{ErrorCode, MediaStatus, NoticeAction, Participant, ParticipantId, ServerMsg};
+use sppy_proto::{ErrorCode, NoticeAction, Participant, ParticipantId, PlayerReport, ServerMsg};
 
 use super::{
     CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, Member, PLAYBACK_BURST,
-    PLAYBACK_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS, Room,
+    PLAYBACK_REFILL_MS, REPORT_BURST, REPORT_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS, Room,
 };
 use crate::rate::TokenBucket;
 
@@ -58,7 +58,7 @@ impl Room {
                 is_host: req.role == JoinRole::Host,
                 can_control: false,
                 connected: true,
-                status: MediaStatus::Loading,
+                status: PlayerReport::Loading,
                 ready,
             },
             session_token: req.session_token,
@@ -67,6 +67,9 @@ impl Room {
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
             playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
+            report_rate: TokenBucket::new(now_ms, REPORT_BURST, REPORT_REFILL_MS),
+            pending_report: None,
+            ended_at: None,
             protocol_errors: Vec::new(),
             lengthened: None,
             fell_back: None,

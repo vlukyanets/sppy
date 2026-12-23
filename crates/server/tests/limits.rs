@@ -63,7 +63,7 @@ async fn a_flooding_client_is_disconnected() {
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "f")
             .await;
     for _ in 0..MAX_MESSAGE_BURST * 2 {
-        if !flood.try_send(ClientMsg::SetReady { ready: false }).await {
+        if !flood.try_send(report(RunId(1), PlayerReport::Loading)).await {
             break;
         }
     }
@@ -167,14 +167,22 @@ async fn flipping_ready_does_not_flood_the_others() {
         host.send(ClientMsg::command(req, Action::PlaylistAdd { sources, after: None })).await;
     }
     host.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items.len() == 200)).await;
-    let (mut guest, _) =
+    let (mut guest, w) =
         TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "g").await;
     let (mut carol, _) =
         TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "c").await;
     while tokio::time::timeout(Duration::from_millis(400), carol.recv()).await.is_ok() {}
 
     for i in 0..190 {
-        guest.send(ClientMsg::SetReady { ready: i % 2 == 0 }).await;
+        guest
+            .send(ClientMsg::Report(Report {
+                run: w.playback.run,
+                player: PlayerReport::Loading,
+                ready: i % 2 == 0,
+                title: None,
+                duration_ms: None,
+            }))
+            .await;
     }
     let mut rooms = 0;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);

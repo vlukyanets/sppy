@@ -62,16 +62,32 @@ async fn the_room_moves_on_when_the_file_ends_with_nobody_watching() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     h.send(ClientMsg::command(3, Action::PlaylistSelect { item_id: items[0] })).await;
+    // Adding it made it current as well, paused and in an earlier run.
+    let ServerMsg::Playback(PlaybackState { run, .. }) = h
+        .recv_until(|m| {
+            matches!(m, ServerMsg::Playback(p)
+                if p.item_id == Some(items[0]) && p.wants_to_play())
+        })
+        .await
+    else {
+        unreachable!()
+    };
     // A lying duration from a player changes nothing.
-    let ready = MediaStatus::Ready { duration_ms: Some(1), title: None };
-    h.send(ClientMsg::SetStatus { item_id: items[0], status: ready }).await;
+    h.send(ClientMsg::Report(Report {
+        run,
+        player: PlayerReport::Ready,
+        ready: false,
+        title: None,
+        duration_ms: Some(1),
+    }))
+    .await;
     h.recv_until(|m| {
         matches!(m, ServerMsg::Playback(p)
             if p.item_id == Some(items[0]) && p.wait().is_none() && p.wants_to_play())
     })
     .await;
     // The host closes the player and does nothing else.
-    h.send(ClientMsg::SetStatus { item_id: items[0], status: MediaStatus::PlayerClosed }).await;
+    h.send(report(run, PlayerReport::Closed)).await;
     let m =
         h.recv_until(|m| matches!(m, ServerMsg::Playback(p) if p.item_id == Some(items[1]))).await;
     let ServerMsg::Playback(p) = m else { unreachable!() };

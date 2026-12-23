@@ -44,10 +44,9 @@ fn expected_position_now_before_at() {
 }
 
 #[test]
-fn media_status_json_shape() {
-    let v =
-        serde_json::to_value(MediaStatus::Ready { duration_ms: Some(1000), title: None }).unwrap();
-    assert_eq!(v, json!({"kind": "Ready", "duration_ms": 1000}));
+fn player_report_json_shape() {
+    let v = serde_json::to_value(PlayerReport::Failed { message: "x".into() }).unwrap();
+    assert_eq!(v, json!({"kind": "Failed", "message": "x"}));
 }
 
 #[test]
@@ -94,7 +93,7 @@ fn rights_follow_the_control_mode() {
         is_host,
         can_control,
         connected: true,
-        status: MediaStatus::Loading,
+        status: PlayerReport::Loading,
         ready: false,
     };
     // Who may control: the host, a guest, a guest who was given control.

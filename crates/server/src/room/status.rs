@@ -1,141 +1,161 @@
 //! Participant statuses, holds, end of item, delivery progress and chat (spec §4.5, §6.4).
 
+use sppy_common::text::one_line;
 use sppy_proto::{
-    ChatMessage, Delivery, Event, ItemId, MediaStatus, NoticeAction, ParticipantId, ProgressEntry,
-    Repeat, ReqId, ServerMsg, SkipReason, Source, Stage, Wait, WaitReason,
+    ChatMessage, Delivery, Event, ItemId, NoticeAction, ParticipantId, PlayerReport, ProgressEntry,
+    Repeat, Report, ReqId, ServerMsg, SkipReason, Source, Stage, Wait, WaitReason,
 };
 
 use super::stage::is_starting;
-use super::{Effect, Room, StageEvent};
+use super::{Effect, MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS, Room, StageEvent};
 
 const CHAT_HISTORY: usize = 50;
 const MAX_CHAT_CHARS: usize = 500;
 const PROGRESS_INTERVAL_MS: u64 = 1000;
-/// `ItemEnded` is accepted only this close to the known duration.
 /// Without a duration of its own, the server moves on this long after the largest
 /// reported end even if not every player has reported reaching it.
 const LATE_END_MS: u64 = 10_000;
-/// With an unknown duration, `ItemEnded` before this position is a stale report.
+/// With an unknown duration, an end before this position is a stale one.
 const MIN_PLAYED_MS: u64 = 3000;
 
-/// A player's report, as everyone is shown it: texts one short line, a length of ages none.
-fn bounded(status: MediaStatus) -> MediaStatus {
-    use super::{MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS};
-    use sppy_common::text::one_line;
-    match status {
-        MediaStatus::Failed { message } => {
-            MediaStatus::Failed { message: one_line(&message, MAX_REPORTED_CHARS) }
-        }
-        MediaStatus::Ready { duration_ms, title } => MediaStatus::Ready {
-            duration_ms: duration_ms.filter(|d| *d <= MAX_REPORTED_DURATION_MS),
-            title: title.map(|t| one_line(&t, MAX_REPORTED_CHARS)).filter(|t| !t.is_empty()),
-        },
-        other => other,
-    }
-}
-
 impl Room {
-    pub(super) fn set_status(
+    /// What `pid` says of itself. A report about an earlier start of the item (or another
+    /// one) says nothing about this one.
+    pub(super) fn report(
         &mut self,
         now_ms: u64,
         pid: ParticipantId,
-        item_id: ItemId,
-        status: MediaStatus,
+        report: Report,
     ) -> Vec<Effect> {
-        if self.item_id != Some(item_id) {
+        if report.run != self.run || self.item_id.is_none() {
             return Vec::new();
         }
-        let mut status = bounded(status);
-        // Only a link's title is the player's to tell: a library file has its own, and
-        // the player names it after its URL, which carries the participant's token.
-        let is_link = self
-            .playlist
-            .iter()
-            .any(|i| i.item_id == item_id && matches!(i.source, Source::Url { .. }));
-        // And only whoever may control tells anything about an item: a guest could name it
-        // for everyone, or make it hours long.
-        let in_control = self.can_control(pid);
-        if let MediaStatus::Ready { title, duration_ms } = &mut status {
-            if !is_link || !in_control {
-                *title = None;
-            }
-            if !in_control {
-                *duration_ms = None;
-            }
-        }
-        let counted_before = self.counts(pid);
-        let Some(m) = self.member_mut(pid) else {
+        let Some(m) = self.member_mut(pid) else { return Vec::new() };
+        if !m.report_rate.try_take(now_ms) {
+            // It may say what the room waits for: kept, not dropped.
+            m.pending_report = Some(report);
             return Vec::new();
+        }
+        m.pending_report = None;
+        self.apply_report(now_ms, pid, report)
+    }
+
+    /// Reports over the limit, as soon as it allows them.
+    pub(super) fn apply_pending_reports(&mut self, now_ms: u64) -> Vec<Effect> {
+        let pending: Vec<_> = self
+            .members
+            .iter_mut()
+            .filter_map(|m| m.pending_report.take().map(|report| (m.info.id, report)))
+            .collect();
+        pending.into_iter().flat_map(|(pid, report)| self.report(now_ms, pid, report)).collect()
+    }
+
+    fn apply_report(&mut self, now_ms: u64, pid: ParticipantId, report: Report) -> Vec<Effect> {
+        let Report { player, ready, title, duration_ms, .. } = report;
+        let player = match player {
+            PlayerReport::Failed { message } => {
+                PlayerReport::Failed { message: one_line(&message, MAX_REPORTED_CHARS) }
+            }
+            other => other,
         };
-        if m.info.status == status {
-            return Vec::new();
+        let mut effects = Vec::new();
+        let player_changed = self.member(pid).is_some_and(|m| m.info.status != player);
+        if player_changed {
+            effects.extend(self.set_player(now_ms, pid, player.clone()));
         }
-        m.info.status = status.clone();
-        // Opened again (reloaded, restarted), its player may find the item longer.
-        if !matches!(status, MediaStatus::Ready { .. }) {
-            m.lengthened = None;
+        if player.is_ready() {
+            self.tell_of_item(pid, title, duration_ms);
         }
-        let joined_the_start = !counted_before && self.counts(pid) && self.join_item_start(pid);
-        match status {
-            MediaStatus::Stalled => {
-                self.stalled_since.entry(pid).or_insert(now_ms);
-            }
-            _ => {
-                self.stalled_since.remove(&pid);
-            }
-        }
-        let server_knows = self.playlist.iter().find(|i| i.item_id == item_id).is_some_and(|i| {
-            matches!(&i.source, Source::File { file_id }
-                if self.catalog.get(file_id).is_some_and(|f| f.duration_ms.is_some()))
-        });
-        // Each change goes to everyone: a participant lengthens an item once each time its
-        // player opens it, however often (or however craftily) the player reports.
-        let lengthened_already = self.member(pid).is_some_and(|m| m.lengthened == Some(item_id));
-        let mut lengthened = false;
-        if let MediaStatus::Ready { duration_ms, title } = &status
-            && let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id)
+        if player_changed
+            && let PlayerReport::Failed { .. } = player
+            && let Some(item_id) = self.item_id
+            && self.all_failed_on_url()
         {
-            // Players' reports only when the server could not read the file; the largest
-            // one, so that one participant cannot shorten the item for everyone.
-            if !server_knows
-                && !lengthened_already
-                && duration_ms.is_some()
-                && *duration_ms > item.duration_ms
-            {
-                item.duration_ms = *duration_ms;
-                lengthened = true;
-            }
-            let mut titled = false;
-            if let (Source::Url { url }, Some(title)) = (&item.source, title)
-                && item.title == *url
-            {
-                item.title = title.clone();
-                titled = true;
-            }
-            if lengthened || titled {
-                self.item_changed(item_id);
-            }
-        }
-        if lengthened && let Some(m) = self.member_mut(pid) {
-            m.lengthened = Some(item_id);
-        }
-        if matches!(status, MediaStatus::Failed { .. }) && self.all_failed_on_url() {
             let next = self.item_after(item_id);
-            let mut effects = vec![Self::notice(
+            effects.push(Self::notice(
                 None,
                 NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed },
-            )];
+            ));
             effects.extend(self.change_item(now_ms, next));
             effects.push(Effect::Persist);
             return effects;
         }
-        self.room_dirty = true;
-        let mut effects = Vec::new();
-        if joined_the_start {
-            effects.push(self.broadcast_playback());
+        let ready_changed = self.set_ready(pid, ready);
+        if ready_changed {
+            effects.push(Self::notice(Some(pid), NoticeAction::ReadyChanged { ready }));
         }
-        effects.extend(self.reevaluate_wait(now_ms));
+        if player_changed || ready_changed {
+            self.room_dirty = true;
+            effects.extend(self.reevaluate_wait(now_ms));
+        }
+        if player_changed && player == PlayerReport::Ended {
+            effects.extend(self.check_item_end(now_ms));
+        }
         effects
+    }
+
+    fn set_player(&mut self, now_ms: u64, pid: ParticipantId, player: PlayerReport) -> Vec<Effect> {
+        // While the item waits to start, an end can only be the one before it.
+        let ended_at = (player == PlayerReport::Ended && !is_starting(&self.stage))
+            .then(|| self.expected_position_ms(now_ms));
+        let counted_before = self.counts(pid);
+        let Some(m) = self.member_mut(pid) else { return Vec::new() };
+        // Opened again (reloaded, restarted), its player may find the item longer.
+        if !player.is_ready() {
+            m.lengthened = None;
+        }
+        m.ended_at = ended_at;
+        m.info.status = player.clone();
+        if player == PlayerReport::Stalled {
+            self.stalled_since.entry(pid).or_insert(now_ms);
+        } else {
+            self.stalled_since.remove(&pid);
+        }
+        if !counted_before && self.counts(pid) && self.join_item_start(pid) {
+            vec![self.broadcast_playback()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What `pid`'s player calls the current item, and how long it finds it.
+    fn tell_of_item(
+        &mut self,
+        pid: ParticipantId,
+        title: Option<String>,
+        duration_ms: Option<u64>,
+    ) {
+        // Only from whoever may control: a guest could name it for everyone, or make it
+        // hours long.
+        let Some(item_id) = self.item_id.filter(|_| self.can_control(pid)) else { return };
+        let title = title.map(|t| one_line(&t, MAX_REPORTED_CHARS)).filter(|t| !t.is_empty());
+        let duration_ms = duration_ms.filter(|d| *d <= MAX_REPORTED_DURATION_MS);
+        let server_knows = self.server_duration().is_some();
+        // Each change goes to everyone: a participant lengthens an item once each time its
+        // player opens it, however often (or however craftily) the player reports.
+        let lengthened_already = self.member(pid).is_some_and(|m| m.lengthened == Some(item_id));
+        let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) else { return };
+        // Players' reports only when the server could not read the file; the largest one, so
+        // that one participant cannot shorten the item for everyone.
+        let lengthened = !server_knows && !lengthened_already && duration_ms > item.duration_ms;
+        if lengthened {
+            item.duration_ms = duration_ms;
+        }
+        // Only a link's title is the player's to tell: a library file has its own, and the
+        // player names it after its URL, which carries the participant's token.
+        let mut titled = false;
+        if let (Source::Url { url }, Some(title)) = (&item.source, title)
+            && item.title == *url
+        {
+            titled = item.title != title;
+            item.title = title;
+        }
+        if lengthened || titled {
+            self.item_changed(item_id);
+        }
+        if lengthened && let Some(m) = self.member_mut(pid) {
+            m.lengthened = Some(item_id);
+        }
     }
 
     /// Whoever takes part while the room waits for the start of an item (their player
@@ -155,24 +175,12 @@ impl Room {
 
     /// Pressed Ready, or took it back, while the start of an item waits (with the room's
     /// ready check on, for everyone's Ready). Outside a start it means nothing: ignored.
-    pub(super) fn set_ready(
-        &mut self,
-        now_ms: u64,
-        pid: ParticipantId,
-        ready: bool,
-    ) -> Vec<Effect> {
-        if !is_starting(&self.stage) {
-            return Vec::new();
-        }
-        let Some(m) = self.member_mut(pid) else { return Vec::new() };
-        if m.info.ready == ready {
-            return Vec::new();
-        }
-        m.info.ready = ready;
-        self.room_dirty = true;
-        let mut effects = vec![Self::notice(Some(pid), NoticeAction::ReadyChanged { ready })];
-        effects.extend(self.reevaluate_wait(now_ms));
-        effects
+    /// Whether it changed.
+    fn set_ready(&mut self, pid: ParticipantId, ready: bool) -> bool {
+        is_starting(&self.stage)
+            && self
+                .member_mut(pid)
+                .is_some_and(|m| std::mem::replace(&mut m.info.ready, ready) != ready)
     }
 
     /// End the wait once everyone it waits for is ready or inactive.
@@ -183,8 +191,7 @@ impl Room {
         let still_waiting = wait.waiting_for.iter().any(|pid| {
             self.member(*pid).is_some_and(|m| {
                 self.counts(m.info.id)
-                    && (!matches!(m.info.status, MediaStatus::Ready { .. })
-                        || (wants_ready && !m.info.ready))
+                    && (!m.info.status.is_ready() || (wants_ready && !m.info.ready))
             })
         });
         if still_waiting {
@@ -243,29 +250,7 @@ impl Room {
         effects
     }
 
-    /// A player reached the end. Counts only when the server cannot tell the end itself (no
-    /// duration of its own): then the item ends once every active participant got there.
-    pub(super) fn item_ended(
-        &mut self,
-        now_ms: u64,
-        pid: ParticipantId,
-        item_id: ItemId,
-    ) -> Vec<Effect> {
-        if self.item_id != Some(item_id) || self.server_duration().is_some() {
-            return Vec::new();
-        }
-        // A stale EOF right after an item change is not an end: at least 3 s, or half the
-        // reported length for shorter clips, must have played.
-        let reported = self.current_item().and_then(|i| i.duration_ms);
-        let min_played = reported.map_or(MIN_PLAYED_MS, |d| MIN_PLAYED_MS.min(d / 2));
-        if self.stage.wait().is_some() || self.expected_position_ms(now_ms) < min_played {
-            return Vec::new();
-        }
-        self.ended.insert(pid, self.expected_position_ms(now_ms));
-        self.check_item_end(now_ms)
-    }
-
-    /// Called every tick and on every end report: move on when the item is over.
+    /// Called every tick and when a player reaches the end: move on when the item is over.
     pub(super) fn check_item_end(&mut self, now_ms: u64) -> Vec<Effect> {
         let Some(item) = self.current_item() else { return Vec::new() };
         if self.stage.wait().is_some() {
@@ -288,12 +273,20 @@ impl Room {
 
     /// Whether everyone who counts has reached the end, and the room is as far as they were.
     pub(super) fn everyone_ended(&self, now_ms: u64) -> bool {
-        let counted = self.counted();
+        let there = self.expected_position_ms(now_ms);
+        // An end right after the start is a stale one: at least 3 s, or half the reported
+        // length for shorter clips, must have played.
+        let reported = self.current_item().and_then(|i| i.duration_ms);
+        let min_played = reported.map_or(MIN_PLAYED_MS, |d| MIN_PLAYED_MS.min(d / 2));
         // The room runs past the end until the last one is there; a pause puts it back.
         let limit = self.position_limit(now_ms);
-        let there = self.expected_position_ms(now_ms);
-        !self.ended.is_empty()
-            && counted.iter().all(|p| self.ended.get(p).is_some_and(|at| there >= (*at).min(limit)))
+        let ended = |pid: &ParticipantId| {
+            let at = self.member(*pid).and_then(|m| m.ended_at);
+            at.is_some_and(|at| there >= at.min(limit))
+        };
+        there >= min_played
+            && self.members.iter().any(|m| m.ended_at.is_some())
+            && self.counted().iter().all(ended)
     }
 
     /// The item was played to its end: it is watched, and what comes next depends on the
@@ -375,7 +368,7 @@ impl Room {
             return Vec::new();
         }
         // One visible line: a line break would let a message pass for someone else's.
-        let text = sppy_common::text::one_line(&text, MAX_CHAT_CHARS);
+        let text = one_line(&text, MAX_CHAT_CHARS);
         if text.is_empty() {
             return Vec::new();
         }
@@ -398,9 +391,9 @@ impl Room {
         let mut connected = self
             .members
             .iter()
-            .filter(|m| m.info.connected && m.info.status != MediaStatus::PlayerClosed)
+            .filter(|m| m.info.connected && m.info.status != PlayerReport::Closed)
             .peekable();
         connected.peek().is_some()
-            && connected.all(|m| matches!(m.info.status, MediaStatus::Failed { .. }))
+            && connected.all(|m| matches!(m.info.status, PlayerReport::Failed { .. }))
     }
 }

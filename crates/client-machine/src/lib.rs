@@ -9,6 +9,7 @@ mod item;
 pub mod media;
 pub mod notice;
 mod player;
+mod report;
 mod status;
 mod sync;
 
@@ -30,6 +31,7 @@ pub struct ClientMachine {
     player: player::Player,
     items: item::Items,
     follow: sync::Follow,
+    reports: report::Reports,
     local: LocalStatus,
     /// Counts the servers this machine was on: see [`ClientMachine::epoch`].
     epoch: u64,
@@ -46,6 +48,7 @@ impl ClientMachine {
             conn: conn::Conn::default(),
             player: player::Player::default(),
             items: item::Items::default(),
+            reports: report::Reports::default(),
             local,
             epoch: 0,
         }
@@ -81,6 +84,7 @@ impl ClientMachine {
             Input::CacheUsed { bytes } => self.local.cache_used_bytes = bytes,
             Input::Tick => self.on_tick(),
         }
+        self.flush_report();
         std::mem::take(&mut self.out)
     }
 
@@ -168,6 +172,7 @@ impl ClientMachine {
     }
 
     pub(crate) fn on_playback_changed(&mut self) {
+        self.reports_on_playback();
         self.follow_on_playback();
         self.apply_playback();
         self.follow_room();
@@ -195,9 +200,6 @@ impl ClientMachine {
     }
     pub(crate) fn player_command_failed(&mut self, cmd: &sppy_player_types::PlayerCmd) {
         self.follow_command_failed(cmd);
-    }
-    pub(crate) fn on_room_changed(&mut self) {
-        self.reassert_status();
     }
     pub(crate) fn on_denied(&mut self, req: sppy_proto::ReqId) {
         self.follow_on_denied(req);

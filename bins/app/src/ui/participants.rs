@@ -1,20 +1,20 @@
 //! Participants: colored status, delivery, sync indicator; host actions in a menu.
 
 use sppy_client_core::api::{Snapshot, UiCommand};
-use sppy_proto::{ControlMode, Delivery, MediaStatus, Participant, RoomState, Wait};
+use sppy_proto::{ControlMode, Delivery, Participant, PlayerReport, RoomState, Wait};
 
 use super::{GREEN, RED, YELLOW, theme};
 use crate::app::SppyApp;
 
 /// A word for the status pill, its colour, and the details behind it (shown on hover).
-pub fn status_text(s: &MediaStatus) -> (&'static str, egui::Color32, Option<&str>) {
+pub fn status_text(s: &PlayerReport) -> (&'static str, egui::Color32, Option<&str>) {
     let gray = egui::Color32::GRAY;
     match s {
-        MediaStatus::Loading => ("loading", gray, None),
-        MediaStatus::Ready { .. } => ("loaded", GREEN, None),
-        MediaStatus::Stalled => ("buffering", YELLOW, None),
-        MediaStatus::Failed { message } => ("failed", RED, Some(message.as_str())),
-        MediaStatus::PlayerClosed => ("player closed", RED, None),
+        PlayerReport::Loading => ("loading", gray, None),
+        PlayerReport::Ready | PlayerReport::Ended => ("loaded", GREEN, None),
+        PlayerReport::Stalled => ("buffering", YELLOW, None),
+        PlayerReport::Failed { message } => ("failed", RED, Some(message.as_str())),
+        PlayerReport::Closed => ("player closed", RED, None),
     }
 }
 
@@ -177,16 +177,16 @@ mod tests {
     /// hover text, the pill says only "failed".
     #[test]
     fn failure_details_stay_out_of_the_pill() {
-        let failed = MediaStatus::Failed { message: "mpv could not open the media".into() };
+        let failed = PlayerReport::Failed { message: "mpv could not open the media".into() };
         assert_eq!(status_text(&failed), ("failed", RED, Some("mpv could not open the media")));
-        assert_eq!(status_text(&MediaStatus::Loading).2, None);
+        assert_eq!(status_text(&PlayerReport::Loading).2, None);
     }
 
     /// "ready" is what Start on Ready asks for; a loaded file is "loaded", so the two pills
     /// next to a name cannot be mistaken for each other.
     #[test]
     fn a_loaded_file_is_not_called_ready() {
-        let loaded = MediaStatus::Ready { duration_ms: None, title: None };
+        let loaded = PlayerReport::Ready;
         assert_eq!(status_text(&loaded), ("loaded", GREEN, None));
     }
 
@@ -245,7 +245,7 @@ mod tests {
             is_host: false,
             can_control: false,
             connected: true,
-            status: MediaStatus::Ready { duration_ms: None, title: None },
+            status: PlayerReport::Ready,
             ready: true,
         };
         let ann = Participant {
@@ -255,7 +255,7 @@ mod tests {
             ..me.clone()
         };
         let closed =
-            Participant { id: ParticipantId(3), status: MediaStatus::PlayerClosed, ..ann.clone() };
+            Participant { id: ParticipantId(3), status: PlayerReport::Closed, ..ann.clone() };
         let room = RoomState {
             room_id: RoomId::main(),
             participants: vec![me, ann, closed],

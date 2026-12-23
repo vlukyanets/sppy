@@ -4,9 +4,7 @@ use crate::action::Action;
 use crate::ids::{ItemId, ParticipantId, ReqId};
 use crate::library::{FolderAdding, LibraryNode, MediaFolder};
 use crate::notice::NoticeAction;
-use crate::state::{
-    ChatMessage, Delivery, Item, MediaStatus, PlaybackState, ProgressEntry, RoomState,
-};
+use crate::state::{ChatMessage, Delivery, Item, PlaybackState, ProgressEntry, Report, RoomState};
 
 /// How a client authenticates in `Hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,10 +28,9 @@ pub enum ClientMsg {
         client_time_ms: u64,
     },
     Bye,
-    SetStatus {
-        item_id: ItemId,
-        status: MediaStatus,
-    },
+    /// What my player is doing and whether I am ready, whenever that changes. The last one
+    /// counts: the server may apply it a little later, but never drops it for one before it.
+    Report(Report),
     /// At most once per second: how the item arrives and, while playing, the drift.
     Progress {
         item_id: ItemId,
@@ -42,15 +39,8 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         drift_ms: Option<i64>,
     },
-    ItemEnded {
-        item_id: ItemId,
-    },
     Chat {
         text: String,
-    },
-    /// Ready (or no longer) for the current item to start.
-    SetReady {
-        ready: bool,
     },
     /// A request the server answers: with the change it makes, or with `Denied`.
     Command {

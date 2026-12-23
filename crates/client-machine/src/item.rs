@@ -6,9 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sppy_player_types::{MediaSource, PlayerCmd};
-use sppy_proto::{
-    ClientMsg, Delivery, FileId, Fingerprint, Item, ItemId, MediaStatus, Source, Subtitle,
-};
+use sppy_proto::{ClientMsg, Delivery, FileId, Fingerprint, Item, ItemId, Source, Subtitle};
 
 use crate::ClientMachine;
 use crate::api::{DeliveryMode, LinkQuestion, UiEvent};
@@ -37,7 +35,19 @@ pub(crate) enum Phase {
     Loading(Media),
     /// The player has it open.
     Loaded(Media),
-    Failed,
+    Failed {
+        message: String,
+    },
+}
+
+/// Whether the player has enough ahead to play on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reserve {
+    /// Not since it opened the item.
+    Filling,
+    Full,
+    /// It had enough, and ran out of it.
+    RanOut,
 }
 
 /// What the player has and reports.
@@ -45,6 +55,7 @@ pub(crate) enum Phase {
 pub(crate) struct Media {
     pub delivery: Delivery,
     pub buffering: bool,
+    pub reserve: Reserve,
     pub cache_ms: u64,
     pub cache_eof: bool,
     pub duration_ms: Option<u64>,
@@ -54,6 +65,8 @@ pub(crate) struct Media {
     pub pos_at_ms: u64,
     pub paused: bool,
     pub speed: f64,
+    /// The position it last reported before it reached the end, while it stands there.
+    pub ended_at: Option<u64>,
     /// When the drift was last sent with the delivery.
     pub last_drift_report_ms: u64,
     /// A jump we did not cause (probably its user seeking): corrections wait until then.
@@ -65,6 +78,7 @@ impl Media {
         Media {
             delivery,
             buffering: false,
+            reserve: Reserve::Filling,
             cache_ms: 0,
             cache_eof: false,
             duration_ms: None,
@@ -73,6 +87,7 @@ impl Media {
             pos_at_ms: 0,
             paused: true,
             speed: 1.0,
+            ended_at: None,
             last_drift_report_ms: 0,
             foreign_jump_until: 0,
         }
@@ -88,8 +103,6 @@ impl Media {
 pub(crate) struct Current {
     pub id: ItemId,
     pub phase: Phase,
-    /// What the room was (or is to be) told about it.
-    pub status: MediaStatus,
     file_id: Option<FileId>,
     /// Its subtitles in the order the player gets them: preferred language first.
     subtitles: Vec<Subtitle>,
@@ -139,24 +152,9 @@ impl ClientMachine {
         self.items.current.as_ref().is_some_and(|c| c.id == id)
     }
 
-    pub(crate) fn send_status(&mut self) {
-        if let Some(c) = &self.items.current {
-            let msg = ClientMsg::SetStatus { item_id: c.id, status: c.status.clone() };
-            self.send(msg);
-        }
-    }
-
-    pub(crate) fn set_status(&mut self, status: MediaStatus) {
-        if let Some(c) = &mut self.items.current {
-            c.status = status;
-        }
-        self.send_status();
-    }
-
     /// Load the room's current item if the player has something else.
     pub(crate) fn apply_playback(&mut self) {
         if !self.player.is_open() {
-            self.tell_no_player();
             return;
         }
         let wanted = self.current_item_id();
@@ -205,13 +203,6 @@ impl ClientMachine {
     }
 
     pub(crate) fn items_on_joined(&mut self) {
-        if !self.player.is_open() {
-            return;
-        }
-        // A fresh participant on the server starts as Loading: tell it where I am.
-        if self.items.current.is_some() && self.loaded_item() == self.current_item_id() {
-            self.send_status();
-        }
         self.apply_playback();
     }
 
@@ -268,13 +259,8 @@ impl ClientMachine {
             Source::Url { .. } => None,
         };
         let subtitles = order_subtitles(&item.subtitles, &self.settings.languages.subtitles);
-        self.items.current = Some(Current {
-            id,
-            phase: Phase::Locating,
-            status: MediaStatus::Loading,
-            file_id: file_id.clone(),
-            subtitles,
-        });
+        self.items.current =
+            Some(Current { id, phase: Phase::Locating, file_id: file_id.clone(), subtitles });
         match &item.source {
             Source::File { file_id } if !file_id.is_well_formed() => {
                 let reason = "The server sent a malformed file id: not playing it".to_owned();
@@ -285,12 +271,7 @@ impl ClientMachine {
                 if !self.items.overrides.contains_key(&id)
                     && let Some(since_ms) = self.identifying_since(&item, previous.as_ref())
                 {
-                    let was =
-                        previous.is_some_and(|p| matches!(p.phase, Phase::Identifying { .. }));
                     self.set_phase(Phase::Identifying { since_ms });
-                    if !was {
-                        self.send_status();
-                    }
                     return;
                 }
                 let request = self.locate_request(&item);
@@ -505,7 +486,6 @@ impl ClientMachine {
         let Some(id) = self.loaded_item() else { return };
         let total = job.total_hint.unwrap_or(0);
         self.set_phase(Phase::Downloading);
-        self.set_status(MediaStatus::Loading);
         self.send(ClientMsg::Progress {
             item_id: id,
             delivery: Delivery::Download { bytes: 0, total },
@@ -523,7 +503,6 @@ impl ClientMachine {
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
         self.player_cmd(PlayerCmd::Load { media, subtitles });
-        self.set_status(MediaStatus::Loading);
         self.send(ClientMsg::Progress { item_id: id, delivery, drift_ms: None });
         if local {
             self.maybe_prefetch();
@@ -531,8 +510,7 @@ impl ClientMachine {
     }
 
     pub(crate) fn fail(&mut self, message: String) {
-        self.set_phase(Phase::Failed);
-        self.set_status(MediaStatus::Failed { message });
+        self.set_phase(Phase::Failed { message });
     }
 
     pub(crate) fn on_download(&mut self, ev: DownloadInput) {
@@ -631,7 +609,6 @@ impl ClientMachine {
 
     fn ask_link(&mut self, site: String) {
         self.set_phase(Phase::AskingLink { site: site.clone() });
-        self.set_status(MediaStatus::Loading);
         self.osd(&format!("A link to {site}: open it from the sppy window"));
     }
 

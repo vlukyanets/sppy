@@ -221,7 +221,7 @@ mod tests {
                     is_host,
                     can_control,
                     connected: true,
-                    status: MediaStatus::Loading,
+                    status: PlayerReport::Loading,
                     ready: false,
                 }],
                 control_mode: mode,

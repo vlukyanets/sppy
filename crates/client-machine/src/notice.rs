@@ -67,7 +67,7 @@ pub fn waiting_line(
     progress: &std::collections::HashMap<ParticipantId, sppy_proto::ProgressEntry>,
     me: Option<ParticipantId>,
 ) -> String {
-    use sppy_proto::{Delivery, MediaStatus};
+    use sppy_proto::{Delivery, PlayerReport};
     if wait.waiting_for.is_empty() {
         return "Waiting for a player to open the item".into();
     }
@@ -79,8 +79,8 @@ pub fn waiting_line(
             (_, Some(Delivery::Download { bytes, total })) if *total > 0 && bytes < total => {
                 format!("downloading {}%", bytes * 100 / total)
             }
-            (Some(MediaStatus::Stalled), _) => "buffering".into(),
-            (Some(MediaStatus::Loading), _) => "loading".into(),
+            (Some(PlayerReport::Stalled), _) => "buffering".into(),
+            (Some(PlayerReport::Loading), _) => "loading".into(),
             _ if wants_ready && p.is_some_and(|p| !p.ready) => "not ready".into(),
             _ => String::new(),
         };
@@ -401,8 +401,8 @@ mod tests {
     fn the_wait_names_who_has_not_pressed_ready() {
         let mut r = room();
         r.ready_check = true;
-        r.participants[0].status = MediaStatus::Ready { duration_ms: None, title: None };
-        r.participants[1].status = MediaStatus::Ready { duration_ms: None, title: None };
+        r.participants[0].status = PlayerReport::Ready;
+        r.participants[1].status = PlayerReport::Ready;
         r.participants[1].ready = true;
         let wait = Wait {
             reason: WaitReason::ItemStart,
@@ -427,7 +427,7 @@ mod tests {
         let line = waiting_line(&gone, &r, &Default::default(), None);
         assert_eq!(line, "Waiting for: alice (loading)");
         r.participants[1].connected = true;
-        for status in [MediaStatus::PlayerClosed, MediaStatus::Failed { message: "x".into() }] {
+        for status in [PlayerReport::Closed, PlayerReport::Failed { message: "x".into() }] {
             r.participants[1].status = status;
             let line = waiting_line(&gone, &r, &Default::default(), None);
             assert_eq!(line, "Waiting for: alice (loading)");
@@ -449,7 +449,7 @@ mod tests {
             is_host: false,
             can_control: false,
             connected: true,
-            status: MediaStatus::Loading,
+            status: PlayerReport::Loading,
             ready: false,
         };
         RoomState {
@@ -595,9 +595,9 @@ mod v2_tests {
         RoomState {
             room_id: RoomId::main(),
             participants: vec![
-                p(1, "me", MediaStatus::Loading),
-                p(2, "yaroslav", MediaStatus::Stalled),
-                p(3, "ann", MediaStatus::Loading),
+                p(1, "me", PlayerReport::Loading),
+                p(2, "yaroslav", PlayerReport::Stalled),
+                p(3, "ann", PlayerReport::Loading),
             ],
             control_mode: ControlMode::Everyone,
             lag_policy: LagPolicy::default(),

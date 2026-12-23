@@ -170,7 +170,7 @@ mod tests {
             is_host: false,
             can_control: false,
             connected: true,
-            status: MediaStatus::Ready { duration_ms: None, title: None },
+            status: PlayerReport::Ready,
             ready,
         };
         let other = Participant {

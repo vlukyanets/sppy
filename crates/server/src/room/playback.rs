@@ -1,7 +1,7 @@
 //! Playback commands: play, pause, seek, speed (spec §6.1).
 
 use sppy_proto::{
-    Cause, ErrorCode, FOLLOW_SLOWEST_MS, LagPolicy, MediaStatus, NoticeAction, ParticipantId,
+    Cause, ErrorCode, FOLLOW_SLOWEST_MS, LagPolicy, NoticeAction, ParticipantId, PlayerReport,
     ReqId, ServerMsg,
 };
 
@@ -84,7 +84,7 @@ impl Room {
                 self.counts(e.participant_id)
                     && self
                         .member(e.participant_id)
-                        .is_some_and(|m| matches!(m.info.status, MediaStatus::Ready { .. }))
+                        .is_some_and(|m| m.info.status == PlayerReport::Ready)
             })
             .filter_map(|e| e.drift_ms.map(|d| (e.participant_id, d)))
             // An hour behind is no lag: a player that far off jumps, or buffers. Anyone

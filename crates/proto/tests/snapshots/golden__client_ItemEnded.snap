@@ -1,8 +1,0 @@
----
-source: crates/proto/tests/golden.rs
-expression: msg
----
-{
-  "type": "ItemEnded",
-  "item_id": 3
-}

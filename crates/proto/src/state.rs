@@ -133,7 +133,7 @@ pub struct Participant {
     pub is_host: bool,
     pub can_control: bool,
     pub connected: bool,
-    pub status: MediaStatus,
+    pub status: PlayerReport,
     /// Pressed Ready for the current item; matters with [`RoomState::ready_check`].
     #[serde(default)]
     pub ready: bool,
@@ -143,8 +143,7 @@ impl Participant {
     /// Connected, with a player that has the item or is getting it: the room waits only for
     /// such participants. One rule for the server and the app.
     pub fn takes_part(&self) -> bool {
-        self.connected
-            && !matches!(self.status, MediaStatus::PlayerClosed | MediaStatus::Failed { .. })
+        self.connected && !matches!(self.status, PlayerReport::Closed | PlayerReport::Failed { .. })
     }
 
     /// Whether they have the right, with the room in this mode. One rule for the server
@@ -237,22 +236,44 @@ pub enum Source {
     Url { url: String },
 }
 
-/// A participant's state for the current item.
+/// What a participant's player is doing with the current item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
-pub enum MediaStatus {
+pub enum PlayerReport {
     Loading,
-    Ready {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        duration_ms: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        title: Option<String>,
-    },
+    Ready,
+    /// It ran out of data while playing.
     Stalled,
+    /// It stands at the end of the item.
+    Ended,
     Failed {
         message: String,
     },
-    PlayerClosed,
+    /// There is no player.
+    Closed,
+}
+
+impl PlayerReport {
+    /// Whether the player has the item and can show where the room is.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, PlayerReport::Ready | PlayerReport::Ended)
+    }
+}
+
+/// All a client tells about itself, for one start of an item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// The start it is about: the server drops a report about another one.
+    pub run: RunId,
+    pub player: PlayerReport,
+    /// Its user pressed Ready; matters with [`RoomState::ready_check`].
+    pub ready: bool,
+    /// What the player calls the item and how long it finds it. Only from those who may
+    /// control the room, who can name an item for everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// How a participant gets the current item.

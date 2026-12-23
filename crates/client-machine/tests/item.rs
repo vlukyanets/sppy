@@ -121,7 +121,7 @@ fn a_cached_copy_is_played_locally() {
     let effects =
         found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() });
     assert_eq!(loads(&effects), [(MediaSource::Path("/cache/x".into()), vec![])]);
-    assert_eq!(statuses(&effects), [MediaStatus::Loading]);
+    assert_eq!(statuses(&effects), [], "loading, as was said on joining");
     assert_eq!(progress(&effects), [Delivery::Local]);
 }
 
@@ -210,7 +210,7 @@ fn an_unknown_fingerprint_waits_then_gives_up() {
     let mut h = preload();
     let effects = playing(&mut h, vec![file_item(1, None)]);
     assert_eq!(locates(&effects), []);
-    assert_eq!(statuses(&effects), [MediaStatus::Loading]);
+    assert_eq!(statuses(&effects), [PlayerReport::Loading]);
     assert_eq!(locates(&h.later(2_000).input(Input::Tick)), []);
     assert_eq!(locates(&h.later(1_001).input(Input::Tick)).len(), 1);
 }
@@ -275,7 +275,7 @@ fn a_link_from_someone_else_asks_first() {
     let effects = playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
     assert_eq!(locates(&effects), []);
     assert_eq!(loads(&effects), []);
-    assert_eq!(statuses(&effects), [MediaStatus::Loading]);
+    assert_eq!(statuses(&effects), [PlayerReport::Loading]);
     assert!(player_cmds(&effects).contains(&PlayerCmd::Osd {
         text: "A link to video.test: open it from the sppy window".into(),
         duration_ms: 3_000
@@ -309,7 +309,7 @@ fn skipping_a_link_fails_it() {
     let effects = h.ui(UiCommand::SkipLink(ItemId(1)));
     assert_eq!(
         statuses(&effects),
-        [MediaStatus::Failed { message: "Skipped the link to video.test".into() }]
+        [PlayerReport::Failed { message: "Skipped the link to video.test".into() }]
     );
     assert_eq!(h.snap().link_question, None);
 }
@@ -334,7 +334,7 @@ fn a_link_that_is_not_plain_http_is_refused() {
     let mut h = preload();
     let effects = playing(&mut h, vec![url_item(1, "file:///etc/passwd", ME)]);
     assert_eq!(loads(&effects), []);
-    assert!(matches!(&statuses(&effects)[..], [MediaStatus::Failed { .. }]), "{effects:?}");
+    assert!(matches!(statuses(&effects).last(), Some(PlayerReport::Failed { .. })), "{effects:?}");
 }
 
 #[test]
@@ -417,7 +417,7 @@ fn a_malformed_file_id_is_refused() {
     let effects = playing(&mut h, vec![item]);
     let text = "The server sent a malformed file id: not playing it".to_owned();
     assert!(emitted(&effects).contains(&UiEvent::Error(text.clone())));
-    assert_eq!(statuses(&effects), [MediaStatus::Failed { message: text }]);
+    assert_eq!(statuses(&effects).last(), Some(&PlayerReport::Failed { message: text }));
     assert_eq!(locates(&effects), []);
 }
 
@@ -527,7 +527,11 @@ fn a_resume_keeps_a_running_download() {
         (cancels(&effects), downloads(&effects), locates(&effects)),
         (vec![], vec![], vec![])
     );
-    assert_eq!(statuses(&effects), [MediaStatus::Loading], "the new participant learns where I am");
+    assert_eq!(
+        statuses(&effects),
+        [PlayerReport::Loading],
+        "the new participant learns where I am"
+    );
 }
 
 #[test]
@@ -544,7 +548,7 @@ fn a_hung_load_relaunches_and_loads_the_item_again() {
     let effects =
         found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() });
     assert_eq!(loads(&effects).len(), 1);
-    assert_eq!(statuses(&effects), [MediaStatus::Loading]);
+    assert_eq!(statuses(&effects), [], "still loading");
 }
 
 #[test]

@@ -16,8 +16,7 @@ expression: msg
         "can_control": true,
         "connected": true,
         "status": {
-          "kind": "Ready",
-          "duration_ms": 5400000
+          "kind": "Ready"
         },
         "ready": true
       }

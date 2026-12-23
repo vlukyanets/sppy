@@ -1,19 +1,20 @@
-//! What the room is told about my item, fetching the next one ahead, keeping the cache.
+//! What my player says of the item, fetching the next one ahead, keeping the cache.
 
 use std::collections::HashSet;
-use std::mem::discriminant;
 
 use sppy_player_types::PlayerEvent;
-use sppy_proto::{ClientMsg, FileId, ItemId, MediaStatus, Source};
+use sppy_proto::{FileId, ItemId, Source};
 
 use crate::ClientMachine;
 use crate::api::UiEvent;
 use crate::io::{Effect, Located, Priority, Purpose};
-use crate::item::{Media, Phase};
+use crate::item::{Media, Phase, Reserve};
 
 /// The reserve a streamed item needs before it counts as ready, when the room has no
 /// setting for it.
 const DEFAULT_RESERVE_MS: u64 = 10_000;
+/// A seek that lands this close to where the player ended leaves it at the end.
+const AT_THE_END_MS: u64 = 500;
 
 impl ClientMachine {
     /// The media the player has, loaded or still loading.
@@ -31,13 +32,6 @@ impl ClientMachine {
         }
     }
 
-    /// Tell the room a new status, if it is new.
-    fn change_status(&mut self, status: MediaStatus) {
-        if self.items.current.as_ref().is_some_and(|c| c.status != status) {
-            self.set_status(status);
-        }
-    }
-
     /// Events about the file itself: opened, buffering, cache, end, failure.
     pub(crate) fn on_media_event(&mut self, ev: &PlayerEvent) {
         match ev {
@@ -48,37 +42,35 @@ impl ClientMachine {
                 m.duration_ms = *duration_ms;
                 m.title = title.clone();
                 c.phase = Phase::Loaded(m);
-                self.update_status();
+                self.update_reserve();
             }
             PlayerEvent::Buffering(buffering) => {
                 let Some(m) = self.media_mut() else { return };
                 m.buffering = *buffering;
-                let ready = self
-                    .items
-                    .current
-                    .as_ref()
-                    .is_some_and(|c| matches!(c.status, MediaStatus::Ready { .. }));
-                if *buffering {
-                    if ready {
-                        self.change_status(MediaStatus::Stalled);
-                    }
-                } else {
-                    self.update_status();
+                if !*buffering {
+                    self.update_reserve();
+                } else if m.reserve == Reserve::Full {
+                    m.reserve = Reserve::RanOut;
                 }
             }
             PlayerEvent::CacheAhead { ms, eof } => {
                 let Some(m) = self.media_mut() else { return };
                 m.cache_ms = *ms;
                 m.cache_eof = *eof;
-                self.update_status();
+                self.update_reserve();
             }
             PlayerEvent::Eof => {
                 // A late EOF of the previous file must not end the item loading now.
-                if self.loaded_media().is_none() {
-                    return;
+                if let Some(Phase::Loaded(m)) = self.items.current.as_mut().map(|c| &mut c.phase) {
+                    m.ended_at = Some(m.pos_ms);
                 }
-                if let Some(item_id) = self.loaded_item() {
-                    self.send(ClientMsg::ItemEnded { item_id });
+            }
+            PlayerEvent::Seeked { position_ms } => {
+                // Landing on the end itself is no way back from it.
+                if let Some(m) = self.media_mut()
+                    && m.ended_at.is_some_and(|at| position_ms.saturating_add(AT_THE_END_MS) < at)
+                {
+                    m.ended_at = None;
                 }
             }
             PlayerEvent::LoadFailed { message } => {
@@ -94,16 +86,8 @@ impl ClientMachine {
         }
     }
 
-    /// Loading/Stalled → Ready once there is a reserve (spec §6.4).
-    fn update_status(&mut self) {
-        let Some(m) = self.loaded_media() else { return };
-        if m.buffering {
-            return;
-        }
-        let Some(c) = &self.items.current else { return };
-        if !matches!(c.status, MediaStatus::Loading | MediaStatus::Stalled) {
-            return;
-        }
+    /// Enough ahead once there is a reserve (spec §6.4).
+    fn update_reserve(&mut self) {
         let reserve_ms = self
             .conn
             .room
@@ -111,27 +95,11 @@ impl ClientMachine {
             .map_or(DEFAULT_RESERVE_MS, |r| u64::from(r.settings.resume_buffer_secs) * 1000);
         // A player that cannot tell its cache ahead (VLC) is trusted once it is not buffering.
         let blind = self.player.capabilities().is_some_and(|c| !c.cache_ahead);
-        if m.local() || m.cache_eof || blind || m.cache_ms >= reserve_ms {
-            let status = MediaStatus::Ready { duration_ms: m.duration_ms, title: m.title.clone() };
-            self.change_status(status);
-        }
-    }
-
-    /// The client is the source of truth for its own status. If the server shows something
-    /// else for the item I have (e.g. it restarted the same item and reset everyone to
-    /// Loading), say it again; otherwise the room would wait for me forever. The details of
-    /// a status are the server's to keep as it likes (it cuts long texts): only its kind counts.
-    pub(crate) fn reassert_status(&mut self) {
-        let (Some(me), Some(room), Some(c)) = (self.conn.me, &self.conn.room, &self.items.current)
-        else {
+        let Some(Phase::Loaded(m)) = self.items.current.as_mut().map(|c| &mut c.phase) else {
             return;
         };
-        if Some(c.id) != self.current_item_id() {
-            return;
-        }
-        let server_view = room.participants.iter().find(|p| p.id == me).map(|p| &p.status);
-        if server_view.is_some_and(|s| discriminant(s) != discriminant(&c.status)) {
-            self.send_status();
+        if !m.buffering && (m.local() || m.cache_eof || blind || m.cache_ms >= reserve_ms) {
+            m.reserve = Reserve::Full;
         }
     }
 

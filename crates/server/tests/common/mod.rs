@@ -300,3 +300,9 @@ impl Drop for LiveClient {
         }
     }
 }
+
+/// What a client says of its player in this run; not ready.
+#[allow(dead_code)]
+pub fn report(run: RunId, player: PlayerReport) -> ClientMsg {
+    ClientMsg::Report(Report { run, player, ready: false, title: None, duration_ms: None })
+}
