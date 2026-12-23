@@ -38,11 +38,13 @@ async fn rooms_are_kept_apart() {
     assert_eq!(wb.room.room_id, RoomId("movies".into()), "the same nickname in another room");
 
     let req = b.req();
-    b.send(ClientMsg::PlaylistAdd {
-        req_id: req,
-        sources: vec![Source::Url { url: "https://example.org/v".into() }],
-        after: None,
-    })
+    b.send(ClientMsg::command(
+        req,
+        Action::PlaylistAdd {
+            sources: vec![Source::Url { url: "https://example.org/v".into() }],
+            after: None,
+        },
+    ))
     .await;
     b.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if item_urls(items).len() == 1))
         .await;
@@ -115,7 +117,9 @@ async fn the_library_is_shared_but_only_the_admin_changes_folders() {
 
     let path = media.path().join("extra").to_string_lossy().into_owned();
     let req = room_host.req();
-    room_host.send(ClientMsg::AddMediaFolder { req_id: req, path: path.clone(), name: None }).await;
+    room_host
+        .send(ClientMsg::command(req, Action::AddMediaFolder { path: path.clone(), name: None }))
+        .await;
     let denied = room_host.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
     assert!(
         matches!(denied, ServerMsg::Denied { code: ErrorCode::NotHost, .. }),
@@ -125,7 +129,7 @@ async fn the_library_is_shared_but_only_the_admin_changes_folders() {
     let admin = Auth::Host { token: server.host_token.clone() };
     let (mut admin, _) = TestClient::join(server.local_addr, admin, "admin").await;
     let req = admin.req();
-    admin.send(ClientMsg::AddMediaFolder { req_id: req, path, name: None }).await;
+    admin.send(ClientMsg::command(req, Action::AddMediaFolder { path, name: None })).await;
     admin
         .recv_until(|m| matches!(m, ServerMsg::MediaFolders { folders, .. } if folders.len() == 2))
         .await;
@@ -198,11 +202,13 @@ async fn a_room_removed_while_the_server_runs_closes_at_once() {
     let addr = server.local_addr;
     let (mut b, _) = TestClient::join(addr, invite(&movies), "bob").await;
     let req = b.req();
-    b.send(ClientMsg::PlaylistAdd {
-        req_id: req,
-        sources: vec![Source::Url { url: "https://example.org/v".into() }],
-        after: None,
-    })
+    b.send(ClientMsg::command(
+        req,
+        Action::PlaylistAdd {
+            sources: vec![Source::Url { url: "https://example.org/v".into() }],
+            after: None,
+        },
+    ))
     .await;
     b.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if !items.is_empty())).await;
 

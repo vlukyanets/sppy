@@ -19,7 +19,7 @@ fn loaded(p: &Peer, url: &str) -> bool {
         .is_some_and(|r| r.commands().contains(&FakeCmd::Load(MediaSource::Link(url.into()))))
 }
 
-fn my_status(p: &Peer) -> Option<MediaStatus> {
+fn my_status(p: &Peer) -> Option<PlayerReport> {
     let s = snap(&p.handle);
     s.room?.participants.into_iter().find(|x| Some(x.id) == s.me).map(|x| x.status)
 }
@@ -58,7 +58,7 @@ async fn a_link_to_an_unknown_site_waits_for_my_answer() {
     .await;
     eventually("whoever added it plays it", 5, || loaded(&g, LINK)).await;
     assert!(!loaded(&h, LINK), "not opened before the answer");
-    assert_eq!(my_status(&h), Some(MediaStatus::Loading), "the room waits for the answer");
+    assert_eq!(my_status(&h), Some(PlayerReport::Loading), "the room waits for the answer");
 
     h.send(UiCommand::AllowLink(item));
     eventually("opened once allowed, question gone", 5, || {
@@ -74,13 +74,13 @@ async fn skipping_a_link_lets_the_room_go_on_without_me() {
     eventually("host asked", 5, || snap(&h.handle).link_question.is_some()).await;
     h.send(UiCommand::SkipLink(item));
     eventually("skipped, question gone", 5, || {
-        matches!(my_status(&h), Some(MediaStatus::Failed { .. }))
+        matches!(my_status(&h), Some(PlayerReport::Failed { .. }))
             && snap(&h.handle).link_question.is_none()
     })
     .await;
     assert!(!loaded(&h, LINK));
     eventually("the room no longer waits for me", 5, || {
-        snap(&h.handle).playback.is_some_and(|p| p.hold.is_none())
+        snap(&h.handle).playback.is_some_and(|p| p.wait().is_none())
     })
     .await;
     server.shutdown().await;

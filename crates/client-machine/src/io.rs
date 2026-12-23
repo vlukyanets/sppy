@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use sppy_common::link::ServerAddress;
 use sppy_player_types::{Capabilities, PlayerCmd, PlayerEvent, TrackLanguages};
-use sppy_proto::{ClientMsg, ErrorCode, FileId, Fingerprint, ItemId, ServerMsg, Welcome};
+use sppy_proto::{
+    ClientMsg, ErrorCode, FileId, Fingerprint, ItemId, ServerMsg, Telemetry, Welcome,
+};
 use sppy_sync::{CatchUp, SyncParams};
 
 use crate::api::{AuthToken, DeliveryMode, UiCommand, UiEvent};
@@ -175,6 +177,8 @@ pub enum Priority {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Send(ClientMsg),
+    /// What the next ping tells of the item, in place of what no ping has told yet.
+    Telemetry(Option<Telemetry>),
     Connect {
         addr: ServerAddress,
         auth: AuthToken,

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use sppy_common::folders;
 use sppy_proto::{
-    Auth, ClientMsg, CloseReason, ErrorCode, FolderAdding, LibraryNode, MediaFolder,
+    Action, Auth, ClientMsg, CloseReason, ErrorCode, FolderAdding, LibraryNode, MediaFolder,
     MediaFolderProblem, ParticipantId, ServerMsg,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -441,9 +441,29 @@ impl Hub {
                     return;
                 }
                 let pid = seat.pid;
-                match msg {
-                    ClientMsg::RotateInvite { req_id } => self.rotate_invite(seat, req_id),
-                    ClientMsg::AddMediaFolder { req_id, path, name } => {
+                // The room checks its own requests; these are carried out here.
+                let (req_id, action) = match msg {
+                    ClientMsg::Command {
+                        req_id,
+                        action:
+                            action @ (Action::RotateInvite
+                            | Action::AddMediaFolder { .. }
+                            | Action::RemoveMediaFolder { .. }
+                            | Action::RescanLibrary),
+                    } => (req_id, action),
+                    msg => {
+                        let effects = slot.room.command(now, pid, msg);
+                        slot.apply(effects);
+                        return;
+                    }
+                };
+                if let Err(code) = slot.room.admit(now, pid, &action) {
+                    self.deny(seat, req_id, code);
+                    return;
+                }
+                match action {
+                    Action::RotateInvite => self.rotate_invite(seat, req_id),
+                    Action::AddMediaFolder { path, name } => {
                         let result = self.check_change(seat).and_then(|()| {
                             let path = std::path::Path::new(&path);
                             match &self.folders.adding {
@@ -459,7 +479,7 @@ impl Hub {
                         });
                         self.change_folders(seat, req_id, result);
                     }
-                    ClientMsg::RemoveMediaFolder { req_id, name } => {
+                    Action::RemoveMediaFolder { name } => {
                         let result = self.check_change(seat).and_then(|()| {
                             let mut roots = self.folders.roots.clone();
                             let before = roots.len();
@@ -473,17 +493,14 @@ impl Hub {
                         });
                         self.change_folders(seat, req_id, result);
                     }
-                    ClientMsg::RescanLibrary { req_id } => {
+                    Action::RescanLibrary => {
                         if self.is_admin(seat) {
                             self.spawn_scan();
                         } else {
                             self.deny(seat, req_id, ErrorCode::NotHost);
                         }
                     }
-                    msg => {
-                        let effects = slot.room.command(now, pid, msg);
-                        slot.apply(effects);
-                    }
+                    _ => {}
                 }
             }
             HubInput::ProtocolError { seat } => {
@@ -717,10 +734,6 @@ impl Hub {
 
     fn rotate_invite(&mut self, seat: Seat, req_id: u32) {
         let slot = &mut self.slots[seat.room];
-        if !slot.room.is_host(seat.pid) {
-            self.deny(seat, req_id, ErrorCode::NotHost);
-            return;
-        }
         match tokens::rotate_invite(&slot.dir) {
             Ok(t) => {
                 *slot.tokens.invite.write().expect("invite lock") = t.invite.clone();

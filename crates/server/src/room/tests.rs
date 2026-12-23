@@ -33,6 +33,21 @@ pub(super) fn participant(room: &Room, pid: ParticipantId) -> Option<Participant
     room.state().participants.into_iter().find(|p| p.id == pid)
 }
 
+/// A ping that tells how the item of the current run arrives.
+pub(super) fn telemetry(r: &Room, delivery: Delivery, drift_ms: Option<i64>) -> ClientMsg {
+    let run = r.playback().run;
+    let telemetry = Some(Telemetry { run, delivery, download_failed: false, drift_ms });
+    ClientMsg::Ping { client_time_ms: 0, telemetry }
+}
+
+/// The same, streamed because the download failed.
+fn fell_back(r: &Room) -> ClientMsg {
+    let run = r.playback().run;
+    let telemetry =
+        Telemetry { run, delivery: Delivery::Stream, download_failed: true, drift_ms: None };
+    ClientMsg::Ping { client_time_ms: 0, telemetry: Some(telemetry) }
+}
+
 mod participants {
     use super::*;
 
@@ -367,7 +382,7 @@ mod permissions {
     use super::*;
 
     fn set_mode(r: &mut Room, h: ParticipantId, mode: ControlMode) -> Vec<Effect> {
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 1, mode })
+        r.command(0, h, ClientMsg::command(1, Action::SetControlMode { mode }))
     }
 
     #[test]
@@ -399,7 +414,7 @@ mod permissions {
         let effects = r.command(
             0,
             h,
-            ClientMsg::SetCanControl { req_id: 2, participant_id: g, allowed: true },
+            ClientMsg::command(2, Action::SetCanControl { participant_id: g, allowed: true }),
         );
         assert!(r.can_control(g));
         assert!(participant(&r, g).unwrap().can_control);
@@ -425,11 +440,10 @@ mod permissions {
         let effects = r.command(
             0,
             h,
-            ClientMsg::SetCanControl {
-                req_id: 4,
-                participant_id: ParticipantId(99),
-                allowed: true,
-            },
+            ClientMsg::command(
+                4,
+                Action::SetCanControl { participant_id: ParticipantId(99), allowed: true },
+            ),
         );
         assert_denied(&effects, h, 4, ErrorCode::InvalidRequest);
     }
@@ -439,7 +453,7 @@ mod permissions {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        let effects = r.command(0, h, ClientMsg::Kick { req_id: 3, participant_id: g });
+        let effects = r.command(0, h, ClientMsg::command(3, Action::Kick { participant_id: g }));
         assert!(effects.contains(&Effect::Close { to: g, reason: CloseReason::Kicked }));
         assert!(participant(&r, g).is_none());
         assert!(!r.session_valid("sess-guest"));
@@ -451,7 +465,7 @@ mod permissions {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        let effects = r.command(0, g, ClientMsg::Kick { req_id: 5, participant_id: h });
+        let effects = r.command(0, g, ClientMsg::command(5, Action::Kick { participant_id: h }));
         assert_denied(&effects, g, 5, ErrorCode::NotHost);
     }
 
@@ -473,7 +487,7 @@ mod permissions {
     fn io_layer_messages_are_invalid_here() {
         let mut r = room();
         let h = host(&mut r);
-        let effects = r.command(0, h, ClientMsg::RotateInvite { req_id: 6 });
+        let effects = r.command(0, h, ClientMsg::command(6, Action::RotateInvite));
         assert_denied(&effects, h, 6, ErrorCode::InvalidRequest);
     }
 }
@@ -518,12 +532,13 @@ mod playback {
     #[test]
     fn pause_rebases_position() {
         let (mut r, h, _) = setup(None);
-        r.command(1000, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        let effects = r.command(4000, h, ClientMsg::Pause { req_id: 2, position_ms: None });
+        r.command(1000, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        let effects =
+            r.command(4000, h, ClientMsg::command(2, Action::Pause { position_ms: None }));
         let p = last_playback(&effects);
         assert_eq!(p.position_ms, 3000);
         assert_eq!(p.at_server_ms, 4000);
-        assert!(p.paused);
+        assert!(!p.wants_to_play());
         assert_eq!(p.cause, Some(Cause { participant_id: h, req_id: 2 }));
         assert!(has_notice(&effects, |a| *a == NoticeAction::Paused));
         assert!(effects.contains(&Effect::Persist));
@@ -532,17 +547,19 @@ mod playback {
     #[test]
     fn pause_uses_client_position() {
         let (mut r, h, _) = setup(None);
-        r.command(1000, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        let effects = r.command(4000, h, ClientMsg::Pause { req_id: 2, position_ms: Some(2950) });
+        r.command(1000, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        let effects =
+            r.command(4000, h, ClientMsg::command(2, Action::Pause { position_ms: Some(2950) }));
         assert_eq!(last_playback(&effects).position_ms, 2950);
     }
 
     #[test]
     fn play_notice_and_state() {
         let (mut r, h, _) = setup(None);
-        let effects = r.command(1000, h, ClientMsg::Play { req_id: 1, position_ms: Some(500) });
+        let effects =
+            r.command(1000, h, ClientMsg::command(1, Action::Play { position_ms: Some(500) }));
         let p = last_playback(&effects);
-        assert!(!p.paused);
+        assert!(p.wants_to_play());
         assert_eq!((p.position_ms, p.at_server_ms), (500, 1000));
         assert!(has_notice(&effects, |a| *a == NoticeAction::Resumed));
     }
@@ -550,10 +567,11 @@ mod playback {
     #[test]
     fn seek_while_playing() {
         let (mut r, h, _) = setup(None);
-        r.command(1000, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        let effects = r.command(5000, h, ClientMsg::Seek { req_id: 2, position_ms: 30_000 });
+        r.command(1000, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        let effects =
+            r.command(5000, h, ClientMsg::command(2, Action::Seek { position_ms: 30_000 }));
         let p = last_playback(&effects);
-        assert_eq!((p.position_ms, p.at_server_ms, p.paused), (30_000, 5000, false));
+        assert_eq!((p.position_ms, p.at_server_ms, !p.wants_to_play()), (30_000, 5000, false));
         // Played 4 s from the start: that is where the room was, for an undo.
         assert!(
             has_notice(&effects, |a| *a == NoticeAction::Seeked { from_ms: 4000, to_ms: 30_000 })
@@ -567,9 +585,9 @@ mod playback {
         let day = 24 * 3600 * 1000;
         let (mut r, h, _) = setup(None);
         for (req_id, msg) in [
-            (1, ClientMsg::Seek { req_id: 1, position_ms: u64::MAX }),
-            (2, ClientMsg::Play { req_id: 2, position_ms: Some(u64::MAX) }),
-            (3, ClientMsg::Pause { req_id: 3, position_ms: Some(u64::MAX - 1) }),
+            (1, ClientMsg::command(1, Action::Seek { position_ms: u64::MAX })),
+            (2, ClientMsg::command(2, Action::Play { position_ms: Some(u64::MAX) })),
+            (3, ClientMsg::command(3, Action::Pause { position_ms: Some(u64::MAX - 1) })),
         ] {
             let effects = r.command(0, h, msg);
             assert_eq!(last_playback(&effects).position_ms, day, "request {req_id}");
@@ -581,27 +599,31 @@ mod playback {
     fn a_stream_played_beyond_a_day_keeps_its_position() {
         let day = 24 * 3600 * 1000;
         let (mut r, h, _) = setup(None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: Some(0) });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: Some(0) }));
         let hour_later = day + 3600 * 1000;
-        let effects = r.command(hour_later, h, ClientMsg::Pause { req_id: 2, position_ms: None });
-        assert_eq!(last_playback(&effects).position_ms, hour_later);
         let effects =
-            r.command(hour_later, h, ClientMsg::Seek { req_id: 3, position_ms: hour_later - 500 });
+            r.command(hour_later, h, ClientMsg::command(2, Action::Pause { position_ms: None }));
+        assert_eq!(last_playback(&effects).position_ms, hour_later);
+        let effects = r.command(
+            hour_later,
+            h,
+            ClientMsg::command(3, Action::Seek { position_ms: hour_later - 500 }),
+        );
         assert_eq!(last_playback(&effects).position_ms, hour_later - 500);
     }
 
     #[test]
     fn seek_beyond_duration_clamps() {
         let (mut r, h, _) = setup(Some(60_000));
-        let effects = r.command(0, h, ClientMsg::Seek { req_id: 1, position_ms: 90_000 });
+        let effects = r.command(0, h, ClientMsg::command(1, Action::Seek { position_ms: 90_000 }));
         assert_eq!(last_playback(&effects).position_ms, 60_000);
     }
 
     #[test]
     fn set_speed() {
         let (mut r, h, _) = setup(None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        let effects = r.command(2000, h, ClientMsg::SetSpeed { req_id: 2, speed: 1.5 });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        let effects = r.command(2000, h, ClientMsg::command(2, Action::SetSpeed { speed: 1.5 }));
         let p = last_playback(&effects);
         assert_eq!((p.speed, p.position_ms, p.at_server_ms), (1.5, 2000, 2000));
         assert!(has_notice(&effects, |a| *a == NoticeAction::SpeedChanged { speed: 1.5 }));
@@ -611,7 +633,7 @@ mod playback {
     fn speed_out_of_range_denied() {
         let (mut r, h, _) = setup(None);
         for (i, speed) in [0.1, 5.0, f64::NAN].into_iter().enumerate() {
-            let effects = r.command(0, h, ClientMsg::SetSpeed { req_id: i as u32, speed });
+            let effects = r.command(0, h, ClientMsg::command(i as u32, Action::SetSpeed { speed }));
             assert_denied(&effects, h, i as u32, ErrorCode::InvalidRequest);
         }
     }
@@ -620,26 +642,30 @@ mod playback {
     fn no_current_item_denied() {
         let mut r = room();
         let h = host(&mut r);
-        let effects = r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        let effects = r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         assert_denied(&effects, h, 1, ErrorCode::InvalidRequest);
     }
 
     #[test]
     fn guest_without_rights_denied_gets_state() {
         let (mut r, h, g) = setup(None);
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly });
-        let effects = r.command(0, g, ClientMsg::Pause { req_id: 7, position_ms: None });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        );
+        let effects = r.command(0, g, ClientMsg::command(7, Action::Pause { position_ms: None }));
         assert_denied(&effects, g, 7, ErrorCode::NotPermitted);
     }
 
     #[test]
     fn pause_during_hold_kept_after_hold() {
         let (mut r, h, _) = setup(None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        r.test_set_hold(Some(Hold { reason: HoldReason::ItemStart, waiting_for: vec![h] }));
-        r.command(100, h, ClientMsg::Pause { req_id: 2, position_ms: None });
-        r.test_set_hold(None);
-        assert!(r.playback().paused);
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        r.test_set_wait(Some((WaitReason::ItemStart, h)));
+        r.command(100, h, ClientMsg::command(2, Action::Pause { position_ms: None }));
+        r.test_set_wait(None);
+        assert!(!r.playback().wants_to_play());
         assert!(!r.playback().is_playing());
     }
 }
@@ -665,7 +691,7 @@ pub(super) fn add(
     sources: Vec<Source>,
     after: Option<ItemId>,
 ) -> Vec<Effect> {
-    r.command(now, pid, ClientMsg::PlaylistAdd { req_id: 100, sources, after })
+    r.command(now, pid, ClientMsg::command(100, Action::PlaylistAdd { sources, after }))
 }
 
 pub(super) fn playlist_ids(r: &Room) -> Vec<u64> {
@@ -688,7 +714,10 @@ mod playlist {
         let effects = r.command(
             0,
             h,
-            ClientMsg::PlaylistAdd { req_id: 1, sources: vec![file_src("zzz")], after: None },
+            ClientMsg::command(
+                1,
+                Action::PlaylistAdd { sources: vec![file_src("zzz")], after: None },
+            ),
         );
         assert_denied(&effects, h, 1, ErrorCode::UnknownFile);
         assert!(playlist_ids(&r).is_empty());
@@ -700,9 +729,9 @@ mod playlist {
         let effects = add(&mut r, 0, h, vec![file_src("a")], None);
         let p = r.playback();
         assert_eq!(p.item_id, Some(ItemId(1)));
-        assert!(p.paused);
+        assert!(!p.wants_to_play());
         assert_eq!(p.position_ms, 0);
-        assert_eq!(p.hold.as_ref().unwrap().reason, HoldReason::ItemStart);
+        assert_eq!(p.wait().unwrap().reason, WaitReason::ItemStart);
         let item = &r.playlist()[0];
         assert_eq!(item.title, "a.mkv");
         assert_eq!(item.added_by, h);
@@ -753,11 +782,10 @@ mod playlist {
         let effects = r.command(
             0,
             h,
-            ClientMsg::PlaylistAdd {
-                req_id: 9,
-                sources: vec![file_src("a")],
-                after: Some(ItemId(77)),
-            },
+            ClientMsg::command(
+                9,
+                Action::PlaylistAdd { sources: vec![file_src("a")], after: Some(ItemId(77)) },
+            ),
         );
         assert_denied(&effects, h, 9, ErrorCode::UnknownItem);
     }
@@ -766,20 +794,29 @@ mod playlist {
     fn move_item() {
         let (mut r, h) = setup();
         add(&mut r, 0, h, vec![file_src("a"), file_src("b"), file_src("c")], None); // [1,2,3]
-        let effects =
-            r.command(0, h, ClientMsg::PlaylistMove { req_id: 1, item_id: ItemId(3), after: None });
+        let effects = r.command(
+            0,
+            h,
+            ClientMsg::command(1, Action::PlaylistMove { item_id: ItemId(3), after: None }),
+        );
         assert_eq!(playlist_ids(&r), vec![3, 1, 2]);
         assert!(has_notice(&effects, |a| *a == NoticeAction::PlaylistMoved { item_id: ItemId(3) }));
         r.command(
             0,
             h,
-            ClientMsg::PlaylistMove { req_id: 2, item_id: ItemId(3), after: Some(ItemId(2)) },
+            ClientMsg::command(
+                2,
+                Action::PlaylistMove { item_id: ItemId(3), after: Some(ItemId(2)) },
+            ),
         );
         assert_eq!(playlist_ids(&r), vec![1, 2, 3]);
         let effects = r.command(
             0,
             h,
-            ClientMsg::PlaylistMove { req_id: 3, item_id: ItemId(2), after: Some(ItemId(2)) },
+            ClientMsg::command(
+                3,
+                Action::PlaylistMove { item_id: ItemId(2), after: Some(ItemId(2)) },
+            ),
         );
         assert_denied(&effects, h, 3, ErrorCode::InvalidRequest);
     }
@@ -788,13 +825,15 @@ mod playlist {
     fn remove_non_current() {
         let (mut r, h) = setup();
         add(&mut r, 0, h, vec![file_src("a"), file_src("b")], None);
-        let effects = r.command(0, h, ClientMsg::PlaylistRemove { req_id: 1, item_id: ItemId(2) });
+        let effects =
+            r.command(0, h, ClientMsg::command(1, Action::PlaylistRemove { item_id: ItemId(2) }));
         assert_eq!(playlist_ids(&r), vec![1]);
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
         assert!(
             has_notice(&effects, |a| *a == NoticeAction::PlaylistRemoved { item_id: ItemId(2) })
         );
-        let effects = r.command(0, h, ClientMsg::PlaylistRemove { req_id: 2, item_id: ItemId(2) });
+        let effects =
+            r.command(0, h, ClientMsg::command(2, Action::PlaylistRemove { item_id: ItemId(2) }));
         assert_denied(&effects, h, 2, ErrorCode::UnknownItem);
     }
 
@@ -803,14 +842,14 @@ mod playlist {
         let (mut r, h) = setup();
         add(&mut r, 0, h, vec![file_src("a"), file_src("b")], None);
         let effects =
-            r.command(500, h, ClientMsg::PlaylistRemove { req_id: 1, item_id: ItemId(1) });
+            r.command(500, h, ClientMsg::command(1, Action::PlaylistRemove { item_id: ItemId(1) }));
         let p = r.playback();
         assert_eq!(p.item_id, Some(ItemId(2)));
         assert_eq!(p.position_ms, 0);
-        assert!(!p.paused);
-        assert_eq!(p.hold.as_ref().unwrap().reason, HoldReason::ItemStart);
+        assert!(p.wants_to_play());
+        assert_eq!(p.wait().unwrap().reason, WaitReason::ItemStart);
         assert!(has_notice(&effects, |a| *a == NoticeAction::ItemChanged { item_id: ItemId(2) }));
-        r.command(600, h, ClientMsg::PlaylistRemove { req_id: 2, item_id: ItemId(2) });
+        r.command(600, h, ClientMsg::command(2, Action::PlaylistRemove { item_id: ItemId(2) }));
         assert_eq!(r.playback().item_id, None);
     }
 
@@ -821,18 +860,22 @@ mod playlist {
         let off = join(&mut r, "offline");
         r.disconnected(0, off);
         add(&mut r, 0, h, vec![file_src("a"), file_src("b")], None);
-        r.test_set_status(h, MediaStatus::Ready { duration_ms: None, title: None });
-        let effects =
-            r.command(1000, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(2) });
+        r.test_set_status(h, ready());
+        let effects = r.command(
+            1000,
+            h,
+            ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }),
+        );
         let p = last_playback(&effects);
         assert_eq!(p.item_id, Some(ItemId(2)));
-        assert!(!p.paused);
+        assert!(p.wants_to_play());
         assert_eq!((p.position_ms, p.at_server_ms), (0, 1000));
-        let hold = p.hold.unwrap();
-        assert_eq!(hold.reason, HoldReason::ItemStart);
-        assert_eq!(hold.waiting_for, vec![h, g]);
-        assert!(r.state().participants.iter().all(|p| p.status == MediaStatus::Loading));
-        let effects = r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(9) });
+        let wait = p.wait().unwrap();
+        assert_eq!(wait.reason, WaitReason::ItemStart);
+        assert_eq!(wait.waiting_for, vec![h, g]);
+        assert!(r.state().participants.iter().all(|p| p.status == PlayerReport::Loading));
+        let effects =
+            r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(9) }));
         assert_denied(&effects, h, 2, ErrorCode::UnknownItem);
     }
 
@@ -841,7 +884,8 @@ mod playlist {
         let (mut r, h) = setup();
         add(&mut r, 0, h, vec![file_src("a"), file_src("b"), file_src("c")], None);
         r.set_library(0, vec![file_info("a"), file_info("c")]);
-        let effects = r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(2) });
+        let effects =
+            r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }));
         assert_eq!(r.playback().item_id, Some(ItemId(3)));
         assert!(has_notice(&effects, |a| *a
             == NoticeAction::ItemSkipped { item_id: ItemId(2), reason: SkipReason::FileMissing }));
@@ -851,11 +895,18 @@ mod playlist {
     fn playlist_requires_control() {
         let (mut r, h) = setup();
         let g = join(&mut r, "guest");
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        );
         let effects = r.command(
             0,
             g,
-            ClientMsg::PlaylistAdd { req_id: 2, sources: vec![file_src("a")], after: None },
+            ClientMsg::command(
+                2,
+                Action::PlaylistAdd { sources: vec![file_src("a")], after: None },
+            ),
         );
         assert_denied(&effects, g, 2, ErrorCode::NotPermitted);
     }
@@ -904,24 +955,64 @@ mod playlist {
     }
 }
 
-pub(super) fn ready() -> MediaStatus {
-    MediaStatus::Ready { duration_ms: None, title: None }
+/// What a player says of the item it has open.
+#[derive(Debug, Clone)]
+pub(super) struct Said {
+    player: PlayerReport,
+    duration_ms: Option<u64>,
+    title: Option<String>,
 }
 
+impl From<PlayerReport> for Said {
+    fn from(player: PlayerReport) -> Said {
+        Said { player, duration_ms: None, title: None }
+    }
+}
+
+pub(super) fn opened(duration_ms: Option<u64>, title: Option<String>) -> Said {
+    Said { player: PlayerReport::Ready, duration_ms, title }
+}
+
+pub(super) fn ready() -> PlayerReport {
+    PlayerReport::Ready
+}
+
+/// `pid` reports its player for `item`: for another item than the current one, that is a
+/// report about an earlier run.
 pub(super) fn status(
     r: &mut Room,
     now: u64,
     pid: ParticipantId,
     item: u64,
-    status: MediaStatus,
+    said: impl Into<Said>,
 ) -> Vec<Effect> {
-    r.command(now, pid, ClientMsg::SetStatus { item_id: ItemId(item), status })
+    let Said { player, duration_ms, title } = said.into();
+    let ready = participant(r, pid).is_some_and(|p| p.ready);
+    let current = r.playback();
+    let run = if current.item_id == Some(ItemId(item)) { current.run } else { RunId(u64::MAX) };
+    r.command(now, pid, ClientMsg::Report(Report { run, player, ready, title, duration_ms }))
+}
+
+/// `pid`'s player reached the end of `item`.
+pub(super) fn ended(r: &mut Room, now: u64, pid: ParticipantId, item: u64) -> Vec<Effect> {
+    status(r, now, pid, item, PlayerReport::Ended)
+}
+
+/// `pid` presses Ready, or takes it back.
+pub(super) fn press_ready(r: &mut Room, now: u64, pid: ParticipantId, ready: bool) -> Vec<Effect> {
+    let player = participant(r, pid).unwrap().status;
+    let run = r.playback().run;
+    r.command(
+        now,
+        pid,
+        ClientMsg::Report(Report { run, player, ready, title: None, duration_ms: None }),
+    )
 }
 
 mod status {
     use super::*;
 
-    /// Host + guest, two URL items, item 1 selected (hold ItemStart) and both Ready at t=0 → playing.
+    /// Host + guest, two URL items, item 1 selected (waiting for the start) and both Ready at t=0 → playing.
     fn playing_room() -> (Room, ParticipantId, ParticipantId) {
         let mut r = room();
         let h = host(&mut r);
@@ -936,11 +1027,50 @@ mod status {
             ],
             None,
         );
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
         assert!(r.playback().is_playing());
         (r, h, g)
+    }
+
+    /// A player may tell a length shorter than the room has already played: the end of a
+    /// wait must not throw everyone back to it.
+    #[test]
+    fn the_end_of_a_wait_moves_nobody() {
+        let (mut r, h, g) = playing_room();
+        status(&mut r, 20_000, g, 1, PlayerReport::Stalled);
+        r.tick(30_000);
+        assert!(r.playback().wait().is_some());
+        status(&mut r, 30_500, h, 1, PlayerReport::Loading);
+        status(&mut r, 31_000, h, 1, opened(Some(8_000), None));
+        status(&mut r, 32_000, g, 1, ready());
+        assert!(r.playback().is_playing());
+        assert_eq!(r.playback().position_ms, 30_000);
+    }
+
+    /// One rule for the start, a stall and the end: who cannot show the item has no say.
+    #[test]
+    fn whoever_cannot_show_the_item_decides_nothing() {
+        let failed = PlayerReport::Failed { message: "x".into() };
+        for gone in [Some(failed), Some(PlayerReport::Closed), None] {
+            let (mut r, h, g) = playing_room();
+            status(&mut r, 500, g, 1, PlayerReport::Stalled);
+            match &gone {
+                Some(s) => drop(status(&mut r, 1_000, g, 1, s.clone())),
+                None => drop(r.disconnected(1_000, g)),
+            }
+            r.tick(20_000);
+            assert!(r.playback().is_playing(), "no stall: {gone:?}");
+            ended(&mut r, 21_000, h, 1);
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "the end: {gone:?}");
+            // The next item asks everyone anew, but not a closed player or a lost one.
+            if let Some(PlayerReport::Failed { .. }) = gone {
+                status(&mut r, 21_000, g, 2, gone.clone().unwrap());
+            }
+            status(&mut r, 22_000, h, 2, ready());
+            assert!(r.playback().is_playing(), "the start: {gone:?}");
+        }
     }
 
     #[test]
@@ -949,21 +1079,21 @@ mod status {
         let h = host(&mut r);
         let g = join(&mut r, "guest");
         add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 100, h, 1, ready());
-        assert!(r.playback().hold.is_some());
+        assert!(r.playback().wait().is_some());
         let effects = status(&mut r, 2000, g, 1, ready());
         let p = last_playback(&effects);
-        assert!(p.hold.is_none());
+        assert!(p.wait().is_none());
         assert!(p.is_playing());
         assert_eq!((p.position_ms, p.at_server_ms), (0, 2000));
-        assert!(has_notice(&effects, |a| *a == NoticeAction::HoldEnded));
+        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded));
     }
 
     #[test]
     fn status_for_other_item_ignored() {
         let (mut r, h, _) = playing_room();
-        assert!(status(&mut r, 0, h, 2, MediaStatus::Stalled).is_empty());
+        assert!(status(&mut r, 0, h, 2, PlayerReport::Stalled).is_empty());
         assert_eq!(participant(&r, h).unwrap().status, ready());
     }
 
@@ -973,11 +1103,11 @@ mod status {
         let h = host(&mut r);
         let g = join(&mut r, "guest");
         add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 0, h, 1, ready());
         let effects = r.disconnected(500, g);
-        assert!(r.playback().hold.is_none());
-        assert!(has_notice(&effects, |a| *a == NoticeAction::HoldEnded));
+        assert!(r.playback().wait().is_none());
+        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded));
     }
 
     #[test]
@@ -986,39 +1116,42 @@ mod status {
         let h = host(&mut r);
         let g = join(&mut r, "guest");
         add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 0, h, 1, ready());
-        status(&mut r, 0, g, 1, MediaStatus::PlayerClosed);
+        status(&mut r, 0, g, 1, PlayerReport::Closed);
         assert!(r.playback().is_playing());
     }
 
     #[test]
     fn stall_shorter_than_threshold_no_hold() {
         let (mut r, _, g) = playing_room();
-        status(&mut r, 1000, g, 1, MediaStatus::Stalled);
+        status(&mut r, 1000, g, 1, PlayerReport::Stalled);
         r.tick(1000 + 9_999);
-        assert!(r.playback().hold.is_none());
+        assert!(r.playback().wait().is_none());
     }
 
     #[test]
     fn stall_hold_after_threshold() {
         let (mut r, _, g) = playing_room();
-        status(&mut r, 1000, g, 1, MediaStatus::Stalled);
+        status(&mut r, 1000, g, 1, PlayerReport::Stalled);
         let effects = r.tick(11_000);
         let p = last_playback(&effects);
-        assert_eq!(p.hold, Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![g] }));
+        assert_eq!(
+            p.wait(),
+            Some(&Wait { reason: WaitReason::Stalled, waiting_for: vec![g], then_play: true })
+        );
         assert_eq!((p.position_ms, p.at_server_ms), (11_000, 11_000));
-        assert!(has_notice(&effects, |a| matches!(a, NoticeAction::HoldStarted { .. })));
+        assert!(has_notice(&effects, |a| matches!(a, NoticeAction::WaitStarted { .. })));
         assert_eq!(r.playback().expected_position_ms(20_000), 11_000);
     }
 
     #[test]
     fn stall_recovered_before_threshold_no_hold() {
         let (mut r, _, g) = playing_room();
-        status(&mut r, 1000, g, 1, MediaStatus::Stalled);
+        status(&mut r, 1000, g, 1, PlayerReport::Stalled);
         status(&mut r, 5000, g, 1, ready());
         r.tick(12_000);
-        assert!(r.playback().hold.is_none());
+        assert!(r.playback().wait().is_none());
     }
 
     #[test]
@@ -1028,17 +1161,17 @@ mod status {
         let mut r = Room::new(cfg);
         let h = host(&mut r);
         add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 0, h, 1, ready());
-        status(&mut r, 0, h, 1, MediaStatus::Stalled);
+        status(&mut r, 0, h, 1, PlayerReport::Stalled);
         r.tick(100_000);
-        assert!(r.playback().hold.is_none());
+        assert!(r.playback().wait().is_none());
     }
 
     #[test]
     fn hold_released_resumes_from_frozen_position() {
         let (mut r, _, g) = playing_room();
-        status(&mut r, 1000, g, 1, MediaStatus::Stalled);
+        status(&mut r, 1000, g, 1, PlayerReport::Stalled);
         r.tick(11_000);
         let effects = status(&mut r, 30_000, g, 1, ready());
         let p = last_playback(&effects);
@@ -1049,24 +1182,12 @@ mod status {
     #[test]
     fn ready_records_duration_and_url_title() {
         let (mut r, h, g) = playing_room();
-        status(
-            &mut r,
-            0,
-            h,
-            1,
-            MediaStatus::Ready { duration_ms: Some(60_000), title: Some("Clip".into()) },
-        );
-        status(
-            &mut r,
-            0,
-            g,
-            1,
-            MediaStatus::Ready { duration_ms: Some(61_000), title: Some("Other".into()) },
-        );
+        status(&mut r, 0, h, 1, opened(Some(60_000), Some("Clip".into())));
+        status(&mut r, 0, g, 1, opened(Some(61_000), Some("Other".into())));
         let item = &r.playlist()[0];
         assert_eq!(item.duration_ms, Some(61_000), "the largest reported duration");
         assert_eq!(item.title, "Clip");
-        status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(1), title: None });
+        status(&mut r, 0, g, 1, opened(Some(1), None));
         assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "a smaller one changes nothing");
     }
 
@@ -1077,7 +1198,7 @@ mod status {
         let (mut r, h, g) = playing_room();
         let mut broadcasts = 0;
         for n in 0..50u64 {
-            let report = MediaStatus::Ready { duration_ms: Some(60_000 + n), title: None };
+            let report = opened(Some(60_000 + n), None);
             status(&mut r, 0, g, 1, report);
             let effects = r.tick(250 * n);
             assert!(
@@ -1093,7 +1214,7 @@ mod status {
         }
         assert_eq!(r.playlist()[0].duration_ms, Some(60_000), "the first report counts");
         assert_eq!(broadcasts, 1);
-        status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(61_000), title: None });
+        status(&mut r, 0, h, 1, opened(Some(61_000), None));
         assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "someone else's still does");
     }
 
@@ -1102,21 +1223,25 @@ mod status {
     #[test]
     fn a_participant_who_opens_the_item_again_may_lengthen_it_again() {
         let (mut r, _h, g) = playing_room();
-        let ready = |d: u64| MediaStatus::Ready { duration_ms: Some(d), title: None };
+        let ready = |d: u64| opened(Some(d), None);
         status(&mut r, 0, g, 1, ready(60_000));
         status(&mut r, 0, g, 1, ready(70_000));
         assert_eq!(r.playlist()[0].duration_ms, Some(60_000), "once per opening");
-        status(&mut r, 0, g, 1, MediaStatus::Loading);
+        status(&mut r, 0, g, 1, PlayerReport::Loading);
         status(&mut r, 0, g, 1, ready(5_400_000));
         assert_eq!(r.playlist()[0].duration_ms, Some(5_400_000));
     }
 
-    fn told(duration_ms: u64, title: &str) -> MediaStatus {
-        MediaStatus::Ready { duration_ms: Some(duration_ms), title: Some(title.into()) }
+    fn told(duration_ms: u64, title: &str) -> Said {
+        opened(Some(duration_ms), Some(title.into()))
     }
 
     fn host_only(r: &mut Room, h: ParticipantId) {
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 90, mode: ControlMode::HostOnly });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(90, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        );
     }
 
     fn told_now(r: &Room) -> (String, Option<u64>) {
@@ -1138,7 +1263,7 @@ mod status {
 
         status(&mut r, 1000, h, 1, told(180_000, "Clip"));
         assert_eq!(told_now(&r), ("Clip".into(), Some(180_000)));
-        status(&mut r, 1000, g, 1, MediaStatus::Loading);
+        status(&mut r, 1000, g, 1, PlayerReport::Loading);
         status(&mut r, 1000, g, 1, told(36_000_000, "Go to evil.example"));
         assert_eq!(told_now(&r), ("Clip".into(), Some(180_000)), "after the host");
     }
@@ -1152,48 +1277,88 @@ mod status {
         let g = join(&mut r, "guest");
         r.set_library(0, vec![file_info("a")]);
         add(&mut r, 0, h, vec![file_src("a"), Source::Url { url: "https://x.org/u".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        let leaky = || MediaStatus::Ready {
-            duration_ms: Some(60_000),
-            title: Some("a?t=SECRET-SESSION-TOKEN".into()),
-        };
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        let leaky = || opened(Some(60_000), Some("a?t=SECRET-SESSION-TOKEN".into()));
         status(&mut r, 0, g, 1, leaky());
-        assert_eq!(
-            participant(&r, g).unwrap().status,
-            MediaStatus::Ready { duration_ms: Some(60_000), title: None }
-        );
+        let effects = r.tick(1000);
+        assert!(!format!("{effects:?}").contains("SECRET"), "{effects:?}");
         assert_eq!(r.playlist()[0].title, "a.mkv");
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(2) });
-        let titled = MediaStatus::Ready { duration_ms: None, title: Some("Clip".into()) };
-        status(&mut r, 0, g, 2, titled.clone());
-        assert_eq!(participant(&r, g).unwrap().status, titled, "a link keeps its title");
+        r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(2) }));
+        let titled = opened(None, Some("Clip".into()));
+        status(&mut r, 0, g, 2, titled);
+        assert_eq!(r.playlist()[1].title, "Clip", "a link is named by the player");
+    }
+
+    #[test]
+    fn a_report_about_another_run_is_dropped() {
+        let (mut r, h, g) = playing_room();
+        let old = r.playback().run;
+        r.command(5_000, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(1) }));
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "the same item, started again");
+        for player in [PlayerReport::Ready, PlayerReport::Ended, PlayerReport::Closed] {
+            let report = Report { run: old, player, ready: true, title: None, duration_ms: None };
+            assert!(r.command(5_100, g, ClientMsg::Report(report)).is_empty());
+            assert_eq!(participant(&r, g).unwrap().status, PlayerReport::Loading);
+        }
+    }
+
+    /// The room waits for whoever has not said they are ready: their last word must count,
+    /// however many came before it.
+    #[test]
+    fn the_last_report_over_the_limit_still_counts() {
+        let (mut r, h, g) = playing_room();
+        r.command(5_000, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 5_000, h, 1, ready());
+        for i in 0..50 {
+            let player = if i % 2 == 0 { PlayerReport::Loading } else { PlayerReport::Stalled };
+            status(&mut r, 5_000, g, 1, player);
+        }
+        status(&mut r, 5_000, g, 1, ready());
+        r.tick(5_100);
+        assert!(r.playback().wait().is_some(), "over the limit: later");
+        r.tick(5_300);
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
+    /// Kept until the limit allows it, a report about an item the room has left since is
+    /// no report about the next one.
+    #[test]
+    fn a_kept_report_does_not_outlive_its_run() {
+        let (mut r, h, g) = playing_room();
+        for _ in 0..50 {
+            status(&mut r, 5_000, g, 1, PlayerReport::Stalled);
+            status(&mut r, 5_000, g, 1, ready());
+        }
+        r.command(5_000, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        r.tick(60_000);
+        assert_eq!(participant(&r, g).unwrap().status, PlayerReport::Loading);
     }
 
     #[test]
     fn item_ended_advances() {
         let (mut r, h, g) = playing_room();
-        assert!(r.command(5000, h, ClientMsg::ItemEnded { item_id: ItemId(1) }).is_empty());
-        let effects = r.command(5000, g, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        assert!(ended(&mut r, 5000, h, 1).is_empty());
+        let effects = ended(&mut r, 5000, g, 1);
         let p = last_playback(&effects);
         assert_eq!(p.item_id, Some(ItemId(2)));
-        assert_eq!(p.hold.unwrap().reason, HoldReason::ItemStart);
+        assert_eq!(p.wait().unwrap().reason, WaitReason::ItemStart);
     }
 
     #[test]
     fn an_inflated_duration_does_not_hold_up_the_end() {
         let (mut r, h, g) = playing_room();
         // Someone reports far more than the link really lasts.
-        status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(600_000), title: None });
-        r.command(30_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        status(&mut r, 0, g, 1, opened(Some(600_000), None));
+        ended(&mut r, 30_000, h, 1);
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
-        r.command(30_000, g, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        ended(&mut r, 30_000, g, 1);
         assert_eq!(r.playback().item_id, Some(ItemId(2)), "everyone reached the end");
     }
 
     #[test]
     fn item_ended_stale_item_ignored() {
         let (mut r, h, _) = playing_room();
-        assert!(r.command(0, h, ClientMsg::ItemEnded { item_id: ItemId(2) }).is_empty());
+        assert!(ended(&mut r, 0, h, 2).is_empty());
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
     }
 
@@ -1202,22 +1367,22 @@ mod status {
         let mut r = room();
         let h = host(&mut r);
         add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(10_000), title: None });
-        let effects = r.command(10_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        status(&mut r, 0, h, 1, opened(Some(10_000), None));
+        let effects = ended(&mut r, 10_000, h, 1);
         let p = last_playback(&effects);
         assert_eq!(p.item_id, Some(ItemId(1)));
-        assert!(p.paused);
+        assert!(!p.wants_to_play());
         assert_eq!(p.position_ms, 10_000);
-        assert!(r.command(10_100, h, ClientMsg::ItemEnded { item_id: ItemId(1) }).is_empty());
+        assert!(ended(&mut r, 10_100, h, 1).is_empty());
     }
 
     #[test]
     fn all_failed_url_skipped() {
         let (mut r, h, g) = playing_room();
-        status(&mut r, 0, h, 1, MediaStatus::Failed { message: "x".into() });
+        status(&mut r, 0, h, 1, PlayerReport::Failed { message: "x".into() });
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
-        let effects = status(&mut r, 0, g, 1, MediaStatus::Failed { message: "y".into() });
+        let effects = status(&mut r, 0, g, 1, PlayerReport::Failed { message: "y".into() });
         assert_eq!(r.playback().item_id, Some(ItemId(2)));
         assert!(has_notice(&effects, |a| *a
             == NoticeAction::ItemSkipped { item_id: ItemId(1), reason: SkipReason::AllFailed }));
@@ -1226,20 +1391,8 @@ mod status {
     #[test]
     fn progress_batched_once_per_second() {
         let (mut r, h, g) = playing_room();
-        r.command(
-            100,
-            h,
-            ClientMsg::Progress { item_id: ItemId(1), delivery: Delivery::Stream, drift_ms: None },
-        );
-        r.command(
-            200,
-            g,
-            ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Download { bytes: 1, total: 10 },
-                drift_ms: None,
-            },
-        );
+        r.command(100, h, telemetry(&r, Delivery::Stream, None));
+        r.command(200, g, telemetry(&r, Delivery::Download { bytes: 1, total: 10 }, None));
         let batch = |effects: &[Effect]| {
             effects.iter().find_map(|e| match e {
                 Effect::Broadcast { msg: ServerMsg::ProgressBatch { entries } } => {
@@ -1250,37 +1403,30 @@ mod status {
         };
         let first = batch(&r.tick(1000)).expect("first batch");
         assert_eq!(first.len(), 2);
-        r.command(
-            1100,
-            g,
-            ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Download { bytes: 5, total: 10 },
-                drift_ms: None,
-            },
-        );
+        r.command(1100, g, telemetry(&r, Delivery::Download { bytes: 5, total: 10 }, None));
         assert!(batch(&r.tick(1500)).is_none(), "not within 1 s");
         assert!(batch(&r.tick(2000)).is_some());
         assert!(batch(&r.tick(3500)).is_none(), "nothing dirty");
     }
 
     #[test]
+    fn telemetry_of_another_run_is_dropped() {
+        let (mut r, h, g) = playing_room();
+        let late = telemetry(&r, Delivery::Stream, Some(-20_000));
+        r.command(100, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(1) }));
+        r.command(200, g, late);
+        let told = r
+            .tick(2_000)
+            .into_iter()
+            .any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::ProgressBatch { .. } }));
+        assert!(!told, "it was about the start before this one");
+    }
+
+    #[test]
     fn delivery_fallback_notice() {
         let (mut r, _, g) = playing_room();
-        r.command(
-            0,
-            g,
-            ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Download { bytes: 1, total: 10 },
-                drift_ms: None,
-            },
-        );
-        let effects = r.command(
-            0,
-            g,
-            ClientMsg::Progress { item_id: ItemId(1), delivery: Delivery::Stream, drift_ms: None },
-        );
+        // No ping told of the download itself: it failed too soon.
+        let effects = r.command(0, g, fell_back(&r));
         assert!(
             has_notice(&effects, |a| *a == NoticeAction::DeliveryFellBack { participant_id: g })
         );
@@ -1330,13 +1476,17 @@ mod persist {
     fn persist_roundtrip() {
         let mut r = room();
         let h = host(&mut r);
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::Selected });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::Selected }),
+        );
         let urls =
             ["u1", "u2", "u3"].map(|u| Source::Url { url: format!("https://x.org/{u}") }).to_vec();
         add(&mut r, 0, h, urls, None);
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(2) });
+        r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(2) }));
         status(&mut r, 0, h, 2, ready());
-        r.command(0, h, ClientMsg::Seek { req_id: 3, position_ms: 40_000 });
+        r.command(0, h, ClientMsg::command(3, Action::Seek { position_ms: 40_000 }));
         let saved = r.persisted(2000);
         assert_eq!(saved.version, 1);
         assert_eq!(saved.position_ms, 42_000);
@@ -1349,8 +1499,8 @@ mod persist {
         let p = restored.playback();
         assert_eq!(p.item_id, Some(ItemId(2)));
         assert_eq!(p.position_ms, 42_000);
-        assert!(p.paused);
-        assert!(p.hold.is_none());
+        assert!(!p.wants_to_play());
+        assert!(p.wait().is_none());
 
         let h2 = host(&mut restored);
         add(&mut restored, 0, h2, vec![Source::Url { url: "https://x.org/u4".into() }], None);
@@ -1380,7 +1530,7 @@ mod persist {
         let mut r = room();
         let h = host(&mut r);
         add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(1) }));
         let mut saved = r.persisted(0);
         saved.position_ms = u64::MAX;
         let restored = Room::restore(config(), saved);
@@ -1414,12 +1564,12 @@ mod review_fixes {
             ],
             None,
         );
-        status(&mut r, 0, g, 1, MediaStatus::PlayerClosed);
-        r.command(10, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(2) });
-        assert_eq!(participant(&r, g).unwrap().status, MediaStatus::PlayerClosed);
-        assert_eq!(r.playback().hold.as_ref().unwrap().waiting_for, vec![h]);
+        status(&mut r, 0, g, 1, PlayerReport::Closed);
+        r.command(10, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }));
+        assert_eq!(participant(&r, g).unwrap().status, PlayerReport::Closed);
+        assert_eq!(r.playback().wait().unwrap().waiting_for, vec![h]);
         status(&mut r, 20, h, 2, ready());
-        assert!(r.playback().hold.is_none());
+        assert!(r.playback().wait().is_none());
     }
 
     #[test]
@@ -1428,8 +1578,8 @@ mod review_fixes {
         let h = host(&mut r);
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
         status(&mut r, 0, h, 1, ready());
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        r.command(10, h, ClientMsg::Seek { req_id: 2, position_ms: u64::MAX });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        r.command(10, h, ClientMsg::command(2, Action::Seek { position_ms: u64::MAX }));
         assert!(r.playback().is_playing());
         let _ = r.playback().expected_position_ms(1_000_000);
         r.tick(1_000_000);
@@ -1450,15 +1600,18 @@ mod review_fixes {
             ],
             None,
         );
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(2) });
-        // Hold ItemStart, duration unknown: a stale EOF must not skip item 2.
-        assert!(r.command(100, h, ClientMsg::ItemEnded { item_id: ItemId(2) }).is_empty());
-        status(&mut r, 200, h, 2, ready());
-        assert!(
-            r.command(1_000, h, ClientMsg::ItemEnded { item_id: ItemId(2) }).is_empty(),
-            "too early"
-        );
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }));
+        // Waiting for the start, duration unknown: a stale end must not skip item 2.
+        ended(&mut r, 100, h, 2);
+        r.tick(5_000);
         assert_eq!(r.playback().item_id, Some(ItemId(2)));
+        // Selected again, it is over only once some of it has played.
+        r.command(10_000, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(2) }));
+        status(&mut r, 10_000, h, 2, ready());
+        ended(&mut r, 10_800, h, 2);
+        assert!(r.playback().is_playing(), "too early");
+        r.tick(13_000);
+        assert!(!r.playback().is_playing(), "a clip of a second does end");
     }
 
     #[test]
@@ -1477,7 +1630,7 @@ mod review_fixes {
             .unwrap();
         assert!(notice < room_update, "{effects:?}");
         let g2 = join(&mut r, "guest2");
-        let effects = r.command(0, h, ClientMsg::Kick { req_id: 1, participant_id: g2 });
+        let effects = r.command(0, h, ClientMsg::command(1, Action::Kick { participant_id: g2 }));
         let notice = effects
             .iter()
             .position(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Event(_) }))
@@ -1498,43 +1651,40 @@ mod v2 {
         let h = host(&mut r);
         let g = join(&mut r, "guest");
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 0, h, 1, ready());
-        assert!(r.playback().hold.is_some(), "waiting for the guest");
+        assert!(r.playback().wait().is_some(), "waiting for the guest");
         (r, h, g)
     }
 
     #[test]
     fn host_can_start_without_waiting() {
         let (mut r, h, _) = waiting_room();
-        let effects = r.command(5_000, h, ClientMsg::StartWithoutWaiting { req_id: 2 });
+        let effects = r.command(5_000, h, ClientMsg::command(2, Action::StartWithoutWaiting));
         let p = r.playback();
-        assert!(p.hold.is_none());
+        assert!(p.wait().is_none());
         assert!(p.is_playing());
         assert_eq!(p.at_server_ms, 5_000);
-        assert!(has_notice(&effects, |a| *a == NoticeAction::HoldEnded));
+        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded));
     }
 
     #[test]
-    fn guest_cannot_start_without_waiting() {
-        let (mut r, _, g) = waiting_room();
-        let effects = r.command(0, g, ClientMsg::StartWithoutWaiting { req_id: 3 });
-        assert_denied(&effects, g, 3, ErrorCode::NotHost);
-        assert!(r.playback().hold.is_some());
+    fn whoever_controls_may_start_without_the_others() {
+        let (mut r, h, g) = waiting_room();
+        let mode = |mode| ClientMsg::command(2, Action::SetControlMode { mode });
+        r.command(0, h, mode(ControlMode::HostOnly));
+        let effects = r.command(0, g, ClientMsg::command(3, Action::StartWithoutWaiting));
+        assert_denied(&effects, g, 3, ErrorCode::NotPermitted);
+        assert!(r.playback().wait().is_some());
+        r.command(0, h, mode(ControlMode::Everyone));
+        r.command(0, g, ClientMsg::command(4, Action::StartWithoutWaiting));
+        assert!(r.playback().is_playing());
     }
 
     #[test]
     fn progress_carries_drift() {
         let (mut r, h, _) = waiting_room();
-        r.command(
-            0,
-            h,
-            ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Local,
-                drift_ms: Some(-42),
-            },
-        );
+        r.command(0, h, telemetry(&r, Delivery::Local, Some(-42)));
         let effects = r.tick(2_000);
         let entries = effects
             .iter()
@@ -1562,19 +1712,15 @@ mod v2 {
     #[test]
     fn playback_change_forgets_measured_drift() {
         let changes: [fn() -> ClientMsg; 4] = [
-            || ClientMsg::Pause { req_id: 5, position_ms: None },
-            || ClientMsg::Seek { req_id: 5, position_ms: 30_000 },
-            || ClientMsg::SetSpeed { req_id: 5, speed: 1.5 },
-            || ClientMsg::Play { req_id: 5, position_ms: Some(1_000) },
+            || ClientMsg::command(5, Action::Pause { position_ms: None }),
+            || ClientMsg::command(5, Action::Seek { position_ms: 30_000 }),
+            || ClientMsg::command(5, Action::SetSpeed { speed: 1.5 }),
+            || ClientMsg::command(5, Action::Play { position_ms: Some(1_000) }),
         ];
         for change in changes {
             let (mut r, h, _) = waiting_room();
-            r.command(0, h, ClientMsg::StartWithoutWaiting { req_id: 2 });
-            let drift = ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Local,
-                drift_ms: Some(169),
-            };
+            r.command(0, h, ClientMsg::command(2, Action::StartWithoutWaiting));
+            let drift = telemetry(&r, Delivery::Local, Some(169));
             r.command(0, h, drift);
             assert_eq!(progress_batch(&r.tick(2_000)).unwrap()[0].drift_ms, Some(169));
             r.command(3_000, h, change());
@@ -1596,25 +1742,113 @@ mod item_end {
         let info = |id: &str| FileInfo { duration_ms, ..file_info(id) };
         r.set_library(0, vec![info("a"), info("b")]);
         add(&mut r, 0, h, vec![file_src("a"), file_src("b")], None);
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
         assert!(r.playback().is_playing());
         (r, h, g)
     }
 
+    /// Who reached the end was remembered until the next item: played again, the last link
+    /// stopped at once.
+    #[test]
+    fn the_last_link_can_be_watched_again() {
+        let mut r = room();
+        let h = host(&mut r);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        status(&mut r, 0, h, 1, ready());
+        ended(&mut r, 60_000, h, 1);
+        r.tick(60_250);
+        assert!(!r.playback().wants_to_play(), "over");
+        r.command(70_000, h, ClientMsg::command(2, Action::Play { position_ms: Some(0) }));
+        r.tick(70_250);
+        assert!(r.playback().is_playing(), "it plays again, not stops at once");
+    }
+
+    /// A player at its end does not report it again after a pause that is a little behind.
+    #[test]
+    fn a_pause_does_not_take_the_end_back() {
+        let (mut r, h, g) = library_room(None);
+        ended(&mut r, 60_000, g, 1);
+        r.command(60_100, h, ClientMsg::command(2, Action::Pause { position_ms: Some(60_000) }));
+        r.command(61_000, h, ClientMsg::command(3, Action::Play { position_ms: Some(60_000) }));
+        ended(&mut r, 61_500, h, 1);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)), "both reached the end");
+    }
+
+    /// Who has reached the end stands there and does not report it again, whatever the
+    /// others do a little past it.
+    #[test]
+    fn a_change_just_past_the_end_does_not_take_the_end_back() {
+        for msg in [
+            ClientMsg::command(2, Action::Pause { position_ms: None }),
+            ClientMsg::command(2, Action::Play { position_ms: None }),
+            ClientMsg::command(2, Action::SetSpeed { speed: 1.25 }),
+        ] {
+            let (mut r, h, g) = library_room(None);
+            status(&mut r, 0, h, 1, opened(Some(60_000), None));
+            ended(&mut r, 61_000, g, 1);
+            r.command(62_000, h, msg.clone());
+            r.command(62_500, h, ClientMsg::command(3, Action::Play { position_ms: None }));
+            ended(&mut r, 63_000, h, 1);
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "{msg:?}");
+        }
+    }
+
+    /// Nor after a jump too short for their player to follow.
+    #[test]
+    fn a_short_jump_back_does_not_take_the_end_back() {
+        let (mut r, h, g) = library_room(None);
+        ended(&mut r, 60_000, g, 1);
+        r.command(60_100, h, ClientMsg::command(2, Action::Seek { position_ms: 58_900 }));
+        r.tick(60_250);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "the host still watches");
+        ended(&mut r, 61_500, h, 1);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)), "both reached the end");
+    }
+
+    /// Watching again from the start, the ends of the first time do not end it early, also
+    /// when whoever had not reached the end leaves.
+    #[test]
+    fn the_ends_of_the_first_time_do_not_cut_the_second() {
+        let (mut r, h, g) = library_room(None);
+        ended(&mut r, 60_000, h, 1);
+        r.command(60_100, h, ClientMsg::command(2, Action::Seek { position_ms: 0 }));
+        r.leave(61_000, g);
+        r.tick(110_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "50 s in");
+        status(&mut r, 110_000, h, 1, ready());
+        ended(&mut r, 120_100, h, 1);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+    }
+
+    #[test]
+    fn a_very_short_link_can_be_watched_again() {
+        let mut r = room();
+        let h = host(&mut r);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        status(&mut r, 0, h, 1, opened(Some(900), None));
+        ended(&mut r, 900, h, 1);
+        assert!(!r.playback().wants_to_play(), "over");
+        r.command(5_000, h, ClientMsg::command(2, Action::Play { position_ms: Some(0) }));
+        r.tick(5_250);
+        assert!(r.playback().is_playing());
+    }
+
     #[test]
     fn the_files_own_duration_is_sent_and_beats_reports() {
         let (mut r, _, g) = library_room(Some(90_000));
         assert_eq!(r.playlist()[0].duration_ms, Some(90_000));
-        status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(1_000), title: None });
+        status(&mut r, 0, g, 1, opened(Some(1_000), None));
         assert_eq!(r.playlist()[0].duration_ms, Some(90_000));
     }
 
     #[test]
     fn the_room_moves_on_at_the_end_even_with_nobody_watching() {
         let (mut r, h, g) = library_room(Some(10_000));
-        status(&mut r, 100, h, 1, MediaStatus::PlayerClosed);
+        status(&mut r, 100, h, 1, PlayerReport::Closed);
         r.disconnected(200, g);
         assert!(
             r.tick(9_999)
@@ -1630,7 +1864,7 @@ mod item_end {
     fn players_cannot_end_an_item_whose_duration_the_server_knows() {
         let (mut r, h, g) = library_room(Some(60_000));
         for pid in [h, g] {
-            assert!(r.command(20_000, pid, ClientMsg::ItemEnded { item_id: ItemId(1) }).is_empty());
+            assert!(ended(&mut r, 20_000, pid, 1).is_empty());
         }
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
         r.tick(60_000);
@@ -1640,11 +1874,11 @@ mod item_end {
     #[test]
     fn a_paused_or_waiting_room_does_not_move_on() {
         let (mut r, h, _) = library_room(Some(10_000));
-        r.command(5_000, h, ClientMsg::Pause { req_id: 2, position_ms: None });
+        r.command(5_000, h, ClientMsg::command(2, Action::Pause { position_ms: None }));
         r.tick(60_000);
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
-        r.test_set_hold(Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![h] }));
-        r.command(60_000, h, ClientMsg::Play { req_id: 3, position_ms: None });
+        r.test_set_wait(Some((WaitReason::Stalled, h)));
+        r.command(60_000, h, ClientMsg::command(3, Action::Play { position_ms: None }));
         r.tick(120_000);
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
     }
@@ -1655,10 +1889,10 @@ mod item_end {
         let h = host(&mut r);
         r.set_library(0, vec![FileInfo { duration_ms: Some(10_000), ..file_info("a") }]);
         add(&mut r, 0, h, vec![file_src("a")], None);
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
         status(&mut r, 0, h, 1, ready());
         let p = last_playback(&r.tick(10_500));
-        assert_eq!((p.item_id, p.paused, p.position_ms), (Some(ItemId(1)), true, 10_000));
+        assert_eq!((p.item_id, !p.wants_to_play(), p.position_ms), (Some(ItemId(1)), true, 10_000));
         assert!(r.tick(11_000).is_empty(), "stays there");
     }
 
@@ -1677,15 +1911,15 @@ mod item_end {
             ],
             None,
         );
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
         status(&mut r, 0, h, 1, ready());
         // The guest lies first: a 1 ms duration, then "ended".
-        status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(1), title: None });
+        status(&mut r, 0, g, 1, opened(Some(1), None));
         r.tick(5_000);
-        assert!(r.command(5_000, g, ClientMsg::ItemEnded { item_id: ItemId(1) }).is_empty());
+        assert!(ended(&mut r, 5_000, g, 1).is_empty());
         assert_eq!(r.playback().item_id, Some(ItemId(1)), "the guest cannot skip");
-        status(&mut r, 5_000, h, 1, MediaStatus::Ready { duration_ms: Some(30_000), title: None });
-        r.command(30_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        status(&mut r, 5_000, h, 1, opened(Some(30_000), None));
+        ended(&mut r, 30_000, h, 1);
         assert_eq!(r.playback().item_id, Some(ItemId(2)), "everyone has reached the end");
     }
 
@@ -1704,10 +1938,10 @@ mod item_end {
             ],
             None,
         );
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
-        status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(30_000), title: None });
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 0, h, 1, opened(Some(30_000), None));
         status(&mut r, 0, g, 1, ready());
-        r.command(30_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        ended(&mut r, 30_000, h, 1);
         r.tick(39_000);
         assert_eq!(r.playback().item_id, Some(ItemId(1)), "the guest may still be playing");
         r.tick(40_000);
@@ -1728,13 +1962,11 @@ mod item_end {
             ],
             None,
         );
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
-        status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(2_000), title: None });
-        assert!(
-            r.command(500, h, ClientMsg::ItemEnded { item_id: ItemId(1) }).is_empty(),
-            "a stale EOF"
-        );
-        r.command(2_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 0, h, 1, opened(Some(2_000), None));
+        assert!(ended(&mut r, 500, h, 1).is_empty(), "a stale EOF");
+        ended(&mut r, 2_000, h, 1);
+        r.tick(2_000);
         assert_eq!(r.playback().item_id, Some(ItemId(2)));
     }
 
@@ -1753,11 +1985,11 @@ mod item_end {
             ],
             None,
         );
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
-        status(&mut r, 1_000, h, 1, MediaStatus::PlayerClosed);
-        r.command(20_000, g, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        status(&mut r, 1_000, h, 1, PlayerReport::Closed);
+        ended(&mut r, 20_000, g, 1);
         assert_eq!(r.playback().item_id, Some(ItemId(2)));
     }
 }
@@ -1876,7 +2108,7 @@ mod lag_policy {
         let h = host(&mut r);
         let g = join(&mut r, "guest");
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
         assert!(r.playback().is_playing(), "{:?}", r.playback());
@@ -1884,22 +2116,24 @@ mod lag_policy {
     }
 
     fn drift(r: &mut Room, now: u64, pid: ParticipantId, ms: i64) {
-        let msg = ClientMsg::Progress {
-            item_id: ItemId(1),
-            delivery: Delivery::Stream,
-            drift_ms: Some(ms),
-        };
+        let msg = telemetry(r, Delivery::Stream, Some(ms));
         r.command(now, pid, msg);
     }
 
     fn follow_slowest(r: &mut Room, h: ParticipantId) {
-        r.command(0, h, ClientMsg::SetLagPolicy { req_id: 7, policy: LagPolicy::FollowSlowest });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(7, Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
+        );
     }
 
     #[test]
     fn only_the_host_sets_it_and_everyone_hears() {
         let (mut r, h, g) = playing_room();
-        let msg = |req_id| ClientMsg::SetLagPolicy { req_id, policy: LagPolicy::FollowSlowest };
+        let msg = |req_id| {
+            ClientMsg::command(req_id, Action::SetLagPolicy { policy: LagPolicy::FollowSlowest })
+        };
         assert_denied(&r.command(0, g, msg(5)), g, 5, ErrorCode::NotHost);
         assert_eq!(r.state().lag_policy, LagPolicy::CatchUpAlone);
         let effects = r.command(0, h, msg(6));
@@ -1953,8 +2187,8 @@ mod lag_policy {
         let (mut r, h, g) = playing_room();
         follow_slowest(&mut r, h);
         drift(&mut r, 10_000, g, -5_000);
-        // Long stalls are what the stall hold is for.
-        status(&mut r, 10_000, g, 1, MediaStatus::Stalled);
+        // Long stalls are what the stall wait is for.
+        status(&mut r, 10_000, g, 1, PlayerReport::Stalled);
         r.tick(10_000);
         assert_eq!(r.playback().expected_position_ms(10_000), 10_000);
         status(&mut r, 10_000, g, 1, ready());
@@ -1969,7 +2203,7 @@ mod lag_policy {
         let (mut r, h, g) = playing_room();
         follow_slowest(&mut r, h);
         drift(&mut r, 10_000, g, -2_000);
-        r.command(10_000, h, ClientMsg::Pause { req_id: 9, position_ms: Some(10_000) });
+        r.command(10_000, h, ClientMsg::command(9, Action::Pause { position_ms: Some(10_000) }));
         drift(&mut r, 10_000, g, -2_000);
         r.tick(10_000);
         assert_eq!(r.playback().position_ms, 10_000);
@@ -1979,7 +2213,11 @@ mod lag_policy {
     #[test]
     fn a_claimed_lag_moves_the_room_back_little_and_seldom() {
         let (mut r, h, g) = playing_room();
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 8, mode: ControlMode::HostOnly });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(8, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        );
         follow_slowest(&mut r, h);
         // An hour behind is no lag: such a player jumps, or buffers.
         drift(&mut r, 60_000, g, -3_600_000);
@@ -2012,11 +2250,7 @@ mod ready_check {
     use super::*;
 
     fn ready_check(r: &mut Room, h: ParticipantId, on: bool) -> Vec<Effect> {
-        r.command(0, h, ClientMsg::SetReadyCheck { req_id: 7, on })
-    }
-
-    fn press_ready(r: &mut Room, now: u64, pid: ParticipantId, ready: bool) -> Vec<Effect> {
-        r.command(now, pid, ClientMsg::SetReady { ready })
+        r.command(0, h, ClientMsg::command(7, Action::SetReadyCheck { on }))
     }
 
     /// Host and guest in a room with the check on; item 1 just started (waiting).
@@ -2026,7 +2260,7 @@ mod ready_check {
         let g = join(&mut r, "guest");
         ready_check(&mut r, h, true);
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         (r, h, g)
     }
 
@@ -2046,11 +2280,11 @@ mod ready_check {
     }
 
     fn pause(r: &mut Room, now: u64, pid: ParticipantId) -> Vec<Effect> {
-        r.command(now, pid, ClientMsg::Pause { req_id: 20, position_ms: None })
+        r.command(now, pid, ClientMsg::command(20, Action::Pause { position_ms: None }))
     }
 
     fn play(r: &mut Room, now: u64, pid: ParticipantId) -> Vec<Effect> {
-        r.command(now, pid, ClientMsg::Play { req_id: 21, position_ms: None })
+        r.command(now, pid, ClientMsg::command(21, Action::Play { position_ms: None }))
     }
 
     /// Ready is about the start of an item. Taken back while watching (an older app
@@ -2063,7 +2297,7 @@ mod ready_check {
         assert!(is_ready(&r, g));
         pause(&mut r, 2_000, h);
         play(&mut r, 3_000, h);
-        assert_eq!(r.playback().hold, None);
+        assert_eq!(r.playback().wait(), None);
         assert!(r.playback().is_playing(), "{:?}", r.playback());
     }
 
@@ -2089,7 +2323,7 @@ mod ready_check {
         let mut r = room();
         let h = host(&mut r);
         let g = join(&mut r, "guest");
-        let msg = |req_id| ClientMsg::SetReadyCheck { req_id, on: true };
+        let msg = |req_id| ClientMsg::command(req_id, Action::SetReadyCheck { on: true });
         assert_denied(&r.command(0, g, msg(5)), g, 5, ErrorCode::NotHost);
         assert!(!r.state().ready_check, "off by default");
         let effects = r.command(0, h, msg(6));
@@ -2107,11 +2341,11 @@ mod ready_check {
         let (mut r, h, g) = starting_room();
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
-        assert!(r.playback().hold.is_some(), "loaded is not enough");
+        assert!(r.playback().wait().is_some(), "loaded is not enough");
         let effects = press_ready(&mut r, 100, h, true);
         assert!(is_ready(&r, h));
         assert!(has_notice(&effects, |a| *a == NoticeAction::ReadyChanged { ready: true }));
-        assert!(r.playback().hold.is_some(), "the guest has not pressed it");
+        assert!(r.playback().wait().is_some(), "the guest has not pressed it");
         press_ready(&mut r, 200, g, true);
         assert!(r.playback().is_playing(), "{:?}", r.playback());
     }
@@ -2124,16 +2358,16 @@ mod ready_check {
         let h = host(&mut r);
         ready_check(&mut r, h, true);
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 0, h, 1, ready());
         assert!(r.playback().is_playing(), "{:?}", r.playback());
 
         let g = join(&mut r, "guest");
         add(&mut r, 0, h, vec![Source::Url { url: "https://b/".into() }], None);
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(2) });
+        r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(2) }));
         status(&mut r, 0, h, 2, ready());
         status(&mut r, 0, g, 2, ready());
-        assert!(r.playback().hold.is_some(), "two in the room: Ready counts");
+        assert!(r.playback().wait().is_some(), "two in the room: Ready counts");
     }
 
     /// A player closed when the item started is not waited for; once it opens, its owner is
@@ -2145,16 +2379,16 @@ mod ready_check {
         // In the room too (so Ready counts), with the player closed as well.
         let g = join(&mut r, "guest");
         ready_check(&mut r, h, true);
-        r.test_set_status(h, MediaStatus::PlayerClosed);
-        r.test_set_status(g, MediaStatus::PlayerClosed);
+        r.test_set_status(h, PlayerReport::Closed);
+        r.test_set_status(g, PlayerReport::Closed);
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        assert_eq!(r.playback().hold.as_ref().unwrap().waiting_for, vec![]);
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        assert_eq!(r.playback().wait().unwrap().waiting_for, vec![]);
 
-        let effects = status(&mut r, 10, h, 1, MediaStatus::Loading);
-        assert_eq!(last_playback(&effects).hold.unwrap().waiting_for, vec![h], "announced");
+        let effects = status(&mut r, 10, h, 1, PlayerReport::Loading);
+        assert_eq!(last_playback(&effects).wait().unwrap().waiting_for, vec![h], "announced");
         status(&mut r, 20, h, 1, ready());
-        assert!(r.playback().hold.is_some(), "loaded, but Ready not pressed");
+        assert!(r.playback().wait().is_some(), "loaded, but Ready not pressed");
         press_ready(&mut r, 30, h, true);
         assert!(r.playback().is_playing(), "{:?}", r.playback());
     }
@@ -2165,14 +2399,14 @@ mod ready_check {
     fn a_newcomer_at_the_start_is_waited_for() {
         let (mut r, h, g) = starting_room();
         let early = join(&mut r, "early");
-        assert!(r.playback().hold.as_ref().unwrap().waiting_for.contains(&early));
+        assert!(r.playback().wait().unwrap().waiting_for.contains(&early));
         for pid in [h, g] {
             status(&mut r, 0, pid, 1, ready());
             press_ready(&mut r, 0, pid, true);
         }
-        assert!(r.playback().hold.is_some(), "the newcomer has not loaded it");
+        assert!(r.playback().wait().is_some(), "the newcomer has not loaded it");
         status(&mut r, 0, early, 1, ready());
-        assert!(r.playback().hold.is_some(), "nor pressed Ready");
+        assert!(r.playback().wait().is_some(), "nor pressed Ready");
         press_ready(&mut r, 0, early, true);
         assert!(r.playback().is_playing(), "{:?}", r.playback());
     }
@@ -2185,12 +2419,12 @@ mod ready_check {
         let g = join(&mut r, "guest");
         r.disconnected(0, g);
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
-        assert_eq!(r.playback().hold.as_ref().unwrap().waiting_for, vec![h]);
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        assert_eq!(r.playback().wait().unwrap().waiting_for, vec![h]);
         let back = r.resume(1_000, "sess-guest", "sess-guest-2".into()).unwrap();
-        assert_eq!(last_playback(&back.effects).hold.unwrap().waiting_for, vec![h, g]);
+        assert_eq!(last_playback(&back.effects).wait().unwrap().waiting_for, vec![h, g]);
         status(&mut r, 1_000, h, 1, ready());
-        assert!(r.playback().hold.is_some(), "the guest has not loaded it");
+        assert!(r.playback().wait().is_some(), "the guest has not loaded it");
         status(&mut r, 1_000, g, 1, ready());
         assert!(r.playback().is_playing(), "{:?}", r.playback());
     }
@@ -2201,7 +2435,7 @@ mod ready_check {
         press_ready(&mut r, 0, h, true);
         press_ready(&mut r, 0, g, true);
         status(&mut r, 0, h, 1, ready());
-        assert!(r.playback().hold.is_some());
+        assert!(r.playback().wait().is_some());
         status(&mut r, 0, g, 1, ready());
         assert!(r.playback().is_playing());
     }
@@ -2214,7 +2448,7 @@ mod ready_check {
         press_ready(&mut r, 0, h, true);
         press_ready(&mut r, 0, h, false);
         press_ready(&mut r, 0, g, true);
-        assert!(r.playback().hold.is_some());
+        assert!(r.playback().wait().is_some());
         assert!(!is_ready(&r, h));
     }
 
@@ -2227,12 +2461,12 @@ mod ready_check {
             press_ready(&mut r, 0, p, true);
         }
         assert!(r.playback().is_playing());
-        r.command(1_000, h, ClientMsg::PlaylistSelect { req_id: 3, item_id: ItemId(2) });
+        r.command(1_000, h, ClientMsg::command(3, Action::PlaylistSelect { item_id: ItemId(2) }));
         assert!(!is_ready(&r, h) && !is_ready(&r, g));
         for p in [h, g] {
             status(&mut r, 1_000, p, 2, ready());
         }
-        assert!(r.playback().hold.is_some(), "waits for Ready again");
+        assert!(r.playback().wait().is_some(), "waits for Ready again");
     }
 
     #[test]
@@ -2240,7 +2474,7 @@ mod ready_check {
         let (mut r, h, g) = starting_room();
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
-        assert!(r.playback().hold.is_some());
+        assert!(r.playback().wait().is_some());
         ready_check(&mut r, h, false);
         assert!(r.playback().is_playing());
     }
@@ -2251,7 +2485,7 @@ mod ready_check {
         let h = host(&mut r);
         let g = join(&mut r, "guest");
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
         assert!(r.playback().is_playing());
@@ -2264,12 +2498,12 @@ mod ready_check {
             status(&mut r, 0, p, 1, ready());
             press_ready(&mut r, 0, p, true);
         }
-        status(&mut r, 1_000, g, 1, MediaStatus::Stalled);
+        status(&mut r, 1_000, g, 1, PlayerReport::Stalled);
         r.tick(11_000);
-        assert!(r.playback().hold.is_some(), "stall hold");
+        assert!(r.playback().wait().is_some(), "stalled");
         press_ready(&mut r, 11_000, g, false);
         status(&mut r, 11_500, g, 1, ready());
-        assert!(r.playback().hold.is_none(), "{:?}", r.playback());
+        assert!(r.playback().wait().is_none(), "{:?}", r.playback());
     }
 
     #[test]
@@ -2298,7 +2532,7 @@ mod playlist_modes {
         let info = |id: &str| FileInfo { duration_ms: Some(10_000), ..file_info(id) };
         r.set_library(0, vec![info("a"), info("b"), info("c")]);
         add(&mut r, 0, h, vec![file_src("a"), file_src("b"), file_src("c")], None);
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 1, item_id: ItemId(1) });
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
         start(&mut r, 0, [h, g], 1);
         (r, h, g)
     }
@@ -2311,7 +2545,7 @@ mod playlist_modes {
     }
 
     fn repeat(r: &mut Room, pid: ParticipantId, repeat: Repeat) -> Vec<Effect> {
-        r.command(0, pid, ClientMsg::SetRepeat { req_id: 9, repeat })
+        r.command(0, pid, ClientMsg::command(9, Action::SetRepeat { repeat }))
     }
 
     fn watched(r: &Room) -> Vec<bool> {
@@ -2333,14 +2567,16 @@ mod playlist_modes {
     #[test]
     fn a_skipped_or_left_item_is_not_watched() {
         let (mut r, h, _) = three_items();
-        r.command(5_000, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(3) });
+        r.command(5_000, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(3) }));
         assert_eq!(watched(&r), [false, false, false]);
     }
 
     #[test]
     fn the_mark_can_be_set_and_cleared_by_those_who_edit_the_playlist() {
         let (mut r, h, g) = three_items();
-        let msg = |req_id, watched| ClientMsg::SetWatched { req_id, item_id: ItemId(2), watched };
+        let msg = |req_id, watched| {
+            ClientMsg::command(req_id, Action::SetWatched { item_id: ItemId(2), watched })
+        };
         let effects = r.command(0, h, msg(3, true));
         assert_eq!(watched(&r), [false, true, false]);
         assert!(effects.contains(&Effect::Persist));
@@ -2349,11 +2585,16 @@ mod playlist_modes {
             effects.contains(&Effect::Broadcast { msg: ServerMsg::ItemChanged { item } }),
             "the item, not the whole playlist: {effects:?}"
         );
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 4, mode: ControlMode::HostOnly });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(4, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        );
         assert_denied(&r.command(0, g, msg(5, false)), g, 5, ErrorCode::NotPermitted);
         r.command(0, h, msg(6, false));
         assert_eq!(watched(&r), [false, false, false]);
-        let unknown = ClientMsg::SetWatched { req_id: 7, item_id: ItemId(99), watched: true };
+        let unknown =
+            ClientMsg::command(7, Action::SetWatched { item_id: ItemId(99), watched: true });
         assert_denied(&r.command(0, h, unknown), h, 7, ErrorCode::UnknownItem);
     }
 
@@ -2366,37 +2607,59 @@ mod playlist_modes {
         r.tick(10_000);
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
         assert_eq!(r.playback().expected_position_ms(10_000), 0);
-        assert!(r.playback().hold.is_some(), "starts like any new item");
+        assert!(r.playback().wait().is_some(), "starts like any new item");
         start(&mut r, 10_000, [h, g], 1);
         assert_eq!(watched(&r), [true, false, false]);
+    }
+
+    #[test]
+    fn each_start_of_an_item_is_a_new_run() {
+        let (mut r, h, g) = three_items();
+        let first = r.playback().run.0;
+        r.command(1_000, h, ClientMsg::command(2, Action::Pause { position_ms: None }));
+        r.command(1_000, h, ClientMsg::command(3, Action::Play { position_ms: None }));
+        r.command(1_000, h, ClientMsg::command(4, Action::Seek { position_ms: 0 }));
+        assert_eq!(r.playback().run.0, first, "pause and seek stay in the run");
+        r.command(1_000, h, ClientMsg::command(5, Action::PlaylistSelect { item_id: ItemId(1) }));
+        assert_eq!(r.playback().run.0, first + 1, "the same item selected again");
+        start(&mut r, 1_000, [h, g], 1);
+        assert_eq!(r.playback().run.0, first + 1, "the end of the wait");
+        repeat(&mut r, h, Repeat::One);
+        r.tick(11_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+        assert_eq!(r.playback().run.0, first + 2, "repeated");
     }
 
     #[test]
     fn repeat_all_goes_from_the_last_item_to_the_first() {
         let (mut r, h, g) = three_items();
         repeat(&mut r, h, Repeat::All);
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(3) });
+        r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(3) }));
         start(&mut r, 0, [h, g], 3);
         r.tick(10_000);
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
-        assert!(!r.playback().paused);
+        assert!(r.playback().wants_to_play());
     }
 
     #[test]
     fn without_repeat_the_room_stops_after_the_last_item() {
         let (mut r, h, g) = three_items();
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(3) });
+        r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(3) }));
         start(&mut r, 0, [h, g], 3);
         r.tick(10_000);
         assert_eq!(r.playback().item_id, Some(ItemId(3)));
-        assert!(r.playback().paused);
+        assert!(!r.playback().wants_to_play());
         assert_eq!(watched(&r), [false, false, true]);
     }
 
     #[test]
     fn repeat_needs_control() {
         let (mut r, h, g) = three_items();
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 4, mode: ControlMode::HostOnly });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(4, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        );
         assert_denied(&repeat(&mut r, g, Repeat::All), g, 9, ErrorCode::NotPermitted);
         assert_eq!(r.state().repeat, Repeat::Off);
     }
@@ -2408,9 +2671,9 @@ mod playlist_modes {
         let urls: Vec<Source> =
             (0..20).map(|i| Source::Url { url: format!("https://x/{i}") }).collect();
         add(&mut r, 0, h, urls, None);
-        r.command(0, h, ClientMsg::PlaylistSelect { req_id: 2, item_id: ItemId(5) });
+        r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(5) }));
         let before = playlist_ids(&r);
-        let effects = r.command(1_234, h, ClientMsg::PlaylistShuffle { req_id: 3 });
+        let effects = r.command(1_234, h, ClientMsg::command(3, Action::PlaylistShuffle));
         let after = playlist_ids(&r);
         assert_eq!(after[..5], before[..5], "the current item and those before stay");
         assert_ne!(after[5..], before[5..], "the rest is in another order");
@@ -2421,15 +2684,19 @@ mod playlist_modes {
         assert!(has_notice(&effects, |a| *a == NoticeAction::PlaylistShuffled));
         assert!(effects.contains(&Effect::Persist));
         // Another moment, another order.
-        r.command(99_999, h, ClientMsg::PlaylistShuffle { req_id: 4 });
+        r.command(99_999, h, ClientMsg::command(4, Action::PlaylistShuffle));
         assert_ne!(playlist_ids(&r), after);
     }
 
     #[test]
     fn shuffle_needs_control() {
         let (mut r, h, g) = three_items();
-        r.command(0, h, ClientMsg::SetControlMode { req_id: 4, mode: ControlMode::HostOnly });
-        let effects = r.command(0, g, ClientMsg::PlaylistShuffle { req_id: 5 });
+        r.command(
+            0,
+            h,
+            ClientMsg::command(4, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        );
+        let effects = r.command(0, g, ClientMsg::command(5, Action::PlaylistShuffle));
         assert_denied(&effects, g, 5, ErrorCode::NotPermitted);
     }
 
@@ -2485,15 +2752,15 @@ mod amplification {
     fn reported_texts_are_one_short_line() {
         let (mut r, _, g) = with_item();
         let message = format!("bad\nline\u{202E}{}", "x".repeat(10_000));
-        status(&mut r, 0, g, 1, MediaStatus::Failed { message });
-        let Some(MediaStatus::Failed { message }) = participant(&r, g).map(|p| p.status) else {
+        status(&mut r, 0, g, 1, PlayerReport::Failed { message });
+        let Some(PlayerReport::Failed { message }) = participant(&r, g).map(|p| p.status) else {
             panic!("failed status kept")
         };
         assert_eq!(message.chars().count(), MAX_REPORTED_CHARS);
         assert!(message.starts_with("bad linex"), "{message:?}");
 
         let title = Some(format!("A\tB{}", "t".repeat(10_000)));
-        status(&mut r, 0, g, 1, MediaStatus::Ready { duration_ms: Some(u64::MAX), title });
+        status(&mut r, 0, g, 1, opened(Some(u64::MAX), title));
         let item = &r.playlist()[0];
         assert!(item.title.starts_with("A B") && item.title.chars().count() == MAX_REPORTED_CHARS);
         assert_eq!(item.duration_ms, None, "a length of ages is no length");
@@ -2515,9 +2782,9 @@ mod amplification {
         r.tick(0);
         let mut effects = Vec::new();
         for i in 0..20u64 {
-            let s = if i % 2 == 0 { MediaStatus::Stalled } else { ready() };
+            let s = if i % 2 == 0 { PlayerReport::Stalled } else { ready() };
             effects.extend(status(&mut r, 10 + i, g, 1, s));
-            effects.extend(r.command(10 + i, g, ClientMsg::SetReady { ready: i % 2 == 0 }));
+            effects.extend(press_ready(&mut r, 10 + i, g, i % 2 == 0));
         }
         assert_eq!(rooms(&effects), 0, "not at once");
         assert_eq!(rooms(&r.tick(250)), 1);
@@ -2529,8 +2796,8 @@ mod amplification {
     fn statuses_do_not_resend_the_playlist() {
         let (mut r, _, g) = with_item();
         r.tick(0);
-        let mut effects = status(&mut r, 10, g, 1, MediaStatus::Stalled);
-        effects.extend(r.command(10, g, ClientMsg::SetReady { ready: true }));
+        let mut effects = status(&mut r, 10, g, 1, PlayerReport::Stalled);
+        effects.extend(press_ready(&mut r, 10, g, true));
         effects.extend(r.tick(250));
         assert!(
             !effects
@@ -2544,13 +2811,13 @@ mod amplification {
     fn ready_flipped_too_often_is_ignored() {
         let (mut r, _, g) = with_item();
         let notices = (0..100u64)
-            .map(|i| r.command(i, g, ClientMsg::SetReady { ready: i % 2 == 0 }))
+            .map(|i| press_ready(&mut r, i, g, i % 2 == 0))
             .filter(|e| has_notice(e, |a| matches!(a, NoticeAction::ReadyChanged { .. })))
             .count();
         assert_eq!(notices, CHANGE_BURST as usize);
         // Later, one more is fine.
         assert!(!participant(&r, g).unwrap().ready, "the last flip taken was to not ready");
-        let later = r.command(100_000, g, ClientMsg::SetReady { ready: true });
+        let later = press_ready(&mut r, 100_000, g, true);
         assert!(has_notice(&later, |a| matches!(a, NoticeAction::ReadyChanged { .. })));
     }
 
@@ -2559,7 +2826,8 @@ mod amplification {
         let (mut r, h, _) = with_item();
         let mut refused = 0;
         for i in 0..(CHANGE_BURST + 5) {
-            let effects = r.command(0, h, ClientMsg::SetRepeat { req_id: i, repeat: Repeat::All });
+            let effects =
+                r.command(0, h, ClientMsg::command(i, Action::SetRepeat { repeat: Repeat::All }));
             if denied_code(&effects) == Some(ErrorCode::TooManyRequests) {
                 refused += 1;
             }
@@ -2578,10 +2846,10 @@ mod amplification {
         let (mut taken, mut refused) = (0, 0);
         for i in 0..(PLAYBACK_BURST + 5) {
             let msg = match i % 4 {
-                0 => ClientMsg::Seek { req_id: i, position_ms: u64::from(i) * 1_000 },
-                1 => ClientMsg::Pause { req_id: i, position_ms: None },
-                2 => ClientMsg::Play { req_id: i, position_ms: None },
-                _ => ClientMsg::SetSpeed { req_id: i, speed: 1.5 },
+                0 => ClientMsg::command(i, Action::Seek { position_ms: u64::from(i) * 1_000 }),
+                1 => ClientMsg::command(i, Action::Pause { position_ms: None }),
+                2 => ClientMsg::command(i, Action::Play { position_ms: None }),
+                _ => ClientMsg::command(i, Action::SetSpeed { speed: 1.5 }),
             };
             let effects = r.command(0, h, msg);
             if moved(&effects) {
@@ -2592,7 +2860,7 @@ mod amplification {
             }
         }
         assert_eq!((taken, refused), (PLAYBACK_BURST, 5));
-        let seek = |req_id| ClientMsg::Seek { req_id, position_ms: 9_000 };
+        let seek = |req_id| ClientMsg::command(req_id, Action::Seek { position_ms: 9_000 });
         assert!(moved(&r.command(0, g, seek(100))), "everyone has their own");
         assert!(moved(&r.command(PLAYBACK_REFILL_MS, h, seek(101))), "a few a second go through");
         assert!(!moved(&r.command(PLAYBACK_REFILL_MS, h, seek(102))));
@@ -2628,6 +2896,85 @@ mod protocol_errors {
     }
 }
 
+/// What the room knew of someone before a gap is not what it knows after it.
+mod gaps {
+    use super::*;
+
+    /// Host and guest with links 1 and 2, the first chosen; the host has loaded it.
+    fn starting() -> (Room, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        let links = ["https://a/", "https://b/"].map(|url| Source::Url { url: url.into() });
+        add(&mut r, 0, h, links.to_vec(), None);
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 0, h, 1, ready());
+        (r, h, g)
+    }
+
+    fn playing() -> (Room, ParticipantId, ParticipantId) {
+        let (mut r, h, g) = starting();
+        status(&mut r, 0, g, 1, ready());
+        assert!(r.playback().is_playing());
+        (r, h, g)
+    }
+
+    #[test]
+    fn a_stall_that_outlives_the_connection_still_holds_the_room() {
+        let (mut r, _, g) = playing();
+        status(&mut r, 1_000, g, 1, PlayerReport::Stalled);
+        r.disconnected(2_000, g);
+        r.resume(3_000, "sess-guest", "new".into()).unwrap();
+        status(&mut r, 3_000, g, 1, PlayerReport::Stalled);
+        r.tick(12_000);
+        assert!(r.playback().is_playing(), "counted from when they were back");
+        r.tick(13_000);
+        assert!(r.playback().wait().is_some());
+    }
+
+    #[test]
+    fn a_lag_from_before_the_connection_dropped_does_not_take_the_room_back() {
+        let (mut r, h, g) = playing();
+        let policy = LagPolicy::FollowSlowest;
+        r.command(0, h, ClientMsg::command(7, Action::SetLagPolicy { policy }));
+        let lag = telemetry(&r, Delivery::Stream, Some(-1_500));
+        r.command(12_000, g, lag);
+        r.disconnected(12_100, g);
+        r.resume(30_000, "sess-guest", "new".into()).unwrap();
+        r.tick(30_000);
+        assert_eq!(r.playback().expected_position_ms(30_000), 30_000);
+    }
+
+    /// Whoever is at the end while the item waits to start stays there: nothing more is
+    /// heard of it, and the item must not wait for it once the others are there.
+    #[test]
+    fn an_end_reached_while_the_start_waits_counts() {
+        let (mut r, h, g) = starting();
+        r.command(1_000, h, ClientMsg::command(8, Action::Seek { position_ms: 60_000 }));
+        status(&mut r, 1_200, h, 1, PlayerReport::Ended);
+        status(&mut r, 5_000, g, 1, ready());
+        assert!(r.playback().is_playing());
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+        status(&mut r, 5_500, g, 1, PlayerReport::Ended);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+    }
+
+    /// A report kept for later is out of date once a newer one is in.
+    #[test]
+    fn a_kept_report_does_not_undo_a_newer_one() {
+        let (mut r, _, g) = playing();
+        for i in 0..=REPORT_BURST {
+            let player = if i % 2 == 0 { PlayerReport::Stalled } else { ready() };
+            status(&mut r, 1_000, g, 1, player);
+        }
+        status(&mut r, 1_000, g, 1, PlayerReport::Stalled);
+        status(&mut r, 9_000, g, 1, ready());
+        r.tick(9_250);
+        let guest = r.state().participants.into_iter().find(|p| p.id == g).unwrap();
+        assert_eq!(guest.status, ready());
+    }
+}
+
 /// What one participant can do to the others by being slow, flapping or coming back.
 mod one_against_all {
     use super::*;
@@ -2635,9 +2982,9 @@ mod one_against_all {
     /// A link both play; the guest has been buffering long enough to hold the room.
     fn held_by_a_stall() -> (Room, ParticipantId, ParticipantId) {
         let (mut r, h, g) = both_play_a_link();
-        status(&mut r, 1_000, g, 1, MediaStatus::Stalled);
+        status(&mut r, 1_000, g, 1, PlayerReport::Stalled);
         r.tick(11_000);
-        assert_eq!(r.playback().hold.as_ref().map(|h| h.reason), Some(HoldReason::Stalled));
+        assert_eq!(r.playback().wait().map(|h| h.reason), Some(WaitReason::Stalled));
         (r, h, g)
     }
 
@@ -2646,7 +2993,7 @@ mod one_against_all {
         let h = host(&mut r);
         let g = join(&mut r, "guest");
         add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         status(&mut r, 0, h, 1, ready());
         status(&mut r, 0, g, 1, ready());
         assert!(r.playback().is_playing());
@@ -2656,22 +3003,22 @@ mod one_against_all {
     #[test]
     fn a_stall_the_host_did_not_wait_for_does_not_hold_again() {
         let (mut r, h, _) = held_by_a_stall();
-        r.command(12_000, h, ClientMsg::StartWithoutWaiting { req_id: 2 });
+        r.command(12_000, h, ClientMsg::command(2, Action::StartWithoutWaiting));
         r.tick(12_250);
         r.tick(60_000);
-        assert_eq!(r.playback().hold, None);
+        assert_eq!(r.playback().wait(), None);
     }
 
     #[test]
     fn a_new_stall_after_the_hosts_start_holds_again() {
         let (mut r, h, g) = held_by_a_stall();
-        r.command(12_000, h, ClientMsg::StartWithoutWaiting { req_id: 2 });
+        r.command(12_000, h, ClientMsg::command(2, Action::StartWithoutWaiting));
         status(&mut r, 20_000, g, 1, ready());
-        status(&mut r, 30_000, g, 1, MediaStatus::Stalled);
+        status(&mut r, 30_000, g, 1, PlayerReport::Stalled);
         r.tick(35_000);
-        assert_eq!(r.playback().hold, None, "not yet long enough");
+        assert_eq!(r.playback().wait(), None, "not yet long enough");
         r.tick(40_000);
-        assert!(r.playback().hold.is_some());
+        assert!(r.playback().wait().is_some());
     }
 
     #[test]
@@ -2679,8 +3026,8 @@ mod one_against_all {
         let (mut r, _, g) = both_play_a_link();
         let mut told = 0;
         for now in 0..50 {
-            for delivery in [Delivery::Download { bytes: 0, total: 1 }, Delivery::Stream] {
-                let msg = ClientMsg::Progress { item_id: ItemId(1), delivery, drift_ms: None };
+            let download = telemetry(&r, Delivery::Download { bytes: 0, total: 1 }, None);
+            for msg in [download, fell_back(&r)] {
                 told += r.command(now, g, msg).len();
             }
         }
@@ -2726,5 +3073,321 @@ mod one_against_all {
         let host = r.join(0, request(JoinRole::Host)).expect("the host always gets in");
         r.leave(0, host.participant_id);
         assert!(r.join(JOIN_REFILL_MS, request(JoinRole::Guest)).is_ok());
+    }
+}
+
+/// Whoever controls the room may tell it to go on without waiting for someone.
+mod do_not_wait {
+    use super::*;
+
+    fn set_wait(
+        r: &mut Room,
+        now: u64,
+        by: ParticipantId,
+        target: ParticipantId,
+        wait: bool,
+    ) -> Vec<Effect> {
+        r.command(now, by, ClientMsg::command(50, Action::SetWait { participant_id: target, wait }))
+    }
+
+    /// Host, two guests, links 1 and 2; the first waits to start, the host is ready.
+    fn starting() -> (Room, ParticipantId, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let (a, b) = (join(&mut r, "a"), join(&mut r, "b"));
+        let links = ["https://a/", "https://b/"].map(|url| Source::Url { url: url.into() });
+        add(&mut r, 0, h, links.to_vec(), None);
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 0, h, 1, ready());
+        (r, h, a, b)
+    }
+
+    fn waiting_for(r: &Room) -> Vec<ParticipantId> {
+        r.playback().wait().map(|w| w.waiting_for.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_room_goes_on_without_whoever_it_does_not_wait_for() {
+        let (mut r, h, a, b) = starting();
+        set_wait(&mut r, 0, h, a, false);
+        assert!(!waiting_for(&r).contains(&a));
+        assert!(r.playback().wait().is_some(), "b still counts");
+        let effects = set_wait(&mut r, 0, h, b, false);
+        assert!(r.playback().is_playing(), "nobody is left to wait for");
+        assert!(has_notice(&effects, |n| *n
+            == NoticeAction::WaitChanged { participant_id: b, wait: false }));
+        // A stall of theirs holds nobody; of someone who counts, it does until told not to.
+        set_wait(&mut r, 0, h, b, true);
+        status(&mut r, 0, b, 1, ready());
+        status(&mut r, 1_000, a, 1, PlayerReport::Stalled);
+        r.tick(60_000);
+        assert!(r.playback().is_playing());
+        status(&mut r, 60_000, b, 1, PlayerReport::Stalled);
+        r.tick(70_000);
+        assert_eq!(waiting_for(&r), [b]);
+        set_wait(&mut r, 70_000, h, b, false);
+        assert!(r.playback().is_playing());
+        status(&mut r, 71_000, b, 1, ready());
+        status(&mut r, 72_000, b, 1, PlayerReport::Stalled);
+        r.tick(100_000);
+        assert!(r.playback().is_playing());
+        // And the next item starts without them.
+        r.command(100_000, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        assert_eq!(waiting_for(&r), [h]);
+    }
+
+    #[test]
+    fn waited_for_again_during_a_start_they_hold_it() {
+        let (mut r, h, a, b) = starting();
+        set_wait(&mut r, 0, h, a, false);
+        set_wait(&mut r, 0, h, a, true);
+        status(&mut r, 0, b, 1, ready());
+        assert!(waiting_for(&r).contains(&a));
+        status(&mut r, 0, a, 1, ready());
+        assert!(r.playback().is_playing());
+    }
+
+    #[test]
+    fn a_host_is_always_waited_for() {
+        let (mut r, h, a, _) = starting();
+        for target in [h, ParticipantId(99)] {
+            let effects = set_wait(&mut r, 0, a, target, false);
+            assert_denied(&effects, a, 50, ErrorCode::InvalidRequest);
+        }
+        assert!(participant(&r, h).unwrap().waited_for);
+    }
+
+    #[test]
+    fn the_mark_survives_a_resume_but_not_a_new_join() {
+        let (mut r, h, a, _) = starting();
+        set_wait(&mut r, 0, h, a, false);
+        r.disconnected(0, a);
+        r.resume(1_000, "sess-a", "new".into()).unwrap();
+        assert!(!participant(&r, a).unwrap().waited_for);
+        assert!(!waiting_for(&r).contains(&a), "back during a start");
+        r.leave(2_000, a);
+        let again = join_as(&mut r, 3_000, "a", JoinRole::Guest);
+        assert!(participant(&r, again).unwrap().waited_for);
+    }
+
+    #[test]
+    fn an_item_ends_with_nobody_to_wait_for() {
+        let (mut r, h, a, b) = starting();
+        status(&mut r, 0, h, 1, opened(Some(60_000), None));
+        for p in [a, b] {
+            set_wait(&mut r, 0, h, p, false);
+            status(&mut r, 0, p, 1, ready());
+        }
+        status(&mut r, 0, h, 1, PlayerReport::Closed);
+        assert!(r.playback().is_playing());
+        r.tick(30_000);
+        status(&mut r, 30_000, a, 1, PlayerReport::Ended);
+        r.tick(69_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "one guest does not end it");
+        r.tick(70_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+    }
+
+    #[test]
+    fn a_broken_link_is_skipped_whatever_the_unwaited_say() {
+        for mark_first in [true, false] {
+            let (mut r, h, a, b) = starting();
+            r.leave(0, b);
+            status(&mut r, 0, a, 1, ready());
+            if mark_first {
+                set_wait(&mut r, 0, h, a, false);
+            }
+            status(&mut r, 0, h, 1, PlayerReport::Failed { message: "no".into() });
+            if !mark_first {
+                assert_eq!(r.playback().item_id, Some(ItemId(1)), "a can watch it");
+                set_wait(&mut r, 0, h, a, false);
+            }
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "marked first: {mark_first}");
+        }
+    }
+
+    fn hints(effects: &[Effect]) -> Vec<(ParticipantId, ParticipantId)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Send {
+                    to,
+                    msg:
+                        ServerMsg::Event(Event::Notice {
+                            action: NoticeAction::KeepsDelaying { participant_id },
+                            ..
+                        }),
+                } => Some((*to, *participant_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// All three play item 1; the host and `a` control the room, `b` does not.
+    fn playing() -> (Room, ParticipantId, ParticipantId, ParticipantId) {
+        let (mut r, h, a, b) = starting();
+        status(&mut r, 0, a, 1, ready());
+        status(&mut r, 0, b, 1, ready());
+        let mode = Action::SetControlMode { mode: ControlMode::Selected };
+        r.command(0, h, ClientMsg::command(2, mode));
+        let give = Action::SetCanControl { participant_id: a, allowed: true };
+        r.command(0, h, ClientMsg::command(3, give));
+        assert!(r.playback().is_playing());
+        (r, h, a, b)
+    }
+
+    /// `pid` stalls until the room waits, then goes on; what the tick that waited said.
+    fn stall(r: &mut Room, at: u64, pid: ParticipantId) -> Vec<Effect> {
+        let item = r.playback().item_id.unwrap().0;
+        status(r, at, pid, item, PlayerReport::Stalled);
+        let effects = r.tick(at + 10_000);
+        assert!(r.playback().wait().is_some());
+        status(r, at + 11_000, pid, item, ready());
+        assert!(r.playback().is_playing());
+        effects
+    }
+
+    #[test]
+    fn the_third_delay_is_told_to_those_in_control_once() {
+        let (mut r, h, a, b) = playing();
+        let told: Vec<_> = (0..5).map(|i| hints(&stall(&mut r, 1_000 + i * 20_000, b))).collect();
+        assert_eq!(told, [vec![], vec![], vec![(h, b), (a, b)], vec![], vec![]]);
+        // The one in control is not told of themself; of a host nobody is.
+        let told: Vec<_> =
+            (5..8).flat_map(|i| hints(&stall(&mut r, 1_000 + i * 20_000, a))).collect();
+        assert_eq!(told, [(h, a)]);
+        let told: Vec<_> =
+            (8..12).flat_map(|i| hints(&stall(&mut r, 1_000 + i * 20_000, h))).collect();
+        assert_eq!(told, []);
+    }
+
+    #[test]
+    fn going_back_for_someone_is_a_delay_too() {
+        let (mut r, h, a, b) = playing();
+        let policy = Action::SetLagPolicy { policy: LagPolicy::FollowSlowest };
+        r.command(0, h, ClientMsg::command(4, policy));
+        let mut told = Vec::new();
+        for i in 1..=3 {
+            let now = i * 2 * GO_BACK_EVERY_MS;
+            r.command(now, b, telemetry(&r, Delivery::Stream, Some(-3_000)));
+            told.push(hints(&r.tick(now)));
+        }
+        assert_eq!(told, [vec![], vec![], vec![(h, b), (a, b)]]);
+    }
+
+    #[test]
+    fn a_start_counts_only_when_one_alone_is_waited_for() {
+        let (mut r, h, a, b) = playing();
+        stall(&mut r, 1_000, b);
+        stall(&mut r, 21_000, b);
+        // The same item from the start: counted anew.
+        let select = |id| ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(id) });
+        r.command(50_000, h, select(1));
+        status(&mut r, 50_000, h, 1, ready());
+        assert_eq!(hints(&r.tick(100_000)), [], "two are missing: it is slow for everyone");
+        status(&mut r, 100_000, a, 1, ready());
+        let mut told = Vec::new();
+        // However long it takes, one start is one delay.
+        for now in (100_250..400_000).step_by(250) {
+            told.extend(hints(&r.tick(now)));
+        }
+        assert_eq!(told, []);
+        status(&mut r, 400_000, b, 1, ready());
+        assert_eq!(hints(&stall(&mut r, 401_000, b)), []);
+        assert_eq!(hints(&stall(&mut r, 421_000, b)), [(h, b), (a, b)], "a start and two stalls");
+    }
+
+    #[test]
+    fn a_new_item_counts_anew() {
+        let (mut r, h, a, b) = playing();
+        stall(&mut r, 1_000, b);
+        stall(&mut r, 21_000, b);
+        r.command(50_000, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        for p in [h, a, b] {
+            status(&mut r, 50_000, p, 2, ready());
+        }
+        assert_eq!(hints(&stall(&mut r, 51_000, b)), []);
+    }
+
+    /// The ready check needs two people: marking the other one leaves nobody to be Ready for,
+    /// even if the start did not wait for them (their player was closed).
+    #[test]
+    fn with_the_other_one_marked_a_start_needs_no_ready() {
+        let mut r = room();
+        let h = host(&mut r);
+        let a = join(&mut r, "a");
+        r.command(0, h, ClientMsg::command(1, Action::SetReadyCheck { on: true }));
+        let links = ["https://a/", "https://b/"].map(|url| Source::Url { url: url.into() });
+        add(&mut r, 0, h, links.to_vec(), None);
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
+        status(&mut r, 0, a, 1, PlayerReport::Closed);
+        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }));
+        status(&mut r, 0, h, 2, ready());
+        assert_eq!(waiting_for(&r), [h]);
+        set_wait(&mut r, 0, h, a, false);
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
+    /// Those not waited for watch, and nobody else does: an item starts on the server's clock.
+    #[test]
+    fn an_item_watched_only_by_the_marked_starts_at_once() {
+        let (mut r, h, a, b) = starting();
+        for p in [a, b] {
+            set_wait(&mut r, 0, h, p, false);
+        }
+        status(&mut r, 0, h, 1, PlayerReport::Closed);
+        let select = |r: &mut Room| {
+            r.command(0, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        };
+        select(&mut r);
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+        // Nor does it wait for one of them coming back.
+        r.disconnected(0, a);
+        r.disconnected(0, b);
+        select(&mut r);
+        assert!(r.playback().wait().is_some(), "nobody has a player open");
+        r.resume(0, "sess-a", "new".into()).unwrap();
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
+    /// With every player closed the item waits for one to open, whoever is marked.
+    #[test]
+    fn marking_a_closed_player_starts_nothing() {
+        let (mut r, h, a, b) = starting();
+        for p in [h, a, b] {
+            status(&mut r, 0, p, 1, PlayerReport::Closed);
+        }
+        r.command(0, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        set_wait(&mut r, 0, h, a, false);
+        assert!(r.playback().wait().is_some());
+    }
+
+    #[test]
+    fn one_stall_is_one_delay_however_often_the_mark_changes() {
+        let (mut r, h, _, b) = playing();
+        status(&mut r, 1_000, b, 1, PlayerReport::Stalled);
+        let mut told = hints(&r.tick(11_000));
+        for t in [12_000, 13_000] {
+            set_wait(&mut r, t, h, b, false);
+            set_wait(&mut r, t, h, b, true);
+            told.extend(hints(&r.tick(t)));
+            assert_eq!(waiting_for(&r), [b], "it does hold the room again");
+        }
+        assert_eq!(told, []);
+    }
+
+    #[test]
+    fn the_hint_waits_until_someone_in_control_is_there_to_hear_it() {
+        let (mut r, h, a, b) = playing();
+        r.leave(0, a);
+        stall(&mut r, 1_000, b);
+        stall(&mut r, 21_000, b);
+        status(&mut r, 41_000, b, 1, PlayerReport::Stalled);
+        r.disconnected(50_900, h);
+        assert_eq!(hints(&r.tick(51_000)), [], "the host is away");
+        r.resume(51_500, "sess-host", "new".into()).unwrap();
+        status(&mut r, 52_000, b, 1, ready());
+        assert_eq!(hints(&stall(&mut r, 61_000, b)), [(h, b)]);
+        assert_eq!(hints(&stall(&mut r, 81_000, b)), [], "said once");
     }
 }

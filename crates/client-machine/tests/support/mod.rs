@@ -108,8 +108,9 @@ pub fn participant(id: ParticipantId, nickname: &str, is_host: bool) -> Particip
         nickname: nickname.into(),
         is_host,
         can_control: true,
+        waited_for: true,
         connected: true,
-        status: MediaStatus::Loading,
+        status: PlayerReport::Loading,
         ready: false,
     }
 }
@@ -170,12 +171,16 @@ pub fn playback(
     paused: bool,
 ) -> PlaybackState {
     PlaybackState {
+        run: RunId(item.unwrap_or(0)),
         item_id: item.map(ItemId),
+        stage: match item {
+            None => Stage::Empty,
+            Some(_) if paused => Stage::Paused,
+            Some(_) => Stage::Playing,
+        },
         position_ms,
         at_server_ms,
-        paused,
         speed: 1.0,
-        hold: None,
         cause: None,
     }
 }
@@ -194,6 +199,17 @@ pub fn welcome(playlist: Vec<Item>, playback: PlaybackState) -> Welcome {
 
 pub fn empty_welcome() -> Welcome {
     welcome(Vec::new(), playback(None, 0, 0, true))
+}
+
+/// What the pings are given to tell, in order; `None` where something is taken back.
+pub fn telemetry(effects: &[Effect]) -> Vec<Option<Telemetry>> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Telemetry(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn sent(effects: &[Effect]) -> Vec<ClientMsg> {
@@ -216,14 +232,19 @@ pub fn player_cmds(effects: &[Effect]) -> Vec<PlayerCmd> {
         .collect()
 }
 
-pub fn statuses(effects: &[Effect]) -> Vec<MediaStatus> {
+pub fn reports(effects: &[Effect]) -> Vec<Report> {
     sent(effects)
         .into_iter()
         .filter_map(|m| match m {
-            ClientMsg::SetStatus { status, .. } => Some(status),
+            ClientMsg::Report(r) => Some(r),
             _ => None,
         })
         .collect()
+}
+
+/// What the room is told of my player.
+pub fn statuses(effects: &[Effect]) -> Vec<PlayerReport> {
+    reports(effects).into_iter().map(|r| r.player).collect()
 }
 
 pub fn emitted(effects: &[Effect]) -> Vec<sppy_client_machine::api::UiEvent> {

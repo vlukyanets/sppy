@@ -63,7 +63,7 @@ async fn a_flooding_client_is_disconnected() {
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "f")
             .await;
     for _ in 0..MAX_MESSAGE_BURST * 2 {
-        if !flood.try_send(ClientMsg::SetReady { ready: false }).await {
+        if !flood.try_send(report(RunId(1), PlayerReport::Loading)).await {
             break;
         }
     }
@@ -95,7 +95,7 @@ async fn a_client_that_stops_reading_is_disconnected() {
     // It keeps pinging, so only the full socket can tell that it is gone.
     let stuck = tokio::spawn(async move {
         loop {
-            stuck.send(ClientMsg::Ping { client_time_ms: 0 }).await;
+            stuck.send(ClientMsg::ping(0)).await;
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     });
@@ -105,11 +105,13 @@ async fn a_client_that_stops_reading_is_disconnected() {
     let gone = |m: &ServerMsg| matches!(m, ServerMsg::Room(r) if r.participants.iter().any(|p| p.nickname == "s" && !p.connected));
     let mut disconnected = false;
     for req in 1..=2 {
-        host.send(ClientMsg::PlaylistAdd {
-            req_id: req,
-            sources: (0..60).map(|j| Source::Url { url: long(req, j) }).collect(),
-            after: None,
-        });
+        host.send(ClientMsg::command(
+            req,
+            Action::PlaylistAdd {
+                sources: (0..60).map(|j| Source::Url { url: long(req, j) }).collect(),
+                after: None,
+            },
+        ));
         host.recv_until(
             |m| matches!(m, ServerMsg::Playlist { items } if items.len() == 60 * req as usize),
         )
@@ -117,7 +119,7 @@ async fn a_client_that_stops_reading_is_disconnected() {
     }
     let first = ItemId(1);
     for req in 3..200 {
-        host.send(ClientMsg::PlaylistMove { req_id: req, item_id: first, after: None });
+        host.send(ClientMsg::command(req, Action::PlaylistMove { item_id: first, after: None }));
         let answer = host
             .recv_until(|m| {
                 gone(m)
@@ -155,24 +157,32 @@ async fn flipping_ready_does_not_flood_the_others() {
     let addr = server.local_addr;
     let (mut host, _) =
         TestClient::join(addr, Auth::Host { token: server.host_token.clone() }, "h").await;
-    host.send(ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly }).await;
+    host.send(ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly })).await;
     for req in 2..4 {
         let sources = (0..100)
             .map(|j| Source::Url {
                 url: format!("https://example.org/{req}/{j}/{}", "a".repeat(2000)),
             })
             .collect();
-        host.send(ClientMsg::PlaylistAdd { req_id: req, sources, after: None }).await;
+        host.send(ClientMsg::command(req, Action::PlaylistAdd { sources, after: None })).await;
     }
     host.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items.len() == 200)).await;
-    let (mut guest, _) =
+    let (mut guest, w) =
         TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "g").await;
     let (mut carol, _) =
         TestClient::join(addr, Auth::Invite { token: server.invite_token() }, "c").await;
     while tokio::time::timeout(Duration::from_millis(400), carol.recv()).await.is_ok() {}
 
     for i in 0..190 {
-        guest.send(ClientMsg::SetReady { ready: i % 2 == 0 }).await;
+        guest
+            .send(ClientMsg::Report(Report {
+                run: w.playback.run,
+                player: PlayerReport::Loading,
+                ready: i % 2 == 0,
+                title: None,
+                duration_ms: None,
+            }))
+            .await;
     }
     let mut rooms = 0;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -280,7 +290,7 @@ async fn strangers_from_many_addresses_cannot_keep_members_out() {
     for _ in 0..200 {
         strangers.push(tcp_from(server.local_addr, 20).await);
     }
-    member.send(ClientMsg::Ping { client_time_ms: 5 }).await;
+    member.send(ClientMsg::ping(5)).await;
     member.recv_until(|m| matches!(m, ServerMsg::Pong { client_time_ms: 5, .. })).await;
     server.shutdown().await;
 }

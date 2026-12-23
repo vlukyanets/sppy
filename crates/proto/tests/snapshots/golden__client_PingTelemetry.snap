@@ -1,0 +1,17 @@
+---
+source: crates/proto/tests/golden.rs
+expression: msg
+---
+{
+  "type": "Ping",
+  "client_time_ms": 123,
+  "telemetry": {
+    "run": 5,
+    "delivery": {
+      "kind": "Download",
+      "bytes": 10,
+      "total": 100
+    },
+    "drift_ms": -40
+  }
+}

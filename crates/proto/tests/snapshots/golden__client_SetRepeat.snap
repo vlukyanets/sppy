@@ -3,7 +3,10 @@ source: crates/proto/tests/golden.rs
 expression: msg
 ---
 {
-  "type": "SetRepeat",
+  "type": "Command",
   "req_id": 15,
-  "repeat": "One"
+  "action": {
+    "kind": "SetRepeat",
+    "repeat": "One"
+  }
 }

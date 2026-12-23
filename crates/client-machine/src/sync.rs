@@ -2,16 +2,16 @@
 //! pause), taking the user's own actions to it, and the undo of someone's jump.
 
 use sppy_player_types::{PlayerCmd, PlayerEvent};
-use sppy_proto::{ClientMsg, LagPolicy, ParticipantId, ReqId};
+use sppy_proto::{Action, LagPolicy, ParticipantId, ReqId, Right};
 use sppy_sync::{
     CatchUp, Classified, Correction, DriftController, EchoFilter, Observed, PendingOp, RawEvent,
     SyncParams, Target, UserAction,
 };
 
 use crate::ClientMachine;
-use crate::api::UndoSeek;
+use crate::api::{UiEvent, UndoSeek};
 use crate::item::Media;
-use crate::notice::{nickname, waiting_line};
+use crate::notice::{NO_PERMISSION, nickname, waiting_line};
 
 const ECHO_TIMEOUT_MS: u64 = 1000;
 /// After a user action, leave the player alone until the server answers (or this long).
@@ -25,6 +25,8 @@ const UNDO_WINDOW_MS: u64 = 30_000;
 /// A seek key held down moves the player many times a second: the room gets the latest of
 /// those seeks at most this often, as the server refuses more than a few a second.
 const SEEK_EVERY_MS: u64 = 250;
+/// Why the player was taken back is said at most this often.
+const SAY_WHY_EVERY_MS: u64 = 2000;
 
 #[derive(Debug)]
 pub(crate) struct Follow {
@@ -36,6 +38,8 @@ pub(crate) struct Follow {
     last_seek_ms: Option<u64>,
     /// A seek that came sooner than that: sent on a later tick, unless replaced.
     held_seek: Option<u64>,
+    /// When I was last told that I do not control the room ([`SAY_WHY_EVERY_MS`]).
+    said_why_ms: Option<u64>,
     pub undo: Option<UndoSeek>,
     /// When the jump in `undo` happened.
     undo_since: u64,
@@ -51,6 +55,7 @@ impl Follow {
             awaiting: None,
             last_seek_ms: None,
             held_seek: None,
+            said_why_ms: None,
             undo: None,
             undo_since: 0,
             undoing: None,
@@ -194,6 +199,19 @@ impl ClientMachine {
 
     /// The user played, paused or jumped in the player: the room does it for everyone.
     fn user_action(&mut self, action: UserAction) {
+        // A lag measured before it is not one after it, and a jump of the user's is none.
+        let now = self.now;
+        if let Some(m) = self.media_mut() {
+            m.drift_ms = None;
+            m.drift_at_ms = now;
+        }
+        // The server would refuse it, a round trip later: back to where the room is now.
+        if !self.controls_room() {
+            self.say_why_not();
+            self.follow.controller.catch_up_now(now);
+            self.follow_room();
+            return;
+        }
         // The room's timeline, not my shifted one.
         let offset = self.settings.offset_ms;
         let room = |p| sppy_sync::room_position(p, offset);
@@ -202,7 +220,7 @@ impl ClientMachine {
                 // It carries the position: a seek held back is no longer needed.
                 self.follow.held_seek = None;
                 let position_ms = Some(room(position_ms));
-                Some(self.request(|req_id| ClientMsg::Pause { req_id, position_ms }))
+                Some(self.request(Action::Pause { position_ms }))
             }
             UserAction::Play { position_ms } => {
                 // The room may be waiting for someone: playing locally would just be
@@ -212,13 +230,29 @@ impl ClientMachine {
                 }
                 self.follow.held_seek = None;
                 let position_ms = Some(room(position_ms));
-                Some(self.request(|req_id| ClientMsg::Play { req_id, position_ms }))
+                Some(self.request(Action::Play { position_ms }))
             }
             UserAction::Seek { position_ms } => self.seek_room(room(position_ms)),
         };
         if let Some(req) = req {
             self.follow.awaiting = Some((req, self.now + AWAIT_REPLY_MS));
         }
+    }
+
+    fn controls_room(&self) -> bool {
+        let (Some(me), Some(room)) = (self.conn.me, &self.conn.room) else { return false };
+        room.allows(me, Right::Control)
+    }
+
+    fn say_why_not(&mut self) {
+        let now = self.now;
+        if self.follow.said_why_ms.is_some_and(|t| now.saturating_sub(t) < SAY_WHY_EVERY_MS) {
+            return;
+        }
+        self.follow.said_why_ms = Some(now);
+        self.osd(NO_PERMISSION);
+        // Not every player can show it.
+        self.emit(UiEvent::Error(NO_PERMISSION.into()));
     }
 
     /// Asks the room to seek, unless it was asked less than [`SEEK_EVERY_MS`] ago: then the
@@ -231,14 +265,14 @@ impl ClientMachine {
         }
         self.follow.held_seek = None;
         self.follow.last_seek_ms = Some(now);
-        Some(self.request(|req_id| ClientMsg::Seek { req_id, position_ms }))
+        Some(self.request(Action::Seek { position_ms }))
     }
 
-    /// "Waiting for alice, bob" while the server holds the room.
+    /// "Waiting for alice, bob" while the room waits.
     fn waiting_text(&self) -> Option<String> {
-        let hold = self.conn.playback.as_ref()?.hold.as_ref()?;
+        let wait = self.conn.playback.as_ref()?.wait()?;
         let room = self.conn.room.as_ref()?;
-        Some(waiting_line(hold, room, &self.conn.progress, self.conn.me))
+        Some(waiting_line(wait, room, &self.conn.progress, self.conn.me))
     }
 
     /// The room plays, but not yet as far in as my negative offset: my player waits at
@@ -299,6 +333,10 @@ impl ClientMachine {
     pub(crate) fn follow_on_tick(&mut self) {
         self.expire_undo();
         let now = self.now;
+        // The right may be gone by now.
+        if !self.controls_room() {
+            self.follow.held_seek = None;
+        }
         if let Some(position_ms) = self.follow.held_seek
             && let Some(req) = self.seek_room(position_ms)
         {
@@ -327,7 +365,7 @@ impl ClientMachine {
             return;
         }
         let observed = Observed { position_ms: m.position(now), paused: m.paused, speed: m.speed };
-        let (delivery, last_report) = (m.delivery.clone(), m.last_drift_report_ms);
+        let measured_at = m.drift_at_ms;
         let Some(target) = self.target() else { return };
         let catch_up = self.catch_up();
         self.follow.controller.set_catch_up(catch_up);
@@ -337,14 +375,11 @@ impl ClientMachine {
         // A player left alone is no measure for the room.
         if catch_up != CatchUp::Off
             && target.playing
-            && now.saturating_sub(last_report) >= DRIFT_REPORT_MS
-            && let Some(item_id) = self.loaded_item()
+            && now.saturating_sub(measured_at) >= DRIFT_REPORT_MS
+            && let Some(m) = self.media_mut()
         {
-            if let Some(m) = self.media_mut() {
-                m.last_drift_report_ms = now;
-            }
-            let drift_ms = Some(sppy_sync::difference_ms(observed.position_ms, target.position_ms));
-            self.send(ClientMsg::Progress { item_id, delivery, drift_ms });
+            m.drift_at_ms = now;
+            m.drift_ms = Some(sppy_sync::difference_ms(observed.position_ms, target.position_ms));
         }
         for c in self.follow.controller.update(now, &target, &observed) {
             self.apply_correction(c);
@@ -355,6 +390,10 @@ impl ClientMachine {
         let (op, cmd) = match c {
             Correction::SetSpeed(speed) => (PendingOp::Speed(speed), PlayerCmd::SetSpeed(speed)),
             Correction::Seek { position_ms } => {
+                // It is on its way: what was measured is over before a ping could tell it.
+                if let Some(m) = self.media_mut() {
+                    m.drift_ms = None;
+                }
                 (PendingOp::Seek { target_ms: position_ms }, PlayerCmd::Seek(position_ms))
             }
             Correction::Pause => (PendingOp::Pause(true), PlayerCmd::Pause),
@@ -402,7 +441,7 @@ impl ClientMachine {
         {
             self.follow.undoing = Some(undo.back_to_ms);
             let position_ms = undo.back_to_ms;
-            self.request(|req_id| ClientMsg::Seek { req_id, position_ms });
+            self.request(Action::Seek { position_ms });
         }
     }
 

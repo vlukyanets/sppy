@@ -237,7 +237,7 @@ pub async fn leave(mut ws: Ws) {
 
 /// Whether the connection is still open after `wait` (it answers a ping).
 pub async fn still_open(ws: &mut Ws) -> bool {
-    if send(ws, &ClientMsg::Ping { client_time_ms: 1 }).await.is_err() {
+    if send(ws, &ClientMsg::ping(1)).await.is_err() {
         return false;
     }
     loop {

@@ -74,7 +74,7 @@ async fn ping_pong() {
     let (mut c, _) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    c.send(ClientMsg::Ping { client_time_ms: 777 }).await;
+    c.send(ClientMsg::ping(777)).await;
     let ServerMsg::Pong { client_time_ms, .. } =
         c.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await
     else {
@@ -98,15 +98,17 @@ async fn pause_broadcast_to_all() {
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "guest")
             .await;
     let req = h.req();
-    h.send(ClientMsg::PlaylistAdd {
-        req_id: req,
-        sources: vec![Source::Url { url: "https://example.org/u".into() }],
-        after: None,
-    })
+    h.send(ClientMsg::command(
+        req,
+        Action::PlaylistAdd {
+            sources: vec![Source::Url { url: "https://example.org/u".into() }],
+            after: None,
+        },
+    ))
     .await;
     let req = h.req();
-    h.send(ClientMsg::Play { req_id: req, position_ms: None }).await;
-    let m = g.recv_until(|m| matches!(m, ServerMsg::Playback(p) if !p.paused)).await;
+    h.send(ClientMsg::command(req, Action::Play { position_ms: None })).await;
+    let m = g.recv_until(|m| matches!(m, ServerMsg::Playback(p) if p.wants_to_play())).await;
     let ServerMsg::Playback(p) = m else { unreachable!() };
     assert_eq!(p.item_id, Some(ItemId(1)));
     server.shutdown().await;
@@ -125,14 +127,16 @@ async fn guest_denied_in_host_only_mode() {
     let (mut g, _) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "guest")
             .await;
-    h.send(ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly }).await;
+    h.send(ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly })).await;
     g.recv_until(|m| matches!(m, ServerMsg::Room(r) if r.control_mode == ControlMode::HostOnly))
         .await;
-    g.send(ClientMsg::PlaylistAdd {
-        req_id: 5,
-        sources: vec![Source::Url { url: "https://example.org/u".into() }],
-        after: None,
-    })
+    g.send(ClientMsg::command(
+        5,
+        Action::PlaylistAdd {
+            sources: vec![Source::Url { url: "https://example.org/u".into() }],
+            after: None,
+        },
+    ))
     .await;
     let m = g.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
     assert_eq!(m, ServerMsg::Denied { req_id: 5, code: ErrorCode::NotPermitted });
@@ -179,7 +183,7 @@ async fn the_old_token_works_until_the_client_speaks_with_the_new_one() {
     drop(lost);
     let (mut back, again) = TestClient::join(addr, old.clone(), "g").await;
     assert_eq!(again.participant_id, w.participant_id);
-    back.send(ClientMsg::Ping { client_time_ms: 1 }).await;
+    back.send(ClientMsg::ping(1)).await;
     back.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await;
     drop(back);
     let (_c, first) = TestClient::hello(addr, old, "g").await;
@@ -208,7 +212,7 @@ async fn first_frame_must_be_hello() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     let mut c = TestClient::connect_raw(server.local_addr).await;
-    c.send(ClientMsg::Ping { client_time_ms: 1 }).await;
+    c.send(ClientMsg::ping(1)).await;
     let rest = c.recv_until_closed().await;
     assert_eq!(rest, vec![ServerMsg::Closing { reason: CloseReason::ProtocolError }]);
     server.shutdown().await;
@@ -232,7 +236,7 @@ async fn ping_timeout_marks_disconnected() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
         assert!(tokio::time::Instant::now() < deadline, "silent client never marked disconnected");
-        obs.send(ClientMsg::Ping { client_time_ms: 0 }).await;
+        obs.send(ClientMsg::ping(0)).await;
         if let ServerMsg::Room(r) = obs.recv().await
             && r.participants.iter().any(|p| p.id == sw.participant_id && !p.connected)
         {
@@ -257,7 +261,7 @@ async fn kick_closes_connection() {
     let (mut g, gw) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "guest")
             .await;
-    h.send(ClientMsg::Kick { req_id: 1, participant_id: gw.participant_id }).await;
+    h.send(ClientMsg::command(1, Action::Kick { participant_id: gw.participant_id })).await;
     let rest = g.recv_until_closed().await;
     assert!(rest.contains(&ServerMsg::Closing { reason: CloseReason::Kicked }));
     server.shutdown().await;
@@ -276,11 +280,11 @@ async fn rotate_invite_by_host() {
     .await;
     let (mut g, _) =
         TestClient::join(server.local_addr, Auth::Invite { token: old.clone() }, "guest").await;
-    g.send(ClientMsg::RotateInvite { req_id: 3 }).await;
+    g.send(ClientMsg::command(3, Action::RotateInvite)).await;
     let m = g.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
     assert_eq!(m, ServerMsg::Denied { req_id: 3, code: ErrorCode::NotHost });
     h.recv_until(|m| matches!(m, ServerMsg::InviteToken { .. })).await; // initial
-    h.send(ClientMsg::RotateInvite { req_id: 4 }).await;
+    h.send(ClientMsg::command(4, Action::RotateInvite)).await;
     let ServerMsg::InviteToken { token } =
         h.recv_until(|m| matches!(m, ServerMsg::InviteToken { .. })).await
     else {

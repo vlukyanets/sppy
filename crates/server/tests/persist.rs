@@ -13,18 +13,20 @@ async fn state_survives_restart() {
         "host",
     )
     .await;
-    h.send(ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly }).await;
-    h.send(ClientMsg::PlaylistAdd {
-        req_id: 2,
-        sources: vec![
-            Source::Url { url: "https://example.org/u1".into() },
-            Source::Url { url: "https://example.org/u2".into() },
-        ],
-        after: None,
-    })
+    h.send(ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly })).await;
+    h.send(ClientMsg::command(
+        2,
+        Action::PlaylistAdd {
+            sources: vec![
+                Source::Url { url: "https://example.org/u1".into() },
+                Source::Url { url: "https://example.org/u2".into() },
+            ],
+            after: None,
+        },
+    ))
     .await;
-    h.send(ClientMsg::Play { req_id: 3, position_ms: None }).await;
-    h.send(ClientMsg::Seek { req_id: 4, position_ms: 30_000 }).await;
+    h.send(ClientMsg::command(3, Action::Play { position_ms: None })).await;
+    h.send(ClientMsg::command(4, Action::Seek { position_ms: 30_000 })).await;
     h.recv_until(|m| matches!(m, ServerMsg::Playback(p) if p.position_ms == 30_000)).await;
     let host_token = server.host_token.clone();
     server.shutdown().await;
@@ -43,7 +45,7 @@ async fn state_survives_restart() {
     );
     assert_eq!(w.room.control_mode, ControlMode::HostOnly);
     assert_eq!(w.playback.item_id, Some(ItemId(1)));
-    assert!(w.playback.paused);
+    assert!(!w.playback.wants_to_play());
     assert!((30_000..31_000).contains(&w.playback.position_ms), "{}", w.playback.position_ms);
     server.shutdown().await;
 }
@@ -84,7 +86,7 @@ async fn items_saved_with_ids_made_another_way_find_their_files() {
     })
     .await;
     let sources = vec![Source::File { file_id: old.clone() }];
-    h.send(ClientMsg::PlaylistAdd { req_id: 1, sources, after: None }).await;
+    h.send(ClientMsg::command(1, Action::PlaylistAdd { sources, after: None })).await;
     h.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if !items.is_empty())).await;
     server.shutdown().await;
 

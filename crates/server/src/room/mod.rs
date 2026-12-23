@@ -1,24 +1,29 @@
 //! Pure room state machine (spec §4.9). No I/O: time is passed in, effects are returned.
 
+mod delays;
+mod gate;
 mod participants;
 mod permissions;
 mod persist;
 mod playback;
 mod playlist;
+mod stage;
 mod status;
 
 use std::collections::{HashMap, VecDeque};
 
 use sppy_proto::{
-    ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Item, ItemId,
-    LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry, Repeat,
-    ReqId, RoomId, RoomSettings, RoomState, ServerMsg, Welcome,
+    Action, Cause, ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId,
+    Item, ItemId, LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState,
+    ProgressEntry, Repeat, Report, ReqId, RoomId, RoomSettings, RoomState, RunId, ServerMsg, Stage,
+    Welcome,
 };
 
 pub use participants::{JoinRequest, JoinRole, Joined};
 pub use persist::PersistedState;
 use playback::PlaybackCmd;
 pub use playlist::FileInfo;
+use stage::StageEvent;
 
 use crate::rate::TokenBucket;
 
@@ -33,10 +38,14 @@ const MAX_URL_CHARS: usize = sppy_common::weblink::MAX_LINK_CHARS;
 /// Chat messages a participant may send at once; after that one per [`CHAT_REFILL_MS`].
 const CHAT_BURST: u32 = 10;
 const CHAT_REFILL_MS: u64 = 1000;
-/// Changes (playlist edits, Ready) a participant may make at once; after that one per
+/// Changes of the playlist a participant may make at once; after that one per
 /// [`CHANGE_REFILL_MS`]. Each goes to everyone, so they are kept far below the message rate.
 pub(crate) const CHANGE_BURST: u32 = 20;
 const CHANGE_REFILL_MS: u64 = 300;
+/// Reports about the own player a participant may send at once; after that one per
+/// [`REPORT_REFILL_MS`], with the last one kept until then.
+pub(crate) const REPORT_BURST: u32 = 20;
+pub(crate) const REPORT_REFILL_MS: u64 = 300;
 /// Playback commands (play, pause, seek, speed) a participant may give at once; after that
 /// one per [`PLAYBACK_REFILL_MS`]. Each moves every player in the room.
 pub(crate) const PLAYBACK_BURST: u32 = 10;
@@ -104,6 +113,13 @@ struct Member {
     chat_rate: TokenBucket,
     change_rate: TokenBucket,
     playback_rate: TokenBucket,
+    report_rate: TokenBucket,
+    /// The last report over the limit: applied once the limit allows.
+    pending_report: Option<Report>,
+    /// Where the room was when their player reached the end, while it stands there. Counts
+    /// only without a server duration. Played again from earlier, the item is not over
+    /// before the room gets there.
+    ended_at: Option<u64>,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
     /// The item whose length this participant's player raised since it opened it (once
@@ -113,6 +129,12 @@ struct Member {
     /// item, however often its reports go back and forth).
     fell_back: Option<ItemId>,
     resume_rate: TokenBucket,
+    /// How often they held the room up during the current item.
+    delays: u32,
+    /// Since when the stall last counted among them went on: one stall is one delay.
+    counted_stall: Option<u64>,
+    /// Someone in control was told of them during the current item.
+    delays_told: bool,
 }
 
 /// The whole pure state of the single room.
@@ -130,14 +152,25 @@ pub struct Room {
     playlist: Vec<Item>,
     next_item_id: u64,
     catalog: HashMap<FileId, FileInfo>,
-    playback: PlaybackState,
+    /// How many items have been started so far: the number of the current run.
+    run: RunId,
+    /// Changed only by [`Room::go`].
+    stage: Stage,
+    /// The current item; `None` only in [`Stage::Empty`].
+    item_id: Option<ItemId>,
+    /// Where the item was at `at_server_ms`.
+    position_ms: u64,
+    at_server_ms: u64,
+    speed: f64,
+    /// The request behind the last change of the playback.
+    cause: Option<Cause>,
     chat: VecDeque<ChatMessage>,
     stalled_since: HashMap<ParticipantId, u64>,
     progress: HashMap<ParticipantId, ProgressEntry>,
     progress_dirty: bool,
+    /// See [`Room::check_slow_start`].
+    last_one: Option<delays::LastOne>,
     last_progress_ms: Option<u64>,
-    /// Who reported the end of the current item (counts only without a server duration).
-    ended: std::collections::HashSet<ParticipantId>,
     /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
     room_dirty: bool,
     /// Items players' reports changed: each goes out with the next tick, once.
@@ -160,21 +193,19 @@ impl Room {
             playlist: Vec::new(),
             next_item_id: 1,
             catalog: HashMap::new(),
-            playback: PlaybackState {
-                item_id: None,
-                position_ms: 0,
-                at_server_ms: 0,
-                paused: true,
-                speed: 1.0,
-                hold: None,
-                cause: None,
-            },
+            run: RunId(0),
+            stage: Stage::Empty,
+            item_id: None,
+            position_ms: 0,
+            at_server_ms: 0,
+            speed: 1.0,
+            cause: None,
             chat: VecDeque::new(),
             stalled_since: HashMap::new(),
             progress: HashMap::new(),
             progress_dirty: false,
+            last_one: None,
             last_progress_ms: None,
-            ended: Default::default(),
             room_dirty: false,
             items_dirty: Vec::new(),
             went_back_at: None,
@@ -202,8 +233,22 @@ impl Room {
         &self.playlist
     }
 
-    pub fn playback(&self) -> &PlaybackState {
-        &self.playback
+    /// The playback as clients are told it.
+    pub fn playback(&self) -> PlaybackState {
+        PlaybackState {
+            run: self.run,
+            item_id: self.item_id,
+            stage: self.stage.clone(),
+            position_ms: self.position_ms,
+            at_server_ms: self.at_server_ms,
+            speed: self.speed,
+            cause: self.cause,
+        }
+    }
+
+    /// Where the item is at `now_ms`.
+    fn expected_position_ms(&self, now_ms: u64) -> u64 {
+        self.playback().expected_position_ms(now_ms)
     }
 
     pub fn is_host(&self, pid: ParticipantId) -> bool {
@@ -226,7 +271,7 @@ impl Room {
 
     /// Periodic housekeeping (every 250 ms from the I/O layer).
     pub fn tick(&mut self, now_ms: u64) -> Vec<Effect> {
-        let mut effects = Vec::new();
+        let mut effects = self.apply_pending_reports(now_ms);
         if std::mem::take(&mut self.room_dirty) {
             effects.push(self.broadcast_room());
         }
@@ -234,6 +279,7 @@ impl Room {
             effects.extend(self.broadcast_item(id));
         }
         effects.extend(self.expire_disconnected(now_ms));
+        effects.extend(self.check_slow_start(now_ms));
         effects.extend(self.check_stalls(now_ms));
         effects.extend(self.follow_slowest(now_ms));
         effects.extend(self.flush_progress(now_ms));
@@ -254,97 +300,84 @@ impl Room {
         self.leave(now_ms, pid)
     }
 
-    /// Whether `pid` may make one more change now ([`CHANGE_BURST`]).
-    fn take_change(&mut self, now_ms: u64, pid: ParticipantId) -> bool {
-        self.member_mut(pid).is_some_and(|m| m.change_rate.try_take(now_ms))
+    /// Handle a room-level message from `pid`.
+    pub fn command(&mut self, now_ms: u64, pid: ParticipantId, msg: ClientMsg) -> Vec<Effect> {
+        match msg {
+            ClientMsg::Command { req_id, action } => match self.admit(now_ms, pid, &action) {
+                Ok(()) => self.act(now_ms, pid, req_id, action),
+                Err(code) => self.denied(pid, req_id, code),
+            },
+            ClientMsg::Report(report) => self.report(now_ms, pid, report),
+            ClientMsg::Ping { telemetry: Some(telemetry), .. } => self.telemetry(pid, telemetry),
+            // Over the limit, chat is dropped: the app shows only what the room has.
+            ClientMsg::Chat { text } => {
+                if self.member_mut(pid).is_some_and(|m| m.chat_rate.try_take(now_ms)) {
+                    self.chat(pid, text)
+                } else {
+                    Vec::new()
+                }
+            }
+            // The connection's own business.
+            ClientMsg::Hello { .. } | ClientMsg::Ping { .. } | ClientMsg::Bye => Vec::new(),
+        }
     }
 
-    /// Handle a room-level client request from `pid`.
-    pub fn command(&mut self, now_ms: u64, pid: ParticipantId, msg: ClientMsg) -> Vec<Effect> {
-        use ClientMsg::*;
-        let change = matches!(
-            msg,
-            PlaylistAdd { .. }
-                | PlaylistRemove { .. }
-                | PlaylistMove { .. }
-                | PlaylistSelect { .. }
-                | PlaylistShuffle { .. }
-                | SetWatched { .. }
-                | SetRepeat { .. }
-                | SetReady { .. }
-        );
-        if change && !self.take_change(now_ms, pid) {
-            return match msg.req_id() {
-                Some(req_id) => self.denied(pid, req_id, ErrorCode::TooManyRequests),
-                // Ready flipped too often: the app shows the room's own value anyway.
-                None => Vec::new(),
-            };
-        }
-        if let Play { req_id, .. }
-        | Pause { req_id, .. }
-        | Seek { req_id, .. }
-        | SetSpeed { req_id, .. } = msg
-            && !self.member_mut(pid).is_some_and(|m| m.playback_rate.try_take(now_ms))
-        {
-            return self.denied(pid, req_id, ErrorCode::TooManyRequests);
-        }
-        match msg {
-            ClientMsg::Play { req_id, position_ms } => {
+    /// Do what `pid` asked for and may ask for.
+    fn act(
+        &mut self,
+        now_ms: u64,
+        pid: ParticipantId,
+        req_id: ReqId,
+        action: Action,
+    ) -> Vec<Effect> {
+        match action {
+            Action::Play { position_ms } => {
                 self.playback_command(now_ms, pid, req_id, PlaybackCmd::Play(position_ms))
             }
-            ClientMsg::Pause { req_id, position_ms } => {
+            Action::Pause { position_ms } => {
                 self.playback_command(now_ms, pid, req_id, PlaybackCmd::Pause(position_ms))
             }
-            ClientMsg::Seek { req_id, position_ms } => {
+            Action::Seek { position_ms } => {
                 self.playback_command(now_ms, pid, req_id, PlaybackCmd::Seek(position_ms))
             }
-            ClientMsg::SetSpeed { req_id, speed } => {
+            Action::SetSpeed { speed } => {
                 self.playback_command(now_ms, pid, req_id, PlaybackCmd::SetSpeed(speed))
             }
-            ClientMsg::PlaylistAdd { req_id, sources, after } => {
+            Action::PlaylistAdd { sources, after } => {
                 self.playlist_add(now_ms, pid, req_id, sources, after)
             }
-            ClientMsg::PlaylistRemove { req_id, item_id } => {
+            Action::PlaylistRemove { item_id } => {
                 self.playlist_remove(now_ms, pid, req_id, item_id)
             }
-            ClientMsg::PlaylistMove { req_id, item_id, after } => {
+            Action::PlaylistMove { item_id, after } => {
                 self.playlist_move(pid, req_id, item_id, after)
             }
-            ClientMsg::PlaylistSelect { req_id, item_id } => {
+            Action::PlaylistSelect { item_id } => {
                 self.playlist_select(now_ms, pid, req_id, item_id)
             }
-            ClientMsg::PlaylistShuffle { req_id } => self.playlist_shuffle(now_ms, pid, req_id),
-            ClientMsg::SetWatched { req_id, item_id, watched } => {
+            Action::PlaylistShuffle => self.playlist_shuffle(now_ms, pid),
+            Action::SetWatched { item_id, watched } => {
                 self.set_watched(pid, req_id, item_id, watched)
             }
-            ClientMsg::SetRepeat { req_id, repeat } => self.set_repeat(pid, req_id, repeat),
-            ClientMsg::SetStatus { item_id, status } => {
-                self.set_status(now_ms, pid, item_id, status)
+            Action::SetRepeat { repeat } => self.set_repeat(pid, repeat),
+            Action::StartWithoutWaiting => self.start_without_waiting(now_ms, pid, req_id),
+            Action::SetWait { participant_id, wait } => {
+                self.set_wait(now_ms, pid, req_id, participant_id, wait)
             }
-            ClientMsg::Progress { item_id, delivery, drift_ms } => {
-                self.progress(pid, item_id, delivery, drift_ms)
-            }
-            ClientMsg::StartWithoutWaiting { req_id } => {
-                self.start_without_waiting(now_ms, pid, req_id)
-            }
-            ClientMsg::ItemEnded { item_id } => self.item_ended(now_ms, pid, item_id),
-            ClientMsg::Chat { text } => self.chat(now_ms, pid, text),
-            ClientMsg::SetControlMode { req_id, mode } => self.set_control_mode(pid, req_id, mode),
-            ClientMsg::SetLagPolicy { req_id, policy } => self.set_lag_policy(pid, req_id, policy),
-            ClientMsg::SetReadyCheck { req_id, on } => {
-                self.set_ready_check(now_ms, pid, req_id, on)
-            }
-            ClientMsg::SetReady { ready } => self.set_ready(now_ms, pid, ready),
-            ClientMsg::SetCanControl { req_id, participant_id, allowed } => {
+            Action::SetControlMode { mode } => self.set_control_mode(pid, mode),
+            Action::SetLagPolicy { policy } => self.set_lag_policy(pid, policy),
+            Action::SetReadyCheck { on } => self.set_ready_check(now_ms, pid, on),
+            Action::SetCanControl { participant_id, allowed } => {
                 self.set_can_control(pid, req_id, participant_id, allowed)
             }
-            ClientMsg::Kick { req_id, participant_id } => {
-                self.kick(now_ms, pid, req_id, participant_id)
+            Action::Kick { participant_id } => self.kick(now_ms, pid, req_id, participant_id),
+            // The hub carries these out: they are about the server, not the room.
+            Action::RotateInvite
+            | Action::RescanLibrary
+            | Action::AddMediaFolder { .. }
+            | Action::RemoveMediaFolder { .. } => {
+                self.denied(pid, req_id, ErrorCode::InvalidRequest)
             }
-            other => match other.req_id() {
-                Some(req_id) => self.denied(pid, req_id, ErrorCode::InvalidRequest),
-                None => Vec::new(),
-            },
         }
     }
 
@@ -352,18 +385,26 @@ impl Room {
     pub fn denied(&self, pid: ParticipantId, req_id: ReqId, code: ErrorCode) -> Vec<Effect> {
         vec![
             Effect::Send { to: pid, msg: ServerMsg::Denied { req_id, code } },
-            Effect::Send { to: pid, msg: ServerMsg::Playback(self.playback.clone()) },
+            Effect::Send { to: pid, msg: ServerMsg::Playback(self.playback()) },
             Effect::Send { to: pid, msg: ServerMsg::Room(self.state()) },
         ]
     }
 
-    /// Participants who can block the room: connected, player open, not failed.
-    fn active_ids(&self) -> Vec<ParticipantId> {
-        self.members.iter().map(|m| m.info.id).filter(|pid| self.is_active(*pid)).collect()
+    /// Participants who can block the room: see [`sppy_proto::Participant::takes_part`].
+    fn counted(&self) -> Vec<ParticipantId> {
+        self.members.iter().map(|m| m.info.id).filter(|pid| self.counts(*pid)).collect()
     }
 
-    fn is_active(&self, pid: ParticipantId) -> bool {
+    /// Whether the room reckons with `pid` when it decides anything: whom a start or a stall
+    /// waits for, whom it goes back for, who must have reached the end.
+    fn counts(&self, pid: ParticipantId) -> bool {
         self.member(pid).is_some_and(|m| m.info.takes_part())
+    }
+
+    /// Whether an item is watched, but only by those the room was told not to wait for: then
+    /// nothing holds it up. With every player closed it does wait, for one to open.
+    fn only_unwaited_watch(&self) -> bool {
+        self.counted().is_empty() && self.members.iter().any(|m| m.info.is_watching())
     }
 
     /// Every change of the playback state goes through here. Drift measured against the old
@@ -378,9 +419,13 @@ impl Room {
     /// Hook for per-item state that must reset on item change (extended later).
     fn on_item_changed(&mut self) {
         self.stalled_since.clear();
+        self.forget_delays();
         self.progress.clear();
         self.progress_dirty = false;
-        self.ended.clear();
+        for m in &mut self.members {
+            m.ended_at = None;
+            m.pending_report = None;
+        }
     }
 
     /// The current item's duration as the server read it from the file, if it could.
@@ -392,7 +437,7 @@ impl Room {
     }
 
     fn current_item(&self) -> Option<&Item> {
-        let id = self.playback.item_id?;
+        let id = self.item_id?;
         self.playlist.iter().find(|i| i.item_id == id)
     }
 
@@ -413,7 +458,7 @@ impl Room {
                 session_token: m.session_token.clone(),
                 room: self.state(),
                 playlist: self.playlist.clone(),
-                playback: self.playback.clone(),
+                playback: self.playback(),
                 chat_history: self.chat.iter().cloned().collect(),
                 motd: self.config.motd.clone(),
             }),
@@ -446,7 +491,7 @@ impl Room {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_set_status(&mut self, pid: ParticipantId, status: sppy_proto::MediaStatus) {
+    pub(crate) fn test_set_status(&mut self, pid: ParticipantId, status: sppy_proto::PlayerReport) {
         self.member_mut(pid).unwrap().info.status = status;
     }
 
@@ -456,6 +501,8 @@ impl Room {
     }
 }
 
+#[cfg(test)]
+mod random_tests;
 #[cfg(test)]
 mod tests;
 

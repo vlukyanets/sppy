@@ -144,11 +144,16 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
                 }
                 match frame {
                 Some(Ok(Message::Text(t))) => match decode_client(t.as_str()) {
-                    Ok(ClientMsg::Ping { client_time_ms }) => {
+                    Ok(ClientMsg::Ping { client_time_ms, telemetry }) => {
                         deadline = Instant::now() + ping_timeout;
                         let pong = ServerMsg::Pong { client_time_ms, server_time_ms: state.clock.now_ms() };
                         if !send_within(&mut sink, &pong, ping_timeout).await {
                             break;
+                        }
+                        // After the answer: the client measures the clock by it.
+                        if telemetry.is_some() {
+                            let msg = ClientMsg::Ping { client_time_ms, telemetry };
+                            let _ = state.hub.send(HubInput::Msg { seat, msg });
                         }
                     }
                     Ok(ClientMsg::Bye) => {

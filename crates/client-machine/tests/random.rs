@@ -66,8 +66,17 @@ fn some_playback(rng: &mut Rng, now: u64) -> PlaybackState {
     let item = if rng.below(5) == 0 { None } else { Some(some_item(rng).0) };
     let mut p =
         playback(item, rng.below(120_000), now.saturating_sub(rng.below(3_000)), rng.chance());
-    if rng.below(4) == 0 {
-        p.hold = Some(Hold { reason: HoldReason::ItemStart, waiting_for: vec![OTHER] });
+    if let Some(id) = p.item_id {
+        // The same item may start again.
+        p.run = RunId(id.0 * 10 + rng.below(2));
+    }
+    if p.item_id.is_some() && rng.below(4) == 0 {
+        let then_play = p.wants_to_play();
+        p.stage = Stage::Waiting(Wait {
+            reason: WaitReason::ItemStart,
+            waiting_for: vec![OTHER],
+            then_play,
+        });
     }
     p
 }
@@ -124,9 +133,10 @@ impl Reached {
                     self.corrections += 1
                 }
                 Effect::Download { priority: Priority::Current, .. } => self.current_downloads += 1,
-                Effect::Send(ClientMsg::Pause { .. } | ClientMsg::Seek { .. }) => {
-                    self.room_requests += 1
-                }
+                Effect::Send(
+                    ClientMsg::Command { action: Action::Pause { .. }, .. }
+                    | ClientMsg::Command { action: Action::Seek { .. }, .. },
+                ) => self.room_requests += 1,
                 _ => {}
             }
         }
@@ -147,6 +157,8 @@ struct World {
     connection: u64,
     /// Files being downloaded for the current item.
     current_downloads: HashSet<FileId>,
+    /// The last report on this connection.
+    last_report: Option<Report>,
     /// Answers the drivers owe the machine.
     pending: Vec<Input>,
     /// Downloads take long: their ends come seldom.
@@ -319,6 +331,9 @@ fn next_input(rng: &mut Rng, h: &mut Harness, w: &mut World) -> Input {
 /// What must hold after every step; `Err` says what broke.
 fn check(h: &Harness, w: &mut World, input: &Input, effects: &[Effect]) -> Result<(), String> {
     let snap = h.snap();
+    if matches!(input, Input::Conn(ConnInput::Connected { .. })) {
+        w.last_report = None;
+    }
     for e in effects {
         match e {
             // (a) the current item's download is one file at a time: a new one only after
@@ -336,14 +351,19 @@ fn check(h: &Harness, w: &mut World, input: &Input, effects: &[Effect]) -> Resul
             Effect::Player(cmd) if !snap.player_open => {
                 return Err(format!("{cmd:?} to a player that is not open"));
             }
-            // (d) statuses are about the item the room plays.
-            Effect::Send(ClientMsg::SetStatus { item_id, status }) => {
-                let current = snap.playback.as_ref().and_then(|p| p.item_id);
-                if Some(*item_id) != current && *status != MediaStatus::PlayerClosed {
-                    return Err(format!(
-                        "status {status:?} of {item_id:?}, the room plays {current:?}"
-                    ));
+            // (d) a report is about the run the room is in, and says something new.
+            Effect::Send(ClientMsg::Report(report)) => {
+                let run = snap.playback.as_ref().map(|p| p.run);
+                if Some(report.run) != run {
+                    return Err(format!("{report:?}, the room is in {run:?}"));
                 }
+                if w.last_report.replace(report.clone()).as_ref() == Some(report) {
+                    return Err(format!("said twice: {report:?}"));
+                }
+            }
+            // ... and so is what the pings tell.
+            Effect::Telemetry(Some(t)) if snap.playback.as_ref().map(|p| p.run) != Some(t.run) => {
+                return Err(format!("{t:?} in another run"));
             }
             _ => {}
         }

@@ -84,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
             _ = tokio::signal::ctrl_c() => break,
             ev = events.recv() => if let Ok(UiEvent::Notice(t) | UiEvent::Error(t)) = ev { println!("· {t}") },
             _ = tick.tick() => {
-                let ready = a.state.borrow().playback.as_ref().is_some_and(|p| p.item_id.is_some() && p.hold.is_none());
+                let ready = a.state.borrow().playback.as_ref().is_some_and(|p| p.item_id.is_some() && p.wait().is_none());
                 if ready && !started.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     a.commands.send(UiCommand::Play)?;
                 }

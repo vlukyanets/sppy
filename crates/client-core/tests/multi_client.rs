@@ -186,7 +186,7 @@ async fn with_the_ready_check_the_start_waits_for_everyone_to_press_ready() {
     a.send(UiCommand::Play);
     eventually("both loaded", 5, || {
         snap(&a.handle).room.is_some_and(|r| {
-            r.participants.iter().all(|p| matches!(p.status, sppy_proto::MediaStatus::Ready { .. }))
+            r.participants.iter().all(|p| matches!(p.status, sppy_proto::PlayerReport::Ready))
         })
     })
     .await;
@@ -219,7 +219,7 @@ async fn a_participant_without_a_player_does_not_hold_up_the_start() {
         snap(&a.handle).room.is_some_and(|r| {
             r.participants
                 .iter()
-                .any(|p| p.nickname == "bob" && p.status == sppy_proto::MediaStatus::PlayerClosed)
+                .any(|p| p.nickname == "bob" && p.status == sppy_proto::PlayerReport::Closed)
         })
     })
     .await;

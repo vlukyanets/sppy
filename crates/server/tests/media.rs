@@ -150,11 +150,13 @@ async fn the_join_brings_the_library_tree_and_items_get_metadata() {
     assert!(
         matches!(&children[0], LibraryNode::File { name, subtitles, .. } if name == "Movie.mkv" && subtitles.len() == 1)
     );
-    h.send(ClientMsg::PlaylistAdd {
-        req_id: 1,
-        sources: vec![Source::File { file_id: movie_id(&server, &media) }],
-        after: None,
-    })
+    h.send(ClientMsg::command(
+        1,
+        Action::PlaylistAdd {
+            sources: vec![Source::File { file_id: movie_id(&server, &media) }],
+            after: None,
+        },
+    ))
     .await;
     // The fingerprint is hashed in the background: it comes with the add or shortly after.
     let ServerMsg::Playlist { items } = h
@@ -179,11 +181,11 @@ async fn rescan_by_host_finds_new_files_guest_denied() {
     let (mut g, _) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    g.send(ClientMsg::RescanLibrary { req_id: 9 }).await;
+    g.send(ClientMsg::command(9, Action::RescanLibrary)).await;
     let m = g.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
     assert_eq!(m, ServerMsg::Denied { req_id: 9, code: ErrorCode::NotHost });
     std::fs::write(media.path().join("New.mp4"), b"new").unwrap();
-    h.send(ClientMsg::RescanLibrary { req_id: 1 }).await;
+    h.send(ClientMsg::command(1, Action::RescanLibrary)).await;
     let found = |m: &ServerMsg| match m {
         ServerMsg::Library { roots } => {
             matches!(&roots[0], LibraryNode::Dir { children, .. } if children.len() == 2)
@@ -289,7 +291,7 @@ async fn a_kick_ends_a_download_under_way() {
     let mut body = res.bytes_stream();
     let mut got = body.next().await.unwrap().unwrap().len() as u64;
 
-    host.send(ClientMsg::Kick { req_id: 1, participant_id: w.participant_id }).await;
+    host.send(ClientMsg::command(1, Action::Kick { participant_id: w.participant_id })).await;
     host.recv_until(|m| {
         matches!(m, ServerMsg::Room(r) if r.participants.iter().all(|p| p.id != w.participant_id))
     })
@@ -327,7 +329,7 @@ async fn a_comeback_does_not_end_a_download_under_way() {
     let back = Auth::Resume { session_token: w.session_token.clone() };
     let (mut new, _) = TestClient::join(server.local_addr, back, "g").await;
     // Speaking with the new token ends the old one.
-    new.send(ClientMsg::Ping { client_time_ms: 0 }).await;
+    new.send(ClientMsg::ping(0)).await;
     new.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await;
     let refused = https().get(&url).bearer_auth(&w.session_token).send().await.unwrap();
     assert_eq!(refused.status(), 401);

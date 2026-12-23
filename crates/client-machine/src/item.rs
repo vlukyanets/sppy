@@ -6,9 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sppy_player_types::{MediaSource, PlayerCmd};
-use sppy_proto::{
-    ClientMsg, Delivery, FileId, Fingerprint, Item, ItemId, MediaStatus, Source, Subtitle,
-};
+use sppy_proto::{Delivery, FileId, Fingerprint, Item, ItemId, Source, Subtitle};
 
 use crate::ClientMachine;
 use crate::api::{DeliveryMode, LinkQuestion, UiEvent};
@@ -18,8 +16,22 @@ use crate::media::{
     order_subtitles, stream_source, subtitle_url,
 };
 
+/// How far my player is with the current item.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Phase {
+    /// Not in the player's hands yet.
+    Preparing(Step),
+    /// The player was told to open it.
+    Opening(Media),
+    /// The player has it open and goes where the room is.
+    Following(Media),
+    /// It will not play here.
+    Unable { message: String },
+}
+
+/// What has to happen before the player can open an item.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Step {
     /// Asked the drivers what this machine has of it.
     Locating,
     /// Its fingerprint or the scan of my folders is still missing: it may be here.
@@ -32,12 +44,20 @@ pub(crate) enum Phase {
     },
     /// VobSub pairs must be on disk before the player opens the item.
     FetchingSubtitles,
-    Downloading,
-    /// The player was told to open it.
-    Loading(Media),
-    /// The player has it open.
-    Loaded(Media),
-    Failed,
+    Downloading {
+        bytes: u64,
+        total: u64,
+    },
+}
+
+/// Whether the player has enough ahead to play on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reserve {
+    /// Not since it opened the item.
+    Filling,
+    Full,
+    /// It had enough, and ran out of it.
+    RanOut,
 }
 
 /// What the player has and reports.
@@ -45,6 +65,7 @@ pub(crate) enum Phase {
 pub(crate) struct Media {
     pub delivery: Delivery,
     pub buffering: bool,
+    pub reserve: Reserve,
     pub cache_ms: u64,
     pub cache_eof: bool,
     pub duration_ms: Option<u64>,
@@ -54,8 +75,13 @@ pub(crate) struct Media {
     pub pos_at_ms: u64,
     pub paused: bool,
     pub speed: f64,
-    /// When the drift was last sent with the delivery.
-    pub last_drift_report_ms: u64,
+    /// The position it last reported before it reached the end, while it stands there.
+    pub ended_at: Option<u64>,
+    /// How far from the room it played when that was last measured, if the room has not
+    /// started, stopped or jumped since, nor has the player been sent after it.
+    pub drift_ms: Option<i64>,
+    /// When that was.
+    pub drift_at_ms: u64,
     /// A jump we did not cause (probably its user seeking): corrections wait until then.
     pub foreign_jump_until: u64,
 }
@@ -65,6 +91,7 @@ impl Media {
         Media {
             delivery,
             buffering: false,
+            reserve: Reserve::Filling,
             cache_ms: 0,
             cache_eof: false,
             duration_ms: None,
@@ -73,7 +100,9 @@ impl Media {
             pos_at_ms: 0,
             paused: true,
             speed: 1.0,
-            last_drift_report_ms: 0,
+            ended_at: None,
+            drift_ms: None,
+            drift_at_ms: 0,
             foreign_jump_until: 0,
         }
     }
@@ -88,8 +117,6 @@ impl Media {
 pub(crate) struct Current {
     pub id: ItemId,
     pub phase: Phase,
-    /// What the room was (or is to be) told about it.
-    pub status: MediaStatus,
     file_id: Option<FileId>,
     /// Its subtitles in the order the player gets them: preferred language first.
     subtitles: Vec<Subtitle>,
@@ -103,7 +130,7 @@ pub(crate) struct Items {
     overrides: HashMap<ItemId, PathBuf>,
     allowed_links: HashSet<ItemId>,
     /// Items whose download failed: streamed instead.
-    stream_fallback: HashSet<ItemId>,
+    pub stream_fallback: HashSet<ItemId>,
     /// Items whose VobSub pairs were fetched (or could not be) once already.
     subtitles_tried: HashSet<ItemId>,
 }
@@ -139,24 +166,9 @@ impl ClientMachine {
         self.items.current.as_ref().is_some_and(|c| c.id == id)
     }
 
-    pub(crate) fn send_status(&mut self) {
-        if let Some(c) = &self.items.current {
-            let msg = ClientMsg::SetStatus { item_id: c.id, status: c.status.clone() };
-            self.send(msg);
-        }
-    }
-
-    pub(crate) fn set_status(&mut self, status: MediaStatus) {
-        if let Some(c) = &mut self.items.current {
-            c.status = status;
-        }
-        self.send_status();
-    }
-
     /// Load the room's current item if the player has something else.
     pub(crate) fn apply_playback(&mut self) {
         if !self.player.is_open() {
-            self.tell_no_player();
             return;
         }
         let wanted = self.current_item_id();
@@ -172,7 +184,7 @@ impl ClientMachine {
     /// The current item is left: what was under way for it stops.
     fn leave_current(&mut self) {
         if let Some(c) = self.items.current.take()
-            && c.phase == Phase::Downloading
+            && matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
             && let Some(file_id) = c.file_id
         {
             // The `.part` stays for later.
@@ -205,13 +217,6 @@ impl ClientMachine {
     }
 
     pub(crate) fn items_on_joined(&mut self) {
-        if !self.player.is_open() {
-            return;
-        }
-        // A fresh participant on the server starts as Loading: tell it where I am.
-        if self.items.current.is_some() && self.loaded_item() == self.current_item_id() {
-            self.send_status();
-        }
         self.apply_playback();
     }
 
@@ -235,8 +240,8 @@ impl ClientMachine {
         let Some(c) = &self.items.current else { return };
         let id = c.id;
         match c.phase {
-            Phase::Identifying { .. } => self.resolve(id),
-            Phase::Downloading => {
+            Phase::Preparing(Step::Identifying { .. }) => self.resolve(id),
+            Phase::Preparing(Step::Downloading { .. }) => {
                 let Some(item) = self.conn.item(id).cloned() else { return };
                 if item.fingerprint.is_some() {
                     let request = self.locate_request(&item);
@@ -270,8 +275,7 @@ impl ClientMachine {
         let subtitles = order_subtitles(&item.subtitles, &self.settings.languages.subtitles);
         self.items.current = Some(Current {
             id,
-            phase: Phase::Locating,
-            status: MediaStatus::Loading,
+            phase: Phase::Preparing(Step::Locating),
             file_id: file_id.clone(),
             subtitles,
         });
@@ -285,12 +289,7 @@ impl ClientMachine {
                 if !self.items.overrides.contains_key(&id)
                     && let Some(since_ms) = self.identifying_since(&item, previous.as_ref())
                 {
-                    let was =
-                        previous.is_some_and(|p| matches!(p.phase, Phase::Identifying { .. }));
-                    self.set_phase(Phase::Identifying { since_ms });
-                    if !was {
-                        self.send_status();
-                    }
+                    self.set_phase(Phase::Preparing(Step::Identifying { since_ms }));
                     return;
                 }
                 let request = self.locate_request(&item);
@@ -339,7 +338,7 @@ impl ClientMachine {
         let unknown = item.fingerprint.is_none() || self.local.indexed_files.is_none();
         let have_files = self.local.indexed_files != Some(0);
         let since_ms = match previous.map(|p| &p.phase) {
-            Some(Phase::Identifying { since_ms }) => *since_ms,
+            Some(Phase::Preparing(Step::Identifying { since_ms })) => *since_ms,
             _ => self.now,
         };
         let waited = self.now.saturating_sub(since_ms);
@@ -370,8 +369,8 @@ impl ClientMachine {
             return;
         }
         match c.phase {
-            Phase::Locating => self.located(found),
-            Phase::Downloading => {
+            Phase::Preparing(Step::Locating) => self.located(found),
+            Phase::Preparing(Step::Downloading { .. }) => {
                 let Some(path) = self.items.overrides.get(&id).cloned().or(found.local.clone())
                 else {
                     return;
@@ -410,7 +409,7 @@ impl ClientMachine {
                 .collect();
             if !missing.is_empty() {
                 // The item starts when they are here (or could not be fetched).
-                self.set_phase(Phase::FetchingSubtitles);
+                self.set_phase(Phase::Preparing(Step::FetchingSubtitles));
                 self.out.push(Effect::FetchSubtitles {
                     item_id: c.id,
                     files: missing,
@@ -502,54 +501,47 @@ impl ClientMachine {
     }
 
     fn start_download(&mut self, job: DownloadJob) {
-        let Some(id) = self.loaded_item() else { return };
-        let total = job.total_hint.unwrap_or(0);
-        self.set_phase(Phase::Downloading);
-        self.set_status(MediaStatus::Loading);
-        self.send(ClientMsg::Progress {
-            item_id: id,
-            delivery: Delivery::Download { bytes: 0, total },
-            drift_ms: None,
-        });
+        if self.loaded_item().is_none() {
+            return;
+        }
+        self.set_phase(Phase::Preparing(Step::Downloading {
+            bytes: 0,
+            total: job.total_hint.unwrap_or(0),
+        }));
         self.osd("Downloading…");
         self.out.push(Effect::Download { job, priority: Priority::Current });
     }
 
     /// Hand the media to the player.
     fn load(&mut self, media: MediaSource, subtitles: Vec<MediaSource>, delivery: Delivery) {
-        let Some(id) = self.loaded_item() else { return };
+        if self.loaded_item().is_none() {
+            return;
+        }
         let local = delivery == Delivery::Local;
-        self.set_phase(Phase::Loading(Media::new(delivery.clone())));
+        self.set_phase(Phase::Opening(Media::new(delivery)));
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
         self.player_cmd(PlayerCmd::Load { media, subtitles });
-        self.set_status(MediaStatus::Loading);
-        self.send(ClientMsg::Progress { item_id: id, delivery, drift_ms: None });
         if local {
             self.maybe_prefetch();
         }
     }
 
     pub(crate) fn fail(&mut self, message: String) {
-        self.set_phase(Phase::Failed);
-        self.set_status(MediaStatus::Failed { message });
+        self.set_phase(Phase::Unable { message });
     }
 
     pub(crate) fn on_download(&mut self, ev: DownloadInput) {
         let downloading = |c: &Current, f: &FileId| {
-            c.phase == Phase::Downloading && c.file_id.as_ref() == Some(f)
+            matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
+                && c.file_id.as_ref() == Some(f)
         };
         match ev {
             DownloadInput::Progress { file_id, bytes, total } => {
-                if let Some(c) = &self.items.current
+                if let Some(c) = &mut self.items.current
                     && downloading(c, &file_id)
                 {
-                    let item_id = c.id;
-                    self.send(ClientMsg::Progress {
-                        item_id,
-                        delivery: Delivery::Download { bytes, total },
-                        drift_ms: None,
-                    });
+                    c.phase = Phase::Preparing(Step::Downloading { bytes, total });
                 }
             }
             DownloadInput::Done { file_id } => {
@@ -576,11 +568,10 @@ impl ClientMachine {
     }
 
     pub(crate) fn on_subtitles_fetched(&mut self, id: ItemId) {
-        let fetching = self
-            .items
-            .current
-            .as_ref()
-            .is_some_and(|c| c.id == id && c.phase == Phase::FetchingSubtitles);
+        let fetching =
+            self.items.current.as_ref().is_some_and(|c| {
+                c.id == id && c.phase == Phase::Preparing(Step::FetchingSubtitles)
+            });
         if fetching {
             self.items.subtitles_tried.insert(id);
             self.resolve(id);
@@ -630,14 +621,13 @@ impl ClientMachine {
     }
 
     fn ask_link(&mut self, site: String) {
-        self.set_phase(Phase::AskingLink { site: site.clone() });
-        self.set_status(MediaStatus::Loading);
+        self.set_phase(Phase::Preparing(Step::AskingLink { site: site.clone() }));
         self.osd(&format!("A link to {site}: open it from the sppy window"));
     }
 
     pub(crate) fn link_question(&self) -> Option<LinkQuestion> {
         let c = self.items.current.as_ref()?;
-        let Phase::AskingLink { site } = &c.phase else { return None };
+        let Phase::Preparing(Step::AskingLink { site }) = &c.phase else { return None };
         let added_by = self
             .conn
             .item(c.id)
@@ -649,7 +639,7 @@ impl ClientMachine {
     /// The link asked about may be opened now: resolve the current item again.
     fn reload_asked_link(&mut self) {
         let Some(c) = &self.items.current else { return };
-        if !matches!(c.phase, Phase::AskingLink { .. }) {
+        if !matches!(c.phase, Phase::Preparing(Step::AskingLink { .. })) {
             return;
         }
         let id = c.id;
@@ -675,7 +665,7 @@ impl ClientMachine {
         if c.id != id {
             return;
         }
-        if let Phase::AskingLink { site } = &c.phase {
+        if let Phase::Preparing(Step::AskingLink { site }) = &c.phase {
             let message = format!("Skipped the link to {site}");
             self.fail(message);
         }
@@ -683,7 +673,11 @@ impl ClientMachine {
 
     /// Gives up waiting for a fingerprint once the time is up.
     pub(crate) fn items_on_tick(&mut self) {
-        if self.items.current.as_ref().is_some_and(|c| matches!(c.phase, Phase::Identifying { .. }))
+        if self
+            .items
+            .current
+            .as_ref()
+            .is_some_and(|c| matches!(c.phase, Phase::Preparing(Step::Identifying { .. })))
         {
             self.recheck_local();
         }

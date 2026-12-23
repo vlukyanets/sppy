@@ -1,0 +1,14 @@
+---
+source: crates/proto/tests/golden.rs
+expression: msg
+---
+{
+  "type": "Event",
+  "kind": "Notice",
+  "actor": 1,
+  "action": {
+    "kind": "WaitChanged",
+    "participant_id": 2,
+    "wait": false
+  }
+}

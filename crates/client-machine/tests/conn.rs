@@ -2,7 +2,7 @@
 
 mod support;
 
-use sppy_client_machine::api::{AuthToken, ConnState, UiCommand, UiEvent};
+use sppy_client_machine::api::{AuthToken, ConnState, DelayHint, UiCommand, UiEvent};
 use sppy_client_machine::io::{ConnInput, Effect, Input};
 use sppy_proto::*;
 use support::*;
@@ -87,10 +87,10 @@ fn requests_carry_increasing_req_ids() {
     assert_eq!(
         msgs,
         [
-            ClientMsg::Play { req_id: 1, position_ms: None },
-            ClientMsg::Pause { req_id: 2, position_ms: None },
-            ClientMsg::SetSpeed { req_id: 3, speed: 1.5 },
-            ClientMsg::PlaylistAdd { req_id: 4, sources: vec![], after: None },
+            ClientMsg::command(1, Action::Play { position_ms: None }),
+            ClientMsg::command(2, Action::Pause { position_ms: None }),
+            ClientMsg::command(3, Action::SetSpeed { speed: 1.5 }),
+            ClientMsg::command(4, Action::PlaylistAdd { sources: vec![], after: None }),
         ]
     );
 }
@@ -122,7 +122,8 @@ fn a_denied_request_is_shown() {
     h.connected(empty_welcome());
     let effects = h.msg(ServerMsg::Denied { req_id: 1, code: ErrorCode::NotPermitted });
     assert!(
-        emitted(&effects).contains(&UiEvent::Error("No permission to control playback".into()))
+        emitted(&effects)
+            .contains(&UiEvent::Error("Only those who control the room can do that".into()))
     );
 }
 
@@ -257,4 +258,80 @@ fn the_snapshot_offset_follows_the_clock_input() {
     h.connected(empty_welcome());
     h.input(Input::Clock(Some(250)));
     assert_eq!(h.snap().server_offset_ms, Some(250));
+}
+
+#[test]
+fn the_delay_hint_goes_away() {
+    let hinted = || {
+        let mut h = Harness::new();
+        h.connected(welcome(vec![file_item(1, None)], playback(Some(1), 0, 1_000, false)));
+        assert_eq!(h.snap().delay_hint, None);
+        h.msg(ServerMsg::Event(Event::Notice {
+            actor: None,
+            action: NoticeAction::KeepsDelaying { participant_id: OTHER },
+        }));
+        let hint = DelayHint { participant_id: OTHER, nickname: "bob".into() };
+        assert_eq!(h.snap().delay_hint, Some(hint));
+        h
+    };
+    let mut h = hinted();
+    let mut again = playback(Some(1), 0, 2_000, false);
+    h.msg(ServerMsg::Playback(PlaybackState { position_ms: 5_000, ..again.clone() }));
+    assert!(h.snap().delay_hint.is_some(), "the same run");
+    again.run = RunId(7);
+    h.msg(ServerMsg::Playback(again));
+    assert_eq!(h.snap().delay_hint, None, "another run");
+
+    let mut h = hinted();
+    let mut unwaited = room();
+    unwaited.participants[1].waited_for = false;
+    h.msg(ServerMsg::Room(unwaited));
+    h.msg(ServerMsg::Room(room()));
+    assert_eq!(h.snap().delay_hint, None, "no longer waited for");
+
+    let mut h = hinted();
+    h.ui(UiCommand::DismissDelayHint);
+    assert_eq!(h.snap().delay_hint, None, "dismissed");
+
+    let mut h = hinted();
+    h.msg(ServerMsg::Room(RoomState { control_mode: ControlMode::HostOnly, ..room() }));
+    assert_eq!(h.snap().delay_hint, None, "nothing I could do");
+}
+
+fn keeps_delaying(h: &mut Harness, participant_id: ParticipantId) {
+    h.msg(ServerMsg::Event(Event::Notice {
+        actor: None,
+        action: NoticeAction::KeepsDelaying { participant_id },
+    }));
+}
+
+/// After a restart of the server, ids and runs start anew: the same ones mean others.
+#[test]
+fn a_new_join_forgets_the_delay_hint() {
+    let mut h = Harness::new();
+    let item = || vec![file_item(1, None)];
+    h.connected(welcome(item(), playback(Some(1), 0, 1_000, false)));
+    keeps_delaying(&mut h, OTHER);
+    for (resumed, shown) in [(true, true), (false, false)] {
+        h.conn(ConnInput::Disconnected { reason: "x".into() });
+        let welcome = welcome(item(), playback(Some(1), 0, 1_000, false));
+        h.conn(ConnInput::Connected { welcome, resumed });
+        assert_eq!(h.snap().delay_hint.is_some(), shown, "resumed: {resumed}");
+    }
+}
+
+#[test]
+fn delay_hints_come_one_after_the_other() {
+    let mut h = Harness::new();
+    let mut w = welcome(vec![file_item(1, None)], playback(Some(1), 0, 1_000, false));
+    let third = ParticipantId(77);
+    w.room.participants.push(participant(third, "carol", false));
+    h.connected(w);
+    keeps_delaying(&mut h, OTHER);
+    keeps_delaying(&mut h, third);
+    for name in ["bob", "carol"] {
+        assert_eq!(h.snap().delay_hint.map(|d| d.nickname), Some(name.into()));
+        h.ui(UiCommand::DismissDelayHint);
+    }
+    assert_eq!(h.snap().delay_hint, None);
 }

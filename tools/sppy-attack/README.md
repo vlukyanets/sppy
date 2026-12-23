@@ -44,13 +44,16 @@ weakness, and with 2 if any could not run (the room full, say). One at a time: `
 | `titles` | a 5000-character title with a line break and invisible characters, 50 ever longer lengths, a title for a library file | one plain line of 200 characters, one change reaches the others, a file's title reaches no one |
 | `seek-storm` | a guest seeking, pausing and playing as fast as it can | the others' players are moved a few times, not once per command |
 | `big-playlist` | a playlist of the longest links up to its size limit, moved again and again, while one participant stops reading | refused past 1 MiB, moves limited, the non-reader let go |
+| `delays` | a guest whose player stalls again and again; then the room is told not to wait for them | the room waits, then goes on and is not held up again |
+| `old-run` | reports about an earlier start of the item, or one that never was | they change nothing |
+| `report-flood` | a guest's player reporting something new as fast as the connection may | the others get the room at most four times a second |
 | `frames` | WebSocket frames written by hand: 4 EiB long, 1.25 MiB in fragments, 2000 pings, unmasked, reserved bits and opcodes, broken UTF-8; and a message in one-byte fragments | each closes its connection; the fragmented message is answered |
 | `hub-stall` | eight tasks sending Hellos with wrong tokens while a member's chat is timed | the chat keeps its pace |
 | `crowd` | 600 idle connections from 30 addresses (127.0.0.x, so only against a server on the same machine) | the member stays, someone with the link gets in |
 
 `lag` and `media` add a file of the server's library to the playlist (they need one shared
-folder with a video, for `lag` one over 11 minutes long), and `lag` presses Play. `values`, `titles`, `seek-storm` and
-`big-playlist` add links of their own and take them out again; `titles` also uses a
+folder with a video, for `lag` one over 11 minutes long), and `lag` presses Play. `values`, `titles`, `seek-storm`, `amplify`,
+`big-playlist`, `delays`, `old-run` and `report-flood` add links of their own and take them out again; `titles` also uses a
 library file when there is one. The server keeps the place of a participant it cut off
 for a while; after each attack, `all` comes back with every session the attack opened
 and leaves, so that the next one finds the room empty.

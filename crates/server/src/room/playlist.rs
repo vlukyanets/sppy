@@ -1,8 +1,8 @@
 //! Playlist editing, item changes and the library catalog (spec §4.5).
 
 use sppy_proto::{
-    ErrorCode, FileId, Fingerprint, Hold, HoldReason, Item, ItemId, MediaStatus, NoticeAction,
-    ParticipantId, Repeat, ReqId, SkipReason, Source, Subtitle,
+    ErrorCode, FileId, Fingerprint, Item, ItemId, NoticeAction, ParticipantId, PlayerReport,
+    Repeat, ReqId, SkipReason, Source, Subtitle,
 };
 
 /// Fisher–Yates with a small generator (splitmix64): enough for a playlist, no dependency.
@@ -21,7 +21,7 @@ fn shuffle<T>(items: &mut [T], seed: u64) {
     }
 }
 
-use super::{Effect, MAX_PLAYLIST_ITEMS, Room};
+use super::{Effect, MAX_PLAYLIST_ITEMS, Room, StageEvent};
 
 /// What the room needs to know about a library file.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,9 +88,6 @@ impl Room {
         sources: Vec<Source>,
         after: Option<ItemId>,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         // Links only in the form every client reads the same way (see `web_link`).
         let sources: Option<Vec<Source>> = sources
             .into_iter()
@@ -157,7 +154,7 @@ impl Room {
         }
         // The playlist first: "Now playing" names the item.
         let mut effects = vec![self.broadcast_playlist()];
-        if self.playback.item_id.is_none() {
+        if self.item_id.is_none() {
             effects.extend(self.change_item_paused(now_ms, Some(ids[0]), true));
         }
         effects.push(Self::notice(Some(pid), NoticeAction::PlaylistAdded { item_ids: ids }));
@@ -172,16 +169,13 @@ impl Room {
         req_id: ReqId,
         item_id: ItemId,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         let Some(pos) = self.position_of(item_id) else {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         };
         let next = self.item_after(item_id);
         self.playlist.remove(pos);
         let mut effects = vec![self.broadcast_playlist()];
-        if self.playback.item_id == Some(item_id) {
+        if self.item_id == Some(item_id) {
             effects.extend(self.change_item(now_ms, next));
         }
         effects.push(Self::notice(Some(pid), NoticeAction::PlaylistRemoved { item_id }));
@@ -196,9 +190,6 @@ impl Room {
         item_id: ItemId,
         after: Option<ItemId>,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         if after == Some(item_id) {
             return self.denied(pid, req_id, ErrorCode::InvalidRequest);
         }
@@ -225,9 +216,6 @@ impl Room {
         req_id: ReqId,
         item_id: ItemId,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         if self.position_of(item_id).is_none() {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         }
@@ -238,16 +226,8 @@ impl Room {
 
     /// Put the items after the current one (all of them without one) in a random order.
     /// The room stays pure: the order comes from the time of the request.
-    pub(super) fn playlist_shuffle(
-        &mut self,
-        now_ms: u64,
-        pid: ParticipantId,
-        req_id: ReqId,
-    ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
-        let start = self.playback.item_id.and_then(|id| self.position_of(id)).map_or(0, |p| p + 1);
+    pub(super) fn playlist_shuffle(&mut self, now_ms: u64, pid: ParticipantId) -> Vec<Effect> {
+        let start = self.item_id.and_then(|id| self.position_of(id)).map_or(0, |p| p + 1);
         shuffle(&mut self.playlist[start..], now_ms ^ self.next_item_id.rotate_left(32));
         vec![
             self.broadcast_playlist(),
@@ -263,9 +243,6 @@ impl Room {
         item_id: ItemId,
         watched: bool,
     ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
         let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) else {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         };
@@ -275,15 +252,7 @@ impl Room {
         effects
     }
 
-    pub(super) fn set_repeat(
-        &mut self,
-        pid: ParticipantId,
-        req_id: ReqId,
-        repeat: Repeat,
-    ) -> Vec<Effect> {
-        if !self.can_control(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotPermitted);
-        }
+    pub(super) fn set_repeat(&mut self, pid: ParticipantId, repeat: Repeat) -> Vec<Effect> {
         self.repeat = repeat;
         vec![
             self.broadcast_room(),
@@ -320,27 +289,24 @@ impl Room {
         // A closed player stays closed (and inactive) across item changes.
         for m in self.members.iter_mut() {
             m.info.ready = false;
-            if m.info.status != MediaStatus::PlayerClosed {
-                m.info.status = MediaStatus::Loading;
+            if m.info.status != PlayerReport::Closed {
+                m.info.status = PlayerReport::Loading;
             }
         }
         self.on_item_changed();
-        self.playback.item_id = next;
-        self.playback.position_ms = 0;
-        self.playback.at_server_ms = now_ms;
-        self.playback_changed();
-        self.playback.cause = None;
-        match next {
-            Some(_) => {
-                self.playback.paused = paused;
-                self.playback.hold =
-                    Some(Hold { reason: HoldReason::ItemStart, waiting_for: self.active_ids() });
-            }
-            None => {
-                self.playback.paused = true;
-                self.playback.hold = None;
-            }
+        let ev = match next {
+            Some(_) => StageEvent::Selected { waiting_for: self.counted(), play: !paused },
+            None => StageEvent::Cleared,
+        };
+        self.go(now_ms, ev);
+        if next.is_some() && self.only_unwaited_watch() {
+            self.go(now_ms, StageEvent::WaitOver);
         }
+        self.item_id = next;
+        self.run.0 += 1;
+        self.position_ms = 0;
+        self.playback_changed();
+        self.cause = None;
         // The statuses (all Loading now) first: notices name items and people.
         let mut out = vec![self.broadcast_room(), self.broadcast_playback()];
         out.extend(effects);

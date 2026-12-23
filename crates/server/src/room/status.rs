@@ -1,151 +1,168 @@
 //! Participant statuses, holds, end of item, delivery progress and chat (spec §4.5, §6.4).
 
+use sppy_common::text::one_line;
 use sppy_proto::{
-    ChatMessage, Delivery, ErrorCode, Event, Hold, HoldReason, ItemId, MediaStatus, NoticeAction,
-    ParticipantId, ProgressEntry, Repeat, ReqId, ServerMsg, SkipReason, Source,
+    ChatMessage, Delivery, ErrorCode, Event, NoticeAction, ParticipantId, PlayerReport,
+    ProgressEntry, Repeat, Report, ReqId, ServerMsg, SkipReason, Source, Stage, Telemetry, Wait,
+    WaitReason,
 };
 
-use super::{Effect, Room};
+use super::stage::{is_starting, without};
+use super::{Effect, MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS, Room, StageEvent};
 
 const CHAT_HISTORY: usize = 50;
 const MAX_CHAT_CHARS: usize = 500;
 const PROGRESS_INTERVAL_MS: u64 = 1000;
-/// `ItemEnded` is accepted only this close to the known duration.
 /// Without a duration of its own, the server moves on this long after the largest
 /// reported end even if not every player has reported reaching it.
 const LATE_END_MS: u64 = 10_000;
-/// With an unknown duration, `ItemEnded` before this position is a stale report.
+/// With an unknown duration, an end before this position is a stale one.
 const MIN_PLAYED_MS: u64 = 3000;
 
-/// A player's report, as everyone is shown it: texts one short line, a length of ages none.
-fn bounded(status: MediaStatus) -> MediaStatus {
-    use super::{MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS};
-    use sppy_common::text::one_line;
-    match status {
-        MediaStatus::Failed { message } => {
-            MediaStatus::Failed { message: one_line(&message, MAX_REPORTED_CHARS) }
-        }
-        MediaStatus::Ready { duration_ms, title } => MediaStatus::Ready {
-            duration_ms: duration_ms.filter(|d| *d <= MAX_REPORTED_DURATION_MS),
-            title: title.map(|t| one_line(&t, MAX_REPORTED_CHARS)).filter(|t| !t.is_empty()),
-        },
-        other => other,
-    }
-}
-
 impl Room {
-    pub(super) fn set_status(
+    /// What `pid` says of itself. A report about an earlier start of the item (or another
+    /// one) says nothing about this one.
+    pub(super) fn report(
         &mut self,
         now_ms: u64,
         pid: ParticipantId,
-        item_id: ItemId,
-        status: MediaStatus,
+        report: Report,
     ) -> Vec<Effect> {
-        if self.playback.item_id != Some(item_id) {
+        if report.run != self.run || self.item_id.is_none() {
             return Vec::new();
         }
-        let mut status = bounded(status);
-        // Only a link's title is the player's to tell: a library file has its own, and
-        // the player names it after its URL, which carries the participant's token.
-        let is_link = self
-            .playlist
-            .iter()
-            .any(|i| i.item_id == item_id && matches!(i.source, Source::Url { .. }));
-        // And only whoever may control tells anything about an item: a guest could name it
-        // for everyone, or make it hours long.
-        let in_control = self.can_control(pid);
-        if let MediaStatus::Ready { title, duration_ms } = &mut status {
-            if !is_link || !in_control {
-                *title = None;
-            }
-            if !in_control {
-                *duration_ms = None;
-            }
-        }
-        let was_active = self.is_active(pid);
-        let Some(m) = self.member_mut(pid) else {
+        let Some(m) = self.member_mut(pid) else { return Vec::new() };
+        if !m.report_rate.try_take(now_ms) {
+            // It may say what the room waits for: kept, not dropped.
+            m.pending_report = Some(report);
             return Vec::new();
+        }
+        m.pending_report = None;
+        self.apply_report(now_ms, pid, report)
+    }
+
+    /// Reports over the limit, as soon as it allows them.
+    pub(super) fn apply_pending_reports(&mut self, now_ms: u64) -> Vec<Effect> {
+        let pending: Vec<_> = self
+            .members
+            .iter_mut()
+            .filter_map(|m| m.pending_report.take().map(|report| (m.info.id, report)))
+            .collect();
+        pending.into_iter().flat_map(|(pid, report)| self.report(now_ms, pid, report)).collect()
+    }
+
+    fn apply_report(&mut self, now_ms: u64, pid: ParticipantId, report: Report) -> Vec<Effect> {
+        let Report { player, ready, title, duration_ms, .. } = report;
+        let player = match player {
+            PlayerReport::Failed { message } => {
+                PlayerReport::Failed { message: one_line(&message, MAX_REPORTED_CHARS) }
+            }
+            other => other,
         };
-        if m.info.status == status {
-            return Vec::new();
+        let mut effects = Vec::new();
+        let player_changed = self.member(pid).is_some_and(|m| m.info.status != player);
+        if player_changed {
+            effects.extend(self.set_player(now_ms, pid, player.clone()));
         }
-        m.info.status = status.clone();
+        if player.is_ready() {
+            self.tell_of_item(pid, title, duration_ms);
+        }
+        if player_changed
+            && let PlayerReport::Failed { .. } = player
+            && let Some(skipped) = self.skip_if_all_failed(now_ms)
+        {
+            effects.extend(skipped);
+            return effects;
+        }
+        let ready_changed = self.set_ready(pid, ready);
+        if ready_changed {
+            effects.push(Self::notice(Some(pid), NoticeAction::ReadyChanged { ready }));
+        }
+        if player_changed || ready_changed {
+            self.room_dirty = true;
+            effects.extend(self.reevaluate_wait(now_ms));
+        }
+        if player_changed && player == PlayerReport::Ended {
+            effects.extend(self.check_item_end(now_ms));
+        }
+        effects
+    }
+
+    fn set_player(&mut self, now_ms: u64, pid: ParticipantId, player: PlayerReport) -> Vec<Effect> {
+        // While the item waits to start, only an end the room was moved to is one.
+        let there = self.expected_position_ms(now_ms);
+        let ended_at = (player == PlayerReport::Ended
+            && (!is_starting(&self.stage) || there >= MIN_PLAYED_MS))
+            .then_some(there);
+        let counted_before = self.counts(pid);
+        let Some(m) = self.member_mut(pid) else { return Vec::new() };
         // Opened again (reloaded, restarted), its player may find the item longer.
-        if !matches!(status, MediaStatus::Ready { .. }) {
+        if !player.is_ready() {
             m.lengthened = None;
         }
-        let joined_the_start = !was_active && self.is_active(pid) && self.join_item_start(pid);
-        match status {
-            MediaStatus::Stalled => {
-                self.stalled_since.entry(pid).or_insert(now_ms);
-            }
-            _ => {
-                self.stalled_since.remove(&pid);
-            }
+        m.ended_at = ended_at;
+        m.info.status = player.clone();
+        if player == PlayerReport::Stalled {
+            self.stalled_since.entry(pid).or_insert(now_ms);
+        } else {
+            self.stalled_since.remove(&pid);
         }
-        let server_knows = self.playlist.iter().find(|i| i.item_id == item_id).is_some_and(|i| {
-            matches!(&i.source, Source::File { file_id }
-                if self.catalog.get(file_id).is_some_and(|f| f.duration_ms.is_some()))
-        });
+        if !counted_before && self.counts(pid) && self.join_item_start(pid) {
+            vec![self.broadcast_playback()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What `pid`'s player calls the current item, and how long it finds it.
+    fn tell_of_item(
+        &mut self,
+        pid: ParticipantId,
+        title: Option<String>,
+        duration_ms: Option<u64>,
+    ) {
+        // Only from whoever may control: a guest could name it for everyone, or make it
+        // hours long.
+        let Some(item_id) = self.item_id.filter(|_| self.can_control(pid)) else { return };
+        let title = title.map(|t| one_line(&t, MAX_REPORTED_CHARS)).filter(|t| !t.is_empty());
+        let duration_ms = duration_ms.filter(|d| *d <= MAX_REPORTED_DURATION_MS);
+        let server_knows = self.server_duration().is_some();
         // Each change goes to everyone: a participant lengthens an item once each time its
         // player opens it, however often (or however craftily) the player reports.
         let lengthened_already = self.member(pid).is_some_and(|m| m.lengthened == Some(item_id));
-        let mut lengthened = false;
-        if let MediaStatus::Ready { duration_ms, title } = &status
-            && let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id)
+        let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) else { return };
+        // Players' reports only when the server could not read the file; the largest one, so
+        // that one participant cannot shorten the item for everyone.
+        let lengthened = !server_knows && !lengthened_already && duration_ms > item.duration_ms;
+        if lengthened {
+            item.duration_ms = duration_ms;
+        }
+        // Only a link's title is the player's to tell: a library file has its own, and the
+        // player names it after its URL, which carries the participant's token.
+        let mut titled = false;
+        if let (Source::Url { url }, Some(title)) = (&item.source, title)
+            && item.title == *url
         {
-            // Players' reports only when the server could not read the file; the largest
-            // one, so that one participant cannot shorten the item for everyone.
-            if !server_knows
-                && !lengthened_already
-                && duration_ms.is_some()
-                && *duration_ms > item.duration_ms
-            {
-                item.duration_ms = *duration_ms;
-                lengthened = true;
-            }
-            let mut titled = false;
-            if let (Source::Url { url }, Some(title)) = (&item.source, title)
-                && item.title == *url
-            {
-                item.title = title.clone();
-                titled = true;
-            }
-            if lengthened || titled {
-                self.item_changed(item_id);
-            }
+            titled = item.title != title;
+            item.title = title;
+        }
+        if lengthened || titled {
+            self.item_changed(item_id);
         }
         if lengthened && let Some(m) = self.member_mut(pid) {
             m.lengthened = Some(item_id);
         }
-        if matches!(status, MediaStatus::Failed { .. }) && self.all_failed_on_url() {
-            let next = self.item_after(item_id);
-            let mut effects = vec![Self::notice(
-                None,
-                NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed },
-            )];
-            effects.extend(self.change_item(now_ms, next));
-            effects.push(Effect::Persist);
-            return effects;
-        }
-        self.room_dirty = true;
-        let mut effects = Vec::new();
-        if joined_the_start {
-            effects.push(self.broadcast_playback());
-        }
-        effects.extend(self.reevaluate_hold(now_ms));
-        effects
     }
 
     /// Whoever takes part while the room waits for the start of an item (their player
     /// opened, they joined or came back) is waited for as well: otherwise the item would
     /// start before their player has loaded it. Whether `pid` was added.
     pub(super) fn join_item_start(&mut self, pid: ParticipantId) -> bool {
-        match &mut self.playback.hold {
-            Some(hold)
-                if hold.reason == HoldReason::ItemStart && !hold.waiting_for.contains(&pid) =>
+        match &mut self.stage {
+            Stage::Waiting(Wait { reason: WaitReason::ItemStart, waiting_for, .. })
+                if !waiting_for.contains(&pid) =>
             {
-                hold.waiting_for.push(pid);
+                waiting_for.push(pid);
                 true
             }
             _ => false,
@@ -154,137 +171,155 @@ impl Room {
 
     /// Pressed Ready, or took it back, while the start of an item waits (with the room's
     /// ready check on, for everyone's Ready). Outside a start it means nothing: ignored.
-    pub(super) fn set_ready(
-        &mut self,
-        now_ms: u64,
-        pid: ParticipantId,
-        ready: bool,
-    ) -> Vec<Effect> {
-        if !self.playback.hold.as_ref().is_some_and(|h| h.reason == HoldReason::ItemStart) {
-            return Vec::new();
-        }
-        let Some(m) = self.member_mut(pid) else { return Vec::new() };
-        if m.info.ready == ready {
-            return Vec::new();
-        }
-        m.info.ready = ready;
-        self.room_dirty = true;
-        let mut effects = vec![Self::notice(Some(pid), NoticeAction::ReadyChanged { ready })];
-        effects.extend(self.reevaluate_hold(now_ms));
-        effects
+    /// Whether it changed.
+    fn set_ready(&mut self, pid: ParticipantId, ready: bool) -> bool {
+        is_starting(&self.stage)
+            && self
+                .member_mut(pid)
+                .is_some_and(|m| std::mem::replace(&mut m.info.ready, ready) != ready)
     }
 
-    /// Release the hold once everyone it waits for is ready or inactive.
-    pub(super) fn reevaluate_hold(&mut self, now_ms: u64) -> Vec<Effect> {
-        let Some(hold) = &self.playback.hold else {
-            return Vec::new();
-        };
-        let wants_ready = hold.reason.wants_ready()
+    /// Whom the current wait is really for: they count and are not ready.
+    pub(super) fn holding_up(&self) -> Vec<ParticipantId> {
+        let Some(wait) = self.stage.wait() else { return Vec::new() };
+        let wants_ready = wait.reason.wants_ready()
             && sppy_proto::ready_needed(self.ready_check, self.members.iter().map(|m| &m.info));
-        let still_waiting = hold.waiting_for.iter().any(|pid| {
+        let holds = |pid: &ParticipantId| {
             self.member(*pid).is_some_and(|m| {
-                self.is_active(m.info.id)
-                    && (!matches!(m.info.status, MediaStatus::Ready { .. })
-                        || (wants_ready && !m.info.ready))
+                self.counts(m.info.id)
+                    && (!m.info.status.is_ready() || (wants_ready && !m.info.ready))
             })
-        });
-        if still_waiting {
-            return Vec::new();
-        }
-        self.playback.hold = None;
-        self.playback.at_server_ms = now_ms;
-        self.playback_changed();
-        self.playback.cause = None;
-        vec![self.broadcast_playback(), Self::notice(None, NoticeAction::HoldEnded)]
+        };
+        wait.waiting_for.iter().copied().filter(holds).collect()
     }
 
-    /// Host override: end the current hold even though someone is not ready.
+    /// End the wait once everyone it waits for is ready or inactive.
+    pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
+        if self.stage.wait().is_none() || !self.holding_up().is_empty() {
+            return Vec::new();
+        }
+        self.go(now_ms, StageEvent::WaitOver);
+        self.playback_changed();
+        self.cause = None;
+        vec![self.broadcast_playback(), Self::notice(None, NoticeAction::WaitEnded)]
+    }
+
+    /// End the current wait even though someone is not ready.
     pub(super) fn start_without_waiting(
         &mut self,
         now_ms: u64,
         pid: ParticipantId,
         req_id: ReqId,
     ) -> Vec<Effect> {
-        if !self.is_host(pid) {
-            return self.denied(pid, req_id, ErrorCode::NotHost);
-        }
-        let Some(hold) = self.playback.hold.take() else { return Vec::new() };
+        let Some(wait) = self.stage.wait() else { return Vec::new() };
         // The room goes on without them: the stall it waited for does not hold it again,
         // only a new one does.
-        for pid in &hold.waiting_for {
+        for pid in &wait.waiting_for {
             self.stalled_since.remove(pid);
         }
-        self.playback.at_server_ms = now_ms;
+        self.go(now_ms, StageEvent::WaitOver);
         self.playback_changed();
-        self.playback.cause = Some(sppy_proto::Cause { participant_id: pid, req_id });
-        vec![self.broadcast_playback(), Self::notice(Some(pid), NoticeAction::HoldEnded)]
+        self.cause = Some(sppy_proto::Cause { participant_id: pid, req_id });
+        vec![self.broadcast_playback(), Self::notice(Some(pid), NoticeAction::WaitEnded)]
     }
 
-    /// Start a `Stalled` hold for participants stalled for at least `stall_hold_secs`.
+    /// Whether the room reckons with `target` from now on. Without them it goes on at once.
+    pub(super) fn set_wait(
+        &mut self,
+        now_ms: u64,
+        pid: ParticipantId,
+        req_id: ReqId,
+        target: ParticipantId,
+        wait: bool,
+    ) -> Vec<Effect> {
+        let Some(m) = self.member_mut(target).filter(|m| !m.info.is_host) else {
+            return self.denied(pid, req_id, ErrorCode::InvalidRequest);
+        };
+        m.info.waited_for = wait;
+        let mut effects = vec![
+            self.broadcast_room(),
+            Self::notice(Some(pid), NoticeAction::WaitChanged { participant_id: target, wait }),
+        ];
+        if wait {
+            if self.counts(target) && self.join_item_start(target) {
+                effects.push(self.broadcast_playback());
+            }
+            return effects;
+        }
+        // It may have been their player that kept a broken link from being skipped.
+        if let Some(skipped) = self.skip_if_all_failed(now_ms) {
+            effects.extend(skipped);
+            return effects;
+        }
+        let Some(wait) = self.stage.wait() else { return effects };
+        let (listed, for_someone) =
+            (wait.waiting_for.contains(&target), !wait.waiting_for.is_empty());
+        without(&mut self.stage, target);
+        // Also when it was not for them: the others may need no Ready any more.
+        let over = if for_someone || self.only_unwaited_watch() {
+            self.reevaluate_wait(now_ms)
+        } else {
+            Vec::new()
+        };
+        if listed && over.is_empty() {
+            effects.push(self.broadcast_playback());
+        }
+        effects.extend(over);
+        effects
+    }
+
+    /// Start a `Stalled` wait for participants stalled for at least `stall_hold_secs`.
     pub(super) fn check_stalls(&mut self, now_ms: u64) -> Vec<Effect> {
         let limit_ms = u64::from(self.config.settings.stall_hold_secs) * 1000;
-        if limit_ms == 0 || !self.playback.is_playing() {
+        if limit_ms == 0 || !(self.stage == Stage::Playing) {
             return Vec::new();
         }
         let mut stalled: Vec<ParticipantId> = self
             .stalled_since
             .iter()
-            .filter(|(pid, since)| {
-                now_ms.saturating_sub(**since) >= limit_ms && self.is_active(**pid)
-            })
+            .filter(|(pid, since)| now_ms.saturating_sub(**since) >= limit_ms && self.counts(**pid))
             .map(|(pid, _)| *pid)
             .collect();
         if stalled.is_empty() {
             return Vec::new();
         }
         stalled.sort();
-        let position = self.playback.expected_position_ms(now_ms);
+        let position = self.expected_position_ms(now_ms);
         self.rebase(now_ms, position);
-        let hold = Hold { reason: HoldReason::Stalled, waiting_for: stalled };
-        self.playback.hold = Some(hold.clone());
+        self.go(now_ms, StageEvent::Stalled(stalled.clone()));
         self.playback_changed();
-        self.playback.cause = None;
-        vec![self.broadcast_playback(), Self::notice(None, NoticeAction::HoldStarted { hold })]
+        self.cause = None;
+        let mut effects = vec![self.broadcast_playback()];
+        if let Some(wait) = self.stage.wait() {
+            effects.push(Self::notice(None, NoticeAction::WaitStarted { wait: wait.clone() }));
+        }
+        for pid in stalled {
+            let since = self.stalled_since.get(&pid).copied();
+            // Marked and waited for again, they hold the room up with the same stall.
+            let fresh = self
+                .member_mut(pid)
+                .is_some_and(|m| std::mem::replace(&mut m.counted_stall, since) != since);
+            if fresh {
+                effects.extend(self.delayed_by(pid));
+            }
+        }
+        effects
     }
 
-    /// A player reached the end. Counts only when the server cannot tell the end itself (no
-    /// duration of its own): then the item ends once every active participant got there.
-    pub(super) fn item_ended(
-        &mut self,
-        now_ms: u64,
-        pid: ParticipantId,
-        item_id: ItemId,
-    ) -> Vec<Effect> {
-        if self.playback.item_id != Some(item_id) || self.server_duration().is_some() {
-            return Vec::new();
-        }
-        // A stale EOF right after an item change is not an end: at least 3 s, or half the
-        // reported length for shorter clips, must have played.
-        let reported = self.current_item().and_then(|i| i.duration_ms);
-        let min_played = reported.map_or(MIN_PLAYED_MS, |d| MIN_PLAYED_MS.min(d / 2));
-        if self.playback.hold.is_some() || self.playback.expected_position_ms(now_ms) < min_played {
-            return Vec::new();
-        }
-        self.ended.insert(pid);
-        self.check_item_end(now_ms)
-    }
-
-    /// Called every tick and on every end report: move on when the item is over.
+    /// Called every tick and when a player reaches the end: move on when the item is over.
     pub(super) fn check_item_end(&mut self, now_ms: u64) -> Vec<Effect> {
         let Some(item) = self.current_item() else { return Vec::new() };
-        if self.playback.hold.is_some() {
+        if self.stage.wait().is_some() {
             return Vec::new();
         }
-        let expected = self.playback.expected_position_ms(now_ms);
+        let expected = self.expected_position_ms(now_ms);
         let over = match self.server_duration() {
-            Some(d) => !self.playback.paused && expected >= d,
+            Some(d) => self.stage == Stage::Playing && expected >= d,
             None => {
-                let active = self.active_ids();
-                let everyone =
-                    !self.ended.is_empty() && active.iter().all(|p| self.ended.contains(p));
+                let everyone = self.everyone_ended(now_ms);
                 // A player that never reports its end does not hold the room forever.
                 let late = item.duration_ms.is_some_and(|d| {
-                    !self.playback.paused && expected >= d.saturating_add(LATE_END_MS)
+                    self.stage == Stage::Playing && expected >= d.saturating_add(LATE_END_MS)
                 });
                 everyone || late
             }
@@ -292,18 +327,36 @@ impl Room {
         if over { self.finish_item(now_ms) } else { Vec::new() }
     }
 
+    /// Whether everyone who counts has reached the end, and the room is as far as they were.
+    pub(super) fn everyone_ended(&self, now_ms: u64) -> bool {
+        let there = self.expected_position_ms(now_ms);
+        // An end right after the start is a stale one: at least 3 s, or half the reported
+        // length for shorter clips, must have played.
+        let reported = self.current_item().and_then(|i| i.duration_ms);
+        let min_played = reported.map_or(MIN_PLAYED_MS, |d| MIN_PLAYED_MS.min(d / 2));
+        // The room runs past the end until the last one is there; a pause puts it back.
+        let limit = self.position_limit(now_ms);
+        let ended = |pid: &ParticipantId| {
+            let at = self.member(*pid).and_then(|m| m.ended_at);
+            at.is_some_and(|at| there >= at.min(limit))
+        };
+        // With nobody to reckon with, only the clock says that an item is over.
+        let counted = self.counted();
+        there >= min_played && !counted.is_empty() && counted.iter().all(ended)
+    }
+
     /// The item was played to its end: it is watched, and what comes next depends on the
     /// repeat mode (the next item, the first after the last, the same again, or a pause at
     /// the end of the last one).
     fn finish_item(&mut self, now_ms: u64) -> Vec<Effect> {
-        let Some(item_id) = self.playback.item_id else { return Vec::new() };
+        let Some(item_id) = self.item_id else { return Vec::new() };
         let duration = self.current_item().and_then(|i| i.duration_ms);
         let next = match self.repeat {
             Repeat::Off => self.item_after(item_id),
             Repeat::All => self.item_after(item_id).or(self.playlist.first().map(|i| i.item_id)),
             Repeat::One => Some(item_id),
         };
-        if next.is_none() && self.playback.paused {
+        if next.is_none() && self.stage != Stage::Playing {
             return Vec::new();
         }
         if let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) {
@@ -313,11 +366,11 @@ impl Room {
         match next {
             Some(next) => effects.extend(self.change_item(now_ms, Some(next))),
             None => {
-                let expected = self.playback.expected_position_ms(now_ms);
+                let expected = self.expected_position_ms(now_ms);
                 self.rebase(now_ms, duration.map_or(expected, |d| d.min(expected)));
-                self.playback.paused = true;
+                self.go(now_ms, StageEvent::LastEnded);
                 self.playback_changed();
-                self.playback.cause = None;
+                self.cause = None;
                 effects.push(self.broadcast_playback());
             }
         }
@@ -325,20 +378,14 @@ impl Room {
         effects
     }
 
-    pub(super) fn progress(
-        &mut self,
-        pid: ParticipantId,
-        item_id: ItemId,
-        delivery: Delivery,
-        drift_ms: Option<i64>,
-    ) -> Vec<Effect> {
-        if self.playback.item_id != Some(item_id) || self.member(pid).is_none() {
+    /// How the item arrives at `pid`. About an earlier start it says nothing of this one.
+    pub(super) fn telemetry(&mut self, pid: ParticipantId, telemetry: Telemetry) -> Vec<Effect> {
+        let Telemetry { run, delivery, download_failed, drift_ms } = telemetry;
+        let Some(item_id) = self.item_id.filter(|_| run == self.run) else { return Vec::new() };
+        if self.member(pid).is_none() {
             return Vec::new();
         }
-        let fell_back = matches!(
-            self.progress.get(&pid),
-            Some(ProgressEntry { delivery: Delivery::Download { .. }, item_id: prev, .. }) if prev == &item_id
-        ) && delivery == Delivery::Stream;
+        let fell_back = download_failed && delivery == Delivery::Stream;
         self.progress
             .insert(pid, ProgressEntry { participant_id: pid, item_id, delivery, drift_ms });
         self.progress_dirty = true;
@@ -366,27 +413,35 @@ impl Room {
         vec![Effect::Broadcast { msg: ServerMsg::ProgressBatch { entries } }]
     }
 
-    pub(super) fn chat(&mut self, now_ms: u64, pid: ParticipantId, text: String) -> Vec<Effect> {
+    pub(super) fn chat(&mut self, pid: ParticipantId, text: String) -> Vec<Effect> {
         if text.chars().count() > MAX_CHAT_CHARS {
             return Vec::new();
         }
         // One visible line: a line break would let a message pass for someone else's.
-        let text = sppy_common::text::one_line(&text, MAX_CHAT_CHARS);
+        let text = one_line(&text, MAX_CHAT_CHARS);
         if text.is_empty() {
             return Vec::new();
         }
         let Some(m) = self.members.iter_mut().find(|m| m.info.id == pid) else {
             return Vec::new();
         };
-        if !m.chat_rate.try_take(now_ms) {
-            return Vec::new();
-        }
         let msg = ChatMessage { from: pid, nickname: m.info.nickname.clone(), text };
         self.chat.push_back(msg.clone());
         while self.chat.len() > CHAT_HISTORY {
             self.chat.pop_front();
         }
         vec![Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(msg)) }]
+    }
+
+    /// Go on to the next item if nobody the room reckons with can open this link.
+    fn skip_if_all_failed(&mut self, now_ms: u64) -> Option<Vec<Effect>> {
+        let item_id = self.item_id.filter(|_| self.all_failed_on_url())?;
+        let next = self.item_after(item_id);
+        let skipped = NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed };
+        let mut effects = vec![Self::notice(None, skipped)];
+        effects.extend(self.change_item(now_ms, next));
+        effects.push(Effect::Persist);
+        Some(effects)
     }
 
     /// Every active participant failed on the current URL item.
@@ -397,9 +452,10 @@ impl Room {
         let mut connected = self
             .members
             .iter()
-            .filter(|m| m.info.connected && m.info.status != MediaStatus::PlayerClosed)
+            .filter(|m| m.info.connected && m.info.waited_for)
+            .filter(|m| m.info.status != PlayerReport::Closed)
             .peekable();
         connected.peek().is_some()
-            && connected.all(|m| matches!(m.info.status, MediaStatus::Failed { .. }))
+            && connected.all(|m| matches!(m.info.status, PlayerReport::Failed { .. }))
     }
 }
