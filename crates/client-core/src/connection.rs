@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use sppy_proto::{
-    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, RoomId, ServerMsg, Welcome,
-    decode_server, encode,
+    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, Welcome, decode_server,
+    encode,
 };
 use sppy_sync::ClockEstimator;
 use tokio::sync::mpsc;
@@ -197,13 +197,7 @@ impl Ctx {
             (None, AuthToken::Host(t)) => Auth::Host { token: t.clone() },
             (None, AuthToken::Invite(t)) => Auth::Invite { token: t.clone() },
         };
-        ClientMsg::Hello {
-            protocol: PROTOCOL_VERSION,
-            room: RoomId::main(),
-            auth,
-            nickname: self.nickname.clone(),
-            client: format!("sppy/{}", env!("CARGO_PKG_VERSION")),
-        }
+        ClientMsg::Hello { protocol: PROTOCOL_VERSION, auth, nickname: self.nickname.clone() }
     }
 
     async fn connect_once(&mut self) -> Outcome {

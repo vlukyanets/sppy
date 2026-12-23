@@ -6,8 +6,6 @@ expression: msg
   "type": "Welcome",
   "participant_id": 1,
   "session_token": "sess",
-  "is_host": true,
-  "server_time_ms": 42000,
   "room": {
     "room_id": "main",
     "participants": [
@@ -69,7 +67,6 @@ expression: msg
         2
       ]
     },
-    "seq": 17,
     "cause": {
       "participant_id": 1,
       "req_id": 9
@@ -79,8 +76,7 @@ expression: msg
     {
       "from": 2,
       "nickname": "bob",
-      "text": "hi",
-      "at_server_ms": 1000
+      "text": "hi"
     }
   ],
   "motd": "Movie night at 9"

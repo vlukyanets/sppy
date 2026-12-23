@@ -15,7 +15,6 @@ expression: msg
       2
     ]
   },
-  "seq": 17,
   "cause": {
     "participant_id": 1,
     "req_id": 9

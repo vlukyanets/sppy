@@ -212,7 +212,7 @@ fn finish(mut r: Report, weak: Vec<&str>) -> Report {
 pub async fn privilege(t: &Target) -> Result<Report> {
     let mut r = Report::new("privilege", "a guest sending the host's commands");
     let (mut ws, welcome) = t.join("climber").await?;
-    if welcome.is_host {
+    if welcome.is_host() {
         r.info("the link is a host link: give an invite link");
         leave(ws).await;
         return Ok(r);

@@ -188,7 +188,6 @@ fn chat_and_notices_show_only_in_an_open_player() {
             from: OTHER,
             nickname: "bob".into(),
             text: text.into(),
-            at_server_ms: 0,
         }))
     };
     assert_eq!(player_cmds(&h.msg(chat("before"))), []);
@@ -201,7 +200,6 @@ fn chat_and_notices_show_only_in_an_open_player() {
         from: ME,
         nickname: "me".into(),
         text: "mine".into(),
-        at_server_ms: 0,
     }));
     assert_eq!(player_cmds(&h.msg(mine)), [], "my own line is not shown back to me");
     let lost = h.conn(ConnInput::Disconnected { reason: "reset".into() });

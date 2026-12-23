@@ -147,14 +147,8 @@ impl TestClient {
 
     pub async fn hello(addr: SocketAddr, auth: Auth, nickname: &str) -> (TestClient, ServerMsg) {
         let mut c = Self::connect_raw(addr).await;
-        c.send(ClientMsg::Hello {
-            protocol: PROTOCOL_VERSION,
-            room: RoomId::main(),
-            auth,
-            nickname: nickname.into(),
-            client: "test/0".into(),
-        })
-        .await;
+        c.send(ClientMsg::Hello { protocol: PROTOCOL_VERSION, auth, nickname: nickname.into() })
+            .await;
         let first = c.recv().await;
         (c, first)
     }

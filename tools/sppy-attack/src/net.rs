@@ -10,7 +10,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use sppy_common::link::ServerAddress;
-use sppy_proto::{Auth, ClientMsg, PROTOCOL_VERSION, RoomId, ServerMsg, Welcome};
+use sppy_proto::{Auth, ClientMsg, PROTOCOL_VERSION, ServerMsg, Welcome};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -191,13 +191,7 @@ impl Target {
 }
 
 pub fn hello(auth: Auth, nickname: &str) -> ClientMsg {
-    ClientMsg::Hello {
-        protocol: PROTOCOL_VERSION,
-        room: RoomId::main(),
-        auth,
-        nickname: nickname.into(),
-        client: "sppy-attack".into(),
-    }
+    ClientMsg::Hello { protocol: PROTOCOL_VERSION, auth, nickname: nickname.into() }
 }
 
 pub async fn send(ws: &mut Ws, msg: &ClientMsg) -> Result<()> {

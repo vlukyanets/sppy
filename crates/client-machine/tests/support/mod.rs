@@ -176,7 +176,6 @@ pub fn playback(
         paused,
         speed: 1.0,
         hold: None,
-        seq: 1,
         cause: None,
     }
 }
@@ -185,8 +184,6 @@ pub fn welcome(playlist: Vec<Item>, playback: PlaybackState) -> Welcome {
     Welcome {
         participant_id: ME,
         session_token: "session".into(),
-        is_host: false,
-        server_time_ms: 0,
         room: room(),
         playlist,
         playback,

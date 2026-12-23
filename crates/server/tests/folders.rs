@@ -226,11 +226,11 @@ async fn a_link_with_the_host_token_makes_you_the_host() {
     let s = setup(true).await;
     let auth = Auth::Invite { token: s.server.host_token.clone() };
     let (mut admin, welcome) = TestClient::join(s.server.local_addr, auth, "admin").await;
-    assert!(welcome.is_host);
+    assert!(welcome.is_host());
     admin.recv_until(is_folders).await;
     let auth = Auth::Invite { token: s.server.invite_token() };
     let (_g, welcome) = TestClient::join(s.server.local_addr, auth, "g").await;
-    assert!(!welcome.is_host);
+    assert!(!welcome.is_host());
     s.server.shutdown().await;
 }
 

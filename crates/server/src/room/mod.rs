@@ -167,7 +167,6 @@ impl Room {
                 paused: true,
                 speed: 1.0,
                 hold: None,
-                seq: 0,
                 cause: None,
             },
             chat: VecDeque::new(),
@@ -370,7 +369,6 @@ impl Room {
     /// Every change of the playback state goes through here. Drift measured against the old
     /// state would be shown until the next measurement, so it is forgotten.
     fn playback_changed(&mut self) {
-        self.playback.seq += 1;
         for e in self.progress.values_mut().filter(|e| e.drift_ms.is_some()) {
             e.drift_ms = None;
             self.progress_dirty = true;
@@ -406,15 +404,13 @@ impl Room {
         self.members.iter_mut().find(|m| m.info.id == pid)
     }
 
-    fn welcome(&self, now_ms: u64, pid: ParticipantId) -> Effect {
+    fn welcome(&self, pid: ParticipantId) -> Effect {
         let m = self.member(pid).expect("welcome for existing member");
         Effect::Send {
             to: pid,
             msg: ServerMsg::Welcome(Welcome {
                 participant_id: pid,
                 session_token: m.session_token.clone(),
-                is_host: m.info.is_host,
-                server_time_ms: now_ms,
                 room: self.state(),
                 playlist: self.playlist.clone(),
                 playback: self.playback.clone(),

@@ -52,12 +52,7 @@ fn become_host_connects_to_the_local_listen_address() {
 fn the_welcome_fills_the_snapshot() {
     let mut h = Harness::new();
     let mut w = welcome(vec![file_item(1, None)], playback(Some(1), 0, 0, true));
-    w.chat_history = vec![ChatMessage {
-        from: OTHER,
-        nickname: "bob".into(),
-        text: "hi".into(),
-        at_server_ms: 0,
-    }];
+    w.chat_history = vec![ChatMessage { from: OTHER, nickname: "bob".into(), text: "hi".into() }];
     h.connected(w);
     let s = h.snap();
     assert_eq!(s.connection, ConnState::Connected);
@@ -112,12 +107,7 @@ fn chat_is_kept_to_fifty_lines() {
     let mut h = Harness::new();
     h.connected(empty_welcome());
     for i in 0..60 {
-        let c = ChatMessage {
-            from: OTHER,
-            nickname: "bob".into(),
-            text: format!("{i}"),
-            at_server_ms: 0,
-        };
+        let c = ChatMessage { from: OTHER, nickname: "bob".into(), text: format!("{i}") };
         let effects = h.msg(ServerMsg::Event(Event::Chat(c.clone())));
         assert!(emitted(&effects).contains(&UiEvent::Chat(c)));
     }

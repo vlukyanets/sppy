@@ -79,9 +79,8 @@ mod participants {
             Effect::Send { to, msg: ServerMsg::Welcome(w) } => {
                 assert_eq!(*to, ParticipantId(1));
                 assert_eq!(w.participant_id, ParticipantId(1));
-                assert!(!w.is_host);
+                assert!(!w.is_host());
                 assert_eq!(w.session_token, "s");
-                assert_eq!(w.server_time_ms, 5);
                 assert_eq!(w.room.participants.len(), 1);
             }
             other => panic!("expected Welcome, got {other:?}"),
@@ -339,7 +338,7 @@ mod participants {
             )
             .unwrap();
         let Effect::Send { msg: ServerMsg::Welcome(w), .. } = &joined.effects[0] else { panic!() };
-        assert!(w.is_host);
+        assert!(w.is_host());
         assert!(r.is_host(joined.participant_id));
         assert!(participant(&r, joined.participant_id).unwrap().is_host);
     }
@@ -525,7 +524,6 @@ mod playback {
         assert_eq!(p.position_ms, 3000);
         assert_eq!(p.at_server_ms, 4000);
         assert!(p.paused);
-        assert_eq!(p.seq, 2);
         assert_eq!(p.cause, Some(Cause { participant_id: h, req_id: 2 }));
         assert!(has_notice(&effects, |a| *a == NoticeAction::Paused));
         assert!(effects.contains(&Effect::Persist));
@@ -1263,7 +1261,7 @@ mod status {
         let effects = r.command(7, h, ClientMsg::Chat { text: "hello".into() });
         assert!(effects.iter().any(|e| matches!(
             e,
-            Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(c)) } if c.text == "hello" && c.nickname == "host" && c.at_server_ms == 7
+            Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(c)) } if c.text == "hello" && c.nickname == "host"
         )));
         for i in 0..60 {
             r.command(1_000 * (i + 1), h, ClientMsg::Chat { text: format!("m{i}") });
@@ -1458,22 +1456,6 @@ mod review_fixes {
             .unwrap();
         assert!(notice < room_update, "{effects:?}");
     }
-}
-
-#[test]
-fn playback_seq_strictly_increases_within_one_request() {
-    let mut r = room();
-    let h = host(&mut r);
-    let effects = add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-    let seqs: Vec<u64> = effects
-        .iter()
-        .filter_map(|e| match e {
-            Effect::Broadcast { msg: ServerMsg::Playback(p) } => Some(p.seq),
-            _ => None,
-        })
-        .collect();
-    assert!(!seqs.is_empty());
-    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
 }
 
 mod v2 {

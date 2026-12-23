@@ -9,7 +9,6 @@ fn playback(position_ms: u64, at_server_ms: u64, paused: bool, speed: f64) -> Pl
         paused,
         speed,
         hold: None,
-        seq: 0,
         cause: None,
     }
 }

@@ -137,7 +137,6 @@ fn playback(item: Option<u64>, position_ms: u64, at_server_ms: u64, speed: f64) 
         paused: false,
         speed,
         hold: None,
-        seq: u64::MAX,
         cause: None,
     }
 }
@@ -197,7 +196,6 @@ fn hostile_script() -> Vec<Message> {
             from: ParticipantId(u64::MAX),
             nickname: "${filename} %s {}".into(),
             text: "x".repeat(200_000),
-            at_server_ms: u64::MAX,
         }))),
         text(&ServerMsg::MediaFolders {
             folders: vec![MediaFolder { name: "../".into(), path: "/".into(), available: true }],
@@ -248,8 +246,6 @@ async fn hostile_server_cannot_break_the_client() {
     let welcome = ServerMsg::Welcome(Welcome {
         participant_id: ParticipantId(1),
         session_token: "../token?&#".into(),
-        is_host: true,
-        server_time_ms: u64::MAX,
         room: room(),
         playlist: vec![
             item(1, "../../../escaped", "srt"),
@@ -314,8 +310,6 @@ async fn positions_and_times_past_any_film_do_not_break_the_client() {
         let welcome = ServerMsg::Welcome(Welcome {
             participant_id: ParticipantId(1),
             session_token: "s".into(),
-            is_host: true,
-            server_time_ms: pong_ms,
             room: room(),
             playlist: vec![link],
             playback: playback(Some(1), position_ms, pong_ms, 1.0),
@@ -361,8 +355,6 @@ async fn a_subtitle_that_never_comes_does_not_freeze_the_client() {
     let welcome = ServerMsg::Welcome(Welcome {
         participant_id: ParticipantId(1),
         session_token: "s".into(),
-        is_host: true,
-        server_time_ms: 1_000_000,
         room: room(),
         playlist: vec![movie],
         playback: playback(Some(1), 0, 1_000_000, 1.0),
@@ -396,8 +388,6 @@ async fn a_cached_file_with_other_content_is_not_played() {
     let welcome = ServerMsg::Welcome(Welcome {
         participant_id: ParticipantId(1),
         session_token: "s".into(),
-        is_host: true,
-        server_time_ms: 1_000_000,
         room: room(),
         playlist: vec![movie.clone()],
         playback: playback(Some(1), 0, 1_000_000, 1.0),
@@ -441,8 +431,6 @@ async fn a_protocol_error_is_explained() {
     let welcome = ServerMsg::Welcome(Welcome {
         participant_id: ParticipantId(1),
         session_token: "s".into(),
-        is_host: false,
-        server_time_ms: 0,
         room: room(),
         playlist: vec![],
         playback: playback(None, 0, 0, 1.0),

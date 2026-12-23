@@ -263,11 +263,11 @@ async fn reselecting_the_current_item_does_not_wait_forever() {
     eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     // Double-click on the item that is already playing: the server restarts it and resets
     // everyone to Loading; the players already have the file loaded.
-    let seq = snap(&a.handle).playback.unwrap().seq;
+    let since = snap(&a.handle).playback.unwrap().at_server_ms;
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
     b.send(UiCommand::PlaylistSelect(ItemId(1)));
     eventually("restarted from the beginning", 3, || {
-        snap(&a.handle).playback.is_some_and(|p| p.seq > seq && p.position_ms < 2_000)
+        snap(&a.handle).playback.is_some_and(|p| p.at_server_ms > since && p.position_ms < 2_000)
     })
     .await;
     eventually("hold released again", 5, || {

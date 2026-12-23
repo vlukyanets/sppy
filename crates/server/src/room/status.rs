@@ -375,12 +375,7 @@ impl Room {
         if !m.chat_rate.try_take(now_ms) {
             return Vec::new();
         }
-        let msg = ChatMessage {
-            from: pid,
-            nickname: m.info.nickname.clone(),
-            text,
-            at_server_ms: now_ms,
-        };
+        let msg = ChatMessage { from: pid, nickname: m.info.nickname.clone(), text };
         self.chat.push_back(msg.clone());
         while self.chat.len() > CHAT_HISTORY {
             self.chat.pop_front();

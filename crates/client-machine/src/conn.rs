@@ -259,7 +259,7 @@ impl ClientMachine {
         c.state = ConnState::Connected;
         c.joined = true;
         c.me = Some(welcome.participant_id);
-        c.is_host = welcome.is_host;
+        c.is_host = welcome.is_host();
         // A host gets the folders right after the welcome.
         c.server_folders = None;
         c.room = Some(welcome.room);

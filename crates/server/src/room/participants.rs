@@ -77,7 +77,7 @@ impl Room {
         });
         let waited_for = self.join_item_start(pid);
         let mut effects =
-            vec![self.welcome(now_ms, pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
+            vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
             effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback.clone())));
         }
@@ -121,7 +121,7 @@ impl Room {
         let pid = m.info.id;
         let waited_for = self.is_active(pid) && self.join_item_start(pid);
         let mut effects =
-            vec![self.welcome(now_ms, pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
+            vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
             effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback.clone())));
         }
