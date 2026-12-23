@@ -2633,4 +2633,17 @@ mod one_against_all {
         r.tick(40_000);
         assert!(r.playback().hold.is_some());
     }
+
+    #[test]
+    fn falling_back_to_streaming_is_told_once_per_item() {
+        let (mut r, _, g) = both_play_a_link();
+        let mut told = 0;
+        for now in 0..50 {
+            for delivery in [Delivery::Download { bytes: 0, total: 1 }, Delivery::Stream] {
+                let msg = ClientMsg::Progress { item_id: ItemId(1), delivery, drift_ms: None };
+                told += r.command(now, g, msg).len();
+            }
+        }
+        assert_eq!(told, 1);
+    }
 }

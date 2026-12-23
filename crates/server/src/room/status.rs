@@ -336,7 +336,9 @@ impl Room {
         self.progress
             .insert(pid, ProgressEntry { participant_id: pid, item_id, delivery, drift_ms });
         self.progress_dirty = true;
-        if fell_back {
+        let first = fell_back
+            && self.member_mut(pid).is_some_and(|m| m.fell_back.replace(item_id) != Some(item_id));
+        if first {
             vec![Self::notice(Some(pid), NoticeAction::DeliveryFellBack { participant_id: pid })]
         } else {
             Vec::new()

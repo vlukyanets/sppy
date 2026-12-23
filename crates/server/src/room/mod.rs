@@ -88,6 +88,9 @@ struct Member {
     /// The item whose length this participant's player raised since it opened it (once
     /// per opening).
     lengthened: Option<ItemId>,
+    /// The item everyone was told this participant went over to streaming for (once per
+    /// item, however often its reports go back and forth).
+    fell_back: Option<ItemId>,
 }
 
 /// The whole pure state of the single room.

@@ -66,6 +66,7 @@ impl Room {
             playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
             protocol_errors: Vec::new(),
             lengthened: None,
+            fell_back: None,
         });
         let waited_for = self.join_item_start(pid);
         let mut effects = vec![self.welcome(now_ms, pid), self.broadcast_room()];
