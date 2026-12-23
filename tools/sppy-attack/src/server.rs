@@ -488,7 +488,11 @@ pub async fn lag(t: &Target, host: Option<&Target>) -> Result<Report> {
     r.line(format!("claiming 30 s behind for 6 s: the room went back {half_minute} ms"));
     leave(ws).await;
     leave(stage).await;
-    if hour == 0 && half_minute <= 10_000 {
+    if hour == 0 && half_minute == 0 {
+        r.info(
+            "the room never went back, so nothing was tried: is the video over 11 minutes long?",
+        );
+    } else if hour == 0 && half_minute <= 10_000 {
         r.ok("an hour is not believed, and 30 s rewind the room only bit by bit");
     } else {
         r.weak("a claimed lag rewound the room far");

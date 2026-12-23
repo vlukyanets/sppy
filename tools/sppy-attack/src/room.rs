@@ -448,7 +448,11 @@ pub async fn titles(t: &Target) -> Result<Report> {
     }
     remove(&mut ws, item).await;
 
-    // A library file's title: the player would report its URL.
+    // A library file's title: the player would report its URL. The server sends the library
+    // once, on join, and the wait for the link above skipped it: come in anew
+    // (under another name: the server may not have seen the first one leave yet).
+    leave(ws).await;
+    let (mut ws, _) = t.join("titler-file").await?;
     match library_file(&mut ws).await? {
         Some(file_item) => {
             select(&mut ws, file_item).await?;
