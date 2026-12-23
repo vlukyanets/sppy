@@ -5,8 +5,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use sppy_common::link::{ServerAddress, parse_address};
 use sppy_proto::{
-    ChatMessage, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId, PlaybackState,
-    ProgressEntry, ReqId, RoomState, ServerMsg, Welcome,
+    Action, ChatMessage, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId,
+    PlaybackState, ProgressEntry, ReqId, RoomState, ServerMsg, Welcome,
 };
 
 use crate::ClientMachine;
@@ -76,10 +76,10 @@ impl ClientMachine {
         }
     }
 
-    pub(crate) fn request(&mut self, make: impl FnOnce(ReqId) -> ClientMsg) -> ReqId {
+    pub(crate) fn request(&mut self, action: Action) -> ReqId {
         self.conn.next_req += 1;
         let req = self.conn.next_req;
-        self.send(make(req));
+        self.send(ClientMsg::command(req, action));
         req
     }
 
@@ -87,66 +87,66 @@ impl ClientMachine {
     pub(crate) fn on_request_command(&mut self, cmd: UiCommand) {
         match cmd {
             UiCommand::Play => {
-                self.request(|req_id| ClientMsg::Play { req_id, position_ms: None });
+                self.request(Action::Play { position_ms: None });
             }
             UiCommand::Pause => {
-                self.request(|req_id| ClientMsg::Pause { req_id, position_ms: None });
+                self.request(Action::Pause { position_ms: None });
             }
             UiCommand::SetSpeed(speed) => {
-                self.request(|req_id| ClientMsg::SetSpeed { req_id, speed });
+                self.request(Action::SetSpeed { speed });
             }
             UiCommand::PlaylistAdd(sources) => {
-                self.request(|req_id| ClientMsg::PlaylistAdd { req_id, sources, after: None });
+                self.request(Action::PlaylistAdd { sources, after: None });
             }
             UiCommand::PlaylistRemove(item_id) => {
-                self.request(|req_id| ClientMsg::PlaylistRemove { req_id, item_id });
+                self.request(Action::PlaylistRemove { item_id });
             }
             UiCommand::PlaylistMove { item_id, after } => {
-                self.request(|req_id| ClientMsg::PlaylistMove { req_id, item_id, after });
+                self.request(Action::PlaylistMove { item_id, after });
             }
             UiCommand::PlaylistSelect(item_id) => {
-                self.request(|req_id| ClientMsg::PlaylistSelect { req_id, item_id });
+                self.request(Action::PlaylistSelect { item_id });
             }
             UiCommand::PlaylistShuffle => {
-                self.request(|req_id| ClientMsg::PlaylistShuffle { req_id });
+                self.request(Action::PlaylistShuffle);
             }
             UiCommand::SetWatched(item_id, watched) => {
-                self.request(|req_id| ClientMsg::SetWatched { req_id, item_id, watched });
+                self.request(Action::SetWatched { item_id, watched });
             }
             UiCommand::SetRepeat(repeat) => {
-                self.request(|req_id| ClientMsg::SetRepeat { req_id, repeat });
+                self.request(Action::SetRepeat { repeat });
             }
             UiCommand::Chat(text) => self.send(ClientMsg::Chat { text }),
             UiCommand::SetLagPolicy(policy) => {
-                self.request(|req_id| ClientMsg::SetLagPolicy { req_id, policy });
+                self.request(Action::SetLagPolicy { policy });
             }
             UiCommand::SetReadyCheck(on) => {
-                self.request(|req_id| ClientMsg::SetReadyCheck { req_id, on });
+                self.request(Action::SetReadyCheck { on });
             }
             UiCommand::SetReady(ready) => self.send(ClientMsg::SetReady { ready }),
             UiCommand::SetControlMode(mode) => {
-                self.request(|req_id| ClientMsg::SetControlMode { req_id, mode });
+                self.request(Action::SetControlMode { mode });
             }
             UiCommand::SetCanControl(participant_id, allowed) => {
-                self.request(|req_id| ClientMsg::SetCanControl { req_id, participant_id, allowed });
+                self.request(Action::SetCanControl { participant_id, allowed });
             }
             UiCommand::Kick(participant_id) => {
-                self.request(|req_id| ClientMsg::Kick { req_id, participant_id });
+                self.request(Action::Kick { participant_id });
             }
             UiCommand::RotateInvite => {
-                self.request(|req_id| ClientMsg::RotateInvite { req_id });
+                self.request(Action::RotateInvite);
             }
             UiCommand::AddServerFolder { path, name } => {
-                self.request(|req_id| ClientMsg::AddMediaFolder { req_id, path, name });
+                self.request(Action::AddMediaFolder { path, name });
             }
             UiCommand::RemoveServerFolder { name } => {
-                self.request(|req_id| ClientMsg::RemoveMediaFolder { req_id, name });
+                self.request(Action::RemoveMediaFolder { name });
             }
             UiCommand::RescanLibrary => {
-                self.request(|req_id| ClientMsg::RescanLibrary { req_id });
+                self.request(Action::RescanLibrary);
             }
             UiCommand::StartWithoutWaiting => {
-                self.request(|req_id| ClientMsg::StartWithoutWaiting { req_id });
+                self.request(Action::StartWithoutWaiting);
             }
             _ => unreachable!("not a request: {cmd:?}"),
         }

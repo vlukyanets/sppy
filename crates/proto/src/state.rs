@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::action::Right;
 use crate::ids::{ItemId, ParticipantId, ReqId, RoomId, RunId};
 use crate::library::{Fingerprint, Subtitle};
 
@@ -145,6 +146,17 @@ impl Participant {
         self.connected
             && !matches!(self.status, MediaStatus::PlayerClosed | MediaStatus::Failed { .. })
     }
+
+    /// Whether they have the right, with the room in this mode. One rule for the server
+    /// and the app.
+    pub fn may(&self, right: Right, mode: ControlMode) -> bool {
+        self.is_host
+            || match (right, mode) {
+                (Right::Host, _) | (Right::Control, ControlMode::HostOnly) => false,
+                (Right::Control, ControlMode::Everyone) => true,
+                (Right::Control, ControlMode::Selected) => self.can_control,
+            }
+    }
 }
 
 /// Whether a new item waits for Ready: with the room's ready check on and someone else in
@@ -161,6 +173,11 @@ impl RoomState {
     /// See [`ready_needed`].
     pub fn ready_needed(&self) -> bool {
         ready_needed(self.ready_check, &self.participants)
+    }
+
+    /// See [`Participant::may`]; nobody unknown may anything.
+    pub fn allows(&self, pid: ParticipantId, right: Right) -> bool {
+        self.participants.iter().any(|p| p.id == pid && p.may(right, self.control_mode))
     }
 }
 

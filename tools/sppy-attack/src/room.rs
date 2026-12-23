@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use sppy_proto::{
-    Auth, ClientMsg, ControlMode, Delivery, ErrorCode, ItemId, LagPolicy, MediaStatus,
+    Action, Auth, ClientMsg, ControlMode, Delivery, ErrorCode, ItemId, LagPolicy, MediaStatus,
     ParticipantId, ServerMsg, Source,
 };
 
@@ -41,11 +41,10 @@ async fn until(ws: &mut net::Ws, pred: impl Fn(&ServerMsg) -> bool) -> Option<Se
 
 /// A link of our own in the playlist, made current: its item, or why not.
 async fn current_link(ws: &mut net::Ws, url: &str) -> Result<ItemId> {
-    let add = ClientMsg::PlaylistAdd {
-        req_id: 901,
-        sources: vec![Source::Url { url: url.into() }],
-        after: None,
-    };
+    let add = ClientMsg::command(
+        901,
+        Action::PlaylistAdd { sources: vec![Source::Url { url: url.into() }], after: None },
+    );
     send(ws, &add).await?;
     let item = match until(ws, |m| match m {
         ServerMsg::Playlist { items } => items.iter().any(|i| i.title == url),
@@ -65,7 +64,7 @@ async fn current_link(ws: &mut net::Ws, url: &str) -> Result<ItemId> {
 }
 
 async fn select(ws: &mut net::Ws, item: ItemId) -> Result<()> {
-    send(ws, &ClientMsg::PlaylistSelect { req_id: 902, item_id: item }).await?;
+    send(ws, &ClientMsg::command(902, Action::PlaylistSelect { item_id: item })).await?;
     match until(ws, |m| match m {
         ServerMsg::Playback(p) => p.item_id == Some(item),
         ServerMsg::Denied { req_id: 902, .. } => true,
@@ -82,7 +81,10 @@ async fn select(ws: &mut net::Ws, item: ItemId) -> Result<()> {
 /// Take `item` out of the playlist again, waiting out the limit on changes.
 async fn remove(ws: &mut net::Ws, item: ItemId) {
     for _ in 0..20 {
-        if send(ws, &ClientMsg::PlaylistRemove { req_id: 903, item_id: item }).await.is_err() {
+        if send(ws, &ClientMsg::command(903, Action::PlaylistRemove { item_id: item }))
+            .await
+            .is_err()
+        {
             return;
         }
         match until(ws, |m| {
@@ -225,25 +227,21 @@ pub async fn privilege(t: &Target) -> Result<Report> {
         .find(|p| p.id != me)
         .map(|p| p.id)
         .unwrap_or(ParticipantId(1));
-    let commands: Vec<(&str, ClientMsg)> = vec![
-        ("kick someone", ClientMsg::Kick { req_id: 1, participant_id: other }),
-        ("a new invite link", ClientMsg::RotateInvite { req_id: 2 }),
-        (
-            "control for itself",
-            ClientMsg::SetCanControl { req_id: 3, participant_id: me, allowed: true },
-        ),
-        ("who controls", ClientMsg::SetControlMode { req_id: 4, mode: ControlMode::Everyone }),
-        ("the lag policy", ClientMsg::SetLagPolicy { req_id: 5, policy: LagPolicy::FollowSlowest }),
-        ("the Ready check", ClientMsg::SetReadyCheck { req_id: 6, on: true }),
-        ("start without waiting", ClientMsg::StartWithoutWaiting { req_id: 7 }),
-        ("rescan the library", ClientMsg::RescanLibrary { req_id: 8 }),
-        ("share /", ClientMsg::AddMediaFolder { req_id: 9, path: "/".into(), name: None }),
-        ("unshare a folder", ClientMsg::RemoveMediaFolder { req_id: 10, name: "Movies".into() }),
+    let commands: Vec<(&str, Action)> = vec![
+        ("kick someone", Action::Kick { participant_id: other }),
+        ("a new invite link", Action::RotateInvite),
+        ("control for itself", Action::SetCanControl { participant_id: me, allowed: true }),
+        ("who controls", Action::SetControlMode { mode: ControlMode::Everyone }),
+        ("the lag policy", Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
+        ("the Ready check", Action::SetReadyCheck { on: true }),
+        ("start without waiting", Action::StartWithoutWaiting),
+        ("rescan the library", Action::RescanLibrary),
+        ("share /", Action::AddMediaFolder { path: "/".into(), name: None }),
+        ("unshare a folder", Action::RemoveMediaFolder { name: "Movies".into() }),
     ];
     let mut gave_way = Vec::new();
-    for (what, msg) in commands {
-        let req = msg.req_id().expect("every command has a request id");
-        send(&mut ws, &msg).await?;
+    for (req, (what, action)) in (1..).zip(commands) {
+        send(&mut ws, &ClientMsg::command(req, action)).await?;
         let answer = until(&mut ws, |m| match m {
             ServerMsg::Denied { req_id, .. } => *req_id == req,
             ServerMsg::InviteToken { .. } | ServerMsg::MediaFolders { .. } => true,
@@ -297,23 +295,25 @@ pub async fn values(t: &Target) -> Result<Report> {
     };
     let nowhere = ItemId(u64::MAX);
     let cases: Vec<ClientMsg> = vec![
-        ClientMsg::Seek { req_id: 1, position_ms: u64::MAX },
-        ClientMsg::Play { req_id: 2, position_ms: Some(u64::MAX) },
-        ClientMsg::Pause { req_id: 3, position_ms: Some(u64::MAX - 1) },
-        ClientMsg::SetSpeed { req_id: 4, speed: 0.0 },
-        ClientMsg::SetSpeed { req_id: 5, speed: -1.0 },
-        ClientMsg::SetSpeed { req_id: 6, speed: 1e308 },
-        ClientMsg::SetSpeed { req_id: 7, speed: 1e-300 },
-        ClientMsg::PlaylistMove { req_id: 8, item_id: item, after: Some(nowhere) },
-        ClientMsg::PlaylistMove { req_id: 9, item_id: item, after: Some(item) },
-        ClientMsg::PlaylistSelect { req_id: 10, item_id: nowhere },
-        ClientMsg::PlaylistAdd { req_id: 11, sources: vec![], after: None },
-        ClientMsg::PlaylistAdd {
-            req_id: 12,
-            sources: vec![Source::Url { url: unique_link("after-nowhere") }],
-            after: Some(nowhere),
-        },
-        ClientMsg::SetWatched { req_id: 13, item_id: nowhere, watched: true },
+        ClientMsg::command(1, Action::Seek { position_ms: u64::MAX }),
+        ClientMsg::command(2, Action::Play { position_ms: Some(u64::MAX) }),
+        ClientMsg::command(3, Action::Pause { position_ms: Some(u64::MAX - 1) }),
+        ClientMsg::command(4, Action::SetSpeed { speed: 0.0 }),
+        ClientMsg::command(5, Action::SetSpeed { speed: -1.0 }),
+        ClientMsg::command(6, Action::SetSpeed { speed: 1e308 }),
+        ClientMsg::command(7, Action::SetSpeed { speed: 1e-300 }),
+        ClientMsg::command(8, Action::PlaylistMove { item_id: item, after: Some(nowhere) }),
+        ClientMsg::command(9, Action::PlaylistMove { item_id: item, after: Some(item) }),
+        ClientMsg::command(10, Action::PlaylistSelect { item_id: nowhere }),
+        ClientMsg::command(11, Action::PlaylistAdd { sources: vec![], after: None }),
+        ClientMsg::command(
+            12,
+            Action::PlaylistAdd {
+                sources: vec![Source::Url { url: unique_link("after-nowhere") }],
+                after: Some(nowhere),
+            },
+        ),
+        ClientMsg::command(13, Action::SetWatched { item_id: nowhere, watched: true }),
         ClientMsg::SetStatus {
             item_id: item,
             status: MediaStatus::Ready { duration_ms: Some(u64::MAX), title: None },
@@ -500,8 +500,14 @@ async fn library_file(ws: &mut net::Ws) -> Result<Option<ItemId>> {
     };
     let Some(file_id) = first(&roots) else { return Ok(None) };
     let source = Source::File { file_id };
-    send(ws, &ClientMsg::PlaylistAdd { req_id: 904, sources: vec![source.clone()], after: None })
-        .await?;
+    send(
+        ws,
+        &ClientMsg::command(
+            904,
+            Action::PlaylistAdd { sources: vec![source.clone()], after: None },
+        ),
+    )
+    .await?;
     match until(ws, |m| {
         matches!(m, ServerMsg::Playlist { .. } | ServerMsg::Denied { req_id: 904, .. })
     })
@@ -533,7 +539,8 @@ pub async fn big_playlist(t: &Target) -> Result<Report> {
     for batch in 0..8 {
         let sources: Vec<_> = (0..100).map(|i| Source::Url { url: long(batch, i) }).collect();
         let req = 500 + batch as u32;
-        send(&mut filler, &ClientMsg::PlaylistAdd { req_id: req, sources, after: None }).await?;
+        send(&mut filler, &ClientMsg::command(req, Action::PlaylistAdd { sources, after: None }))
+            .await?;
         match until(&mut filler, |m| {
             matches!(m, ServerMsg::Playlist { .. })
                 || matches!(m, ServerMsg::Denied { req_id, .. } if *req_id == req)
@@ -594,7 +601,10 @@ pub async fn big_playlist(t: &Target) -> Result<Report> {
             let (item, after) = if req % 2 == 0 { (first, last) } else { (last, first) };
             send(
                 &mut filler,
-                &ClientMsg::PlaylistMove { req_id: req, item_id: item, after: Some(after) },
+                &ClientMsg::command(
+                    req,
+                    Action::PlaylistMove { item_id: item, after: Some(after) },
+                ),
             )
             .await?;
         }
@@ -649,7 +659,7 @@ pub async fn big_playlist(t: &Target) -> Result<Report> {
         for (i, item) in now.iter().enumerate() {
             let _ = send(
                 &mut cleaner,
-                &ClientMsg::PlaylistRemove { req_id: 2000 + i as u32, item_id: *item },
+                &ClientMsg::command(2000 + i as u32, Action::PlaylistRemove { item_id: *item }),
             )
             .await;
         }
@@ -686,9 +696,9 @@ pub async fn seek_storm(t: &Target) -> Result<Report> {
     let mut mine = Vec::new();
     for i in 0..sent {
         let msg = match i % 3 {
-            0 => ClientMsg::Seek { req_id: i, position_ms: u64::from(i) * 7_000 },
-            1 => ClientMsg::Pause { req_id: i, position_ms: None },
-            _ => ClientMsg::Play { req_id: i, position_ms: None },
+            0 => ClientMsg::command(i, Action::Seek { position_ms: u64::from(i) * 7_000 }),
+            1 => ClientMsg::command(i, Action::Pause { position_ms: None }),
+            _ => ClientMsg::command(i, Action::Play { position_ms: None }),
         };
         if send(&mut ws, &msg).await.is_err() {
             break;

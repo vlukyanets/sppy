@@ -105,11 +105,13 @@ async fn a_client_that_stops_reading_is_disconnected() {
     let gone = |m: &ServerMsg| matches!(m, ServerMsg::Room(r) if r.participants.iter().any(|p| p.nickname == "s" && !p.connected));
     let mut disconnected = false;
     for req in 1..=2 {
-        host.send(ClientMsg::PlaylistAdd {
-            req_id: req,
-            sources: (0..60).map(|j| Source::Url { url: long(req, j) }).collect(),
-            after: None,
-        });
+        host.send(ClientMsg::command(
+            req,
+            Action::PlaylistAdd {
+                sources: (0..60).map(|j| Source::Url { url: long(req, j) }).collect(),
+                after: None,
+            },
+        ));
         host.recv_until(
             |m| matches!(m, ServerMsg::Playlist { items } if items.len() == 60 * req as usize),
         )
@@ -117,7 +119,7 @@ async fn a_client_that_stops_reading_is_disconnected() {
     }
     let first = ItemId(1);
     for req in 3..200 {
-        host.send(ClientMsg::PlaylistMove { req_id: req, item_id: first, after: None });
+        host.send(ClientMsg::command(req, Action::PlaylistMove { item_id: first, after: None }));
         let answer = host
             .recv_until(|m| {
                 gone(m)
@@ -155,14 +157,14 @@ async fn flipping_ready_does_not_flood_the_others() {
     let addr = server.local_addr;
     let (mut host, _) =
         TestClient::join(addr, Auth::Host { token: server.host_token.clone() }, "h").await;
-    host.send(ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly }).await;
+    host.send(ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly })).await;
     for req in 2..4 {
         let sources = (0..100)
             .map(|j| Source::Url {
                 url: format!("https://example.org/{req}/{j}/{}", "a".repeat(2000)),
             })
             .collect();
-        host.send(ClientMsg::PlaylistAdd { req_id: req, sources, after: None }).await;
+        host.send(ClientMsg::command(req, Action::PlaylistAdd { sources, after: None })).await;
     }
     host.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items.len() == 200)).await;
     let (mut guest, _) =

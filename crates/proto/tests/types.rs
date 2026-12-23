@@ -85,3 +85,40 @@ fn file_ids_and_subtitle_extensions_must_be_safe_as_file_names() {
         assert!(!sub(bad).is_well_formed(), "{bad:?}");
     }
 }
+
+#[test]
+fn rights_follow_the_control_mode() {
+    let person = |id, is_host, can_control| Participant {
+        id: ParticipantId(id),
+        nickname: format!("p{id}"),
+        is_host,
+        can_control,
+        connected: true,
+        status: MediaStatus::Loading,
+        ready: false,
+    };
+    // Who may control: the host, a guest, a guest who was given control.
+    for (mode, control) in [
+        (ControlMode::Everyone, [true, true, true]),
+        (ControlMode::HostOnly, [true, false, false]),
+        (ControlMode::Selected, [true, false, true]),
+    ] {
+        let room = RoomState {
+            room_id: RoomId::main(),
+            participants: vec![
+                person(1, true, false),
+                person(2, false, false),
+                person(3, false, true),
+            ],
+            control_mode: mode,
+            lag_policy: LagPolicy::default(),
+            ready_check: false,
+            repeat: Repeat::Off,
+            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+        };
+        let who = |right| [1, 2, 3].map(|id| room.allows(ParticipantId(id), right));
+        assert_eq!(who(Right::Control), control, "{mode:?}");
+        assert_eq!(who(Right::Host), [true, false, false], "{mode:?}");
+        assert!(!room.allows(ParticipantId(4), Right::Control), "nobody unknown");
+    }
+}

@@ -12,9 +12,10 @@ mod status;
 use std::collections::{HashMap, VecDeque};
 
 use sppy_proto::{
-    Cause, ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Item,
-    ItemId, LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry,
-    Repeat, ReqId, RoomId, RoomSettings, RoomState, RunId, ServerMsg, Stage, Welcome,
+    Action, Cause, ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId,
+    Item, ItemId, LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState,
+    ProgressEntry, Repeat, ReqId, RoomId, RoomSettings, RoomState, RunId, ServerMsg, Stage,
+    Welcome,
 };
 
 pub use participants::{JoinRequest, JoinRole, Joined};
@@ -282,70 +283,94 @@ impl Room {
         self.leave(now_ms, pid)
     }
 
-    /// Handle a room-level client request from `pid`.
+    /// Handle a room-level message from `pid`.
     pub fn command(&mut self, now_ms: u64, pid: ParticipantId, msg: ClientMsg) -> Vec<Effect> {
-        if let Err(code) = self.admit(now_ms, pid, &msg) {
-            return match msg.req_id() {
-                Some(req_id) => self.denied(pid, req_id, code),
-                // Chat and Ready: the app shows the room's own state anyway.
-                None => Vec::new(),
-            };
-        }
         match msg {
-            ClientMsg::Play { req_id, position_ms } => {
-                self.playback_command(now_ms, pid, req_id, PlaybackCmd::Play(position_ms))
-            }
-            ClientMsg::Pause { req_id, position_ms } => {
-                self.playback_command(now_ms, pid, req_id, PlaybackCmd::Pause(position_ms))
-            }
-            ClientMsg::Seek { req_id, position_ms } => {
-                self.playback_command(now_ms, pid, req_id, PlaybackCmd::Seek(position_ms))
-            }
-            ClientMsg::SetSpeed { req_id, speed } => {
-                self.playback_command(now_ms, pid, req_id, PlaybackCmd::SetSpeed(speed))
-            }
-            ClientMsg::PlaylistAdd { req_id, sources, after } => {
-                self.playlist_add(now_ms, pid, req_id, sources, after)
-            }
-            ClientMsg::PlaylistRemove { req_id, item_id } => {
-                self.playlist_remove(now_ms, pid, req_id, item_id)
-            }
-            ClientMsg::PlaylistMove { req_id, item_id, after } => {
-                self.playlist_move(pid, req_id, item_id, after)
-            }
-            ClientMsg::PlaylistSelect { req_id, item_id } => {
-                self.playlist_select(now_ms, pid, req_id, item_id)
-            }
-            ClientMsg::PlaylistShuffle { .. } => self.playlist_shuffle(now_ms, pid),
-            ClientMsg::SetWatched { req_id, item_id, watched } => {
-                self.set_watched(pid, req_id, item_id, watched)
-            }
-            ClientMsg::SetRepeat { repeat, .. } => self.set_repeat(pid, repeat),
+            ClientMsg::Command { req_id, action } => match self.admit(now_ms, pid, &action) {
+                Ok(()) => self.act(now_ms, pid, req_id, action),
+                Err(code) => self.denied(pid, req_id, code),
+            },
             ClientMsg::SetStatus { item_id, status } => {
                 self.set_status(now_ms, pid, item_id, status)
             }
             ClientMsg::Progress { item_id, delivery, drift_ms } => {
                 self.progress(pid, item_id, delivery, drift_ms)
             }
-            ClientMsg::StartWithoutWaiting { req_id } => {
-                self.start_without_waiting(now_ms, pid, req_id)
-            }
             ClientMsg::ItemEnded { item_id } => self.item_ended(now_ms, pid, item_id),
-            ClientMsg::Chat { text } => self.chat(pid, text),
-            ClientMsg::SetControlMode { mode, .. } => self.set_control_mode(pid, mode),
-            ClientMsg::SetLagPolicy { policy, .. } => self.set_lag_policy(pid, policy),
-            ClientMsg::SetReadyCheck { on, .. } => self.set_ready_check(now_ms, pid, on),
-            ClientMsg::SetReady { ready } => self.set_ready(now_ms, pid, ready),
-            ClientMsg::SetCanControl { req_id, participant_id, allowed } => {
+            // Over the limit, chat and Ready are dropped: the app shows the room's own
+            // state anyway.
+            ClientMsg::Chat { text } => {
+                if self.member_mut(pid).is_some_and(|m| m.chat_rate.try_take(now_ms)) {
+                    self.chat(pid, text)
+                } else {
+                    Vec::new()
+                }
+            }
+            ClientMsg::SetReady { ready } => {
+                if self.member_mut(pid).is_some_and(|m| m.change_rate.try_take(now_ms)) {
+                    self.set_ready(now_ms, pid, ready)
+                } else {
+                    Vec::new()
+                }
+            }
+            // The connection's own business.
+            ClientMsg::Hello { .. } | ClientMsg::Ping { .. } | ClientMsg::Bye => Vec::new(),
+        }
+    }
+
+    /// Do what `pid` asked for and may ask for.
+    fn act(
+        &mut self,
+        now_ms: u64,
+        pid: ParticipantId,
+        req_id: ReqId,
+        action: Action,
+    ) -> Vec<Effect> {
+        match action {
+            Action::Play { position_ms } => {
+                self.playback_command(now_ms, pid, req_id, PlaybackCmd::Play(position_ms))
+            }
+            Action::Pause { position_ms } => {
+                self.playback_command(now_ms, pid, req_id, PlaybackCmd::Pause(position_ms))
+            }
+            Action::Seek { position_ms } => {
+                self.playback_command(now_ms, pid, req_id, PlaybackCmd::Seek(position_ms))
+            }
+            Action::SetSpeed { speed } => {
+                self.playback_command(now_ms, pid, req_id, PlaybackCmd::SetSpeed(speed))
+            }
+            Action::PlaylistAdd { sources, after } => {
+                self.playlist_add(now_ms, pid, req_id, sources, after)
+            }
+            Action::PlaylistRemove { item_id } => {
+                self.playlist_remove(now_ms, pid, req_id, item_id)
+            }
+            Action::PlaylistMove { item_id, after } => {
+                self.playlist_move(pid, req_id, item_id, after)
+            }
+            Action::PlaylistSelect { item_id } => {
+                self.playlist_select(now_ms, pid, req_id, item_id)
+            }
+            Action::PlaylistShuffle => self.playlist_shuffle(now_ms, pid),
+            Action::SetWatched { item_id, watched } => {
+                self.set_watched(pid, req_id, item_id, watched)
+            }
+            Action::SetRepeat { repeat } => self.set_repeat(pid, repeat),
+            Action::StartWithoutWaiting => self.start_without_waiting(now_ms, pid, req_id),
+            Action::SetControlMode { mode } => self.set_control_mode(pid, mode),
+            Action::SetLagPolicy { policy } => self.set_lag_policy(pid, policy),
+            Action::SetReadyCheck { on } => self.set_ready_check(now_ms, pid, on),
+            Action::SetCanControl { participant_id, allowed } => {
                 self.set_can_control(pid, req_id, participant_id, allowed)
             }
-            ClientMsg::Kick { req_id, participant_id } => {
-                self.kick(now_ms, pid, req_id, participant_id)
+            Action::Kick { participant_id } => self.kick(now_ms, pid, req_id, participant_id),
+            // The hub carries these out: they are about the server, not the room.
+            Action::RotateInvite
+            | Action::RescanLibrary
+            | Action::AddMediaFolder { .. }
+            | Action::RemoveMediaFolder { .. } => {
+                self.denied(pid, req_id, ErrorCode::InvalidRequest)
             }
-            other => match other.req_id() {
-                Some(req_id) => self.denied(pid, req_id, ErrorCode::InvalidRequest),
-                None => Vec::new(),
-            },
         }
     }
 

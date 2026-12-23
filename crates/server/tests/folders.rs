@@ -103,7 +103,8 @@ async fn host_adds_and_removes_folders_and_the_config_keeps_them() {
     let s = setup(true).await;
     let mut h = host(&s).await;
     h.recv_until(is_folders).await;
-    h.send(ClientMsg::AddMediaFolder { req_id: 1, path: path_str(&s.series), name: None }).await;
+    h.send(ClientMsg::command(1, Action::AddMediaFolder { path: path_str(&s.series), name: None }))
+        .await;
     let series_name = s.series.file_name().unwrap().to_string_lossy().into_owned();
     let m = h.recv_until(is_folders).await;
     assert_eq!(folder_names(&m), ["Movies".to_owned(), series_name.clone()]);
@@ -117,7 +118,7 @@ async fn host_adds_and_removes_folders_and_the_config_keeps_them() {
     assert_eq!(saved.media.len(), 2);
     assert_eq!(saved.media[1].path, s.series);
 
-    h.send(ClientMsg::RemoveMediaFolder { req_id: 2, name: "Movies".into() }).await;
+    h.send(ClientMsg::command(2, Action::RemoveMediaFolder { name: "Movies".into() })).await;
     let m = h.recv_until(is_folders).await;
     assert_eq!(folder_names(&m), std::slice::from_ref(&series_name));
     let only = vec![series_name];
@@ -135,35 +136,36 @@ async fn bad_folder_requests_are_refused_with_a_reason() {
     let denied = |problem| ErrorCode::MediaFolder { problem };
     let cases = [
         (
-            ClientMsg::AddMediaFolder { req_id: 1, path: "relative/dir".into(), name: None },
+            ClientMsg::command(
+                1,
+                Action::AddMediaFolder { path: "relative/dir".into(), name: None },
+            ),
             1,
             MediaFolderProblem::NotAbsolute,
         ),
         (
-            ClientMsg::AddMediaFolder {
-                req_id: 2,
-                path: path_str(&s.series.join("missing")),
-                name: None,
-            },
+            ClientMsg::command(
+                2,
+                Action::AddMediaFolder { path: path_str(&s.series.join("missing")), name: None },
+            ),
             2,
             MediaFolderProblem::NotFound,
         ),
         (
-            ClientMsg::AddMediaFolder { req_id: 3, path: path_str(&s.movies), name: None },
+            ClientMsg::command(3, Action::AddMediaFolder { path: path_str(&s.movies), name: None }),
             3,
             MediaFolderProblem::AlreadyShared,
         ),
         (
-            ClientMsg::AddMediaFolder {
-                req_id: 4,
-                path: path_str(&s.series),
-                name: Some("Movies".into()),
-            },
+            ClientMsg::command(
+                4,
+                Action::AddMediaFolder { path: path_str(&s.series), name: Some("Movies".into()) },
+            ),
             4,
             MediaFolderProblem::NameTaken,
         ),
         (
-            ClientMsg::RemoveMediaFolder { req_id: 5, name: "Nope".into() },
+            ClientMsg::command(5, Action::RemoveMediaFolder { name: "Nope".into() }),
             5,
             MediaFolderProblem::UnknownFolder,
         ),
@@ -181,7 +183,8 @@ async fn guests_cannot_change_folders() {
     let s = setup(true).await;
     let auth = Auth::Invite { token: s.server.invite_token() };
     let (mut g, _) = TestClient::join(s.server.local_addr, auth, "g").await;
-    g.send(ClientMsg::AddMediaFolder { req_id: 1, path: path_str(&s.series), name: None }).await;
+    g.send(ClientMsg::command(1, Action::AddMediaFolder { path: path_str(&s.series), name: None }))
+        .await;
     let m = g.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
     assert_eq!(m, ServerMsg::Denied { req_id: 1, code: ErrorCode::NotHost });
     s.server.shutdown().await;
@@ -193,7 +196,7 @@ async fn changes_can_be_disabled_in_the_config() {
     let mut h = host(&s).await;
     let m = h.recv_until(is_folders).await;
     assert!(matches!(m, ServerMsg::MediaFolders { editable: false, .. }));
-    h.send(ClientMsg::RemoveMediaFolder { req_id: 1, name: "Movies".into() }).await;
+    h.send(ClientMsg::command(1, Action::RemoveMediaFolder { name: "Movies".into() })).await;
     let m = h.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
     let code = ErrorCode::MediaFolder { problem: MediaFolderProblem::ChangesDisabled };
     assert_eq!(m, ServerMsg::Denied { req_id: 1, code });
@@ -240,11 +243,12 @@ async fn without_a_media_root_folders_can_be_removed_but_not_added() {
     let mut h = host(&s).await;
     let m = h.recv_until(is_folders).await;
     assert!(matches!(m, ServerMsg::MediaFolders { adding: FolderAdding::NoMediaRoot, .. }));
-    h.send(ClientMsg::AddMediaFolder { req_id: 1, path: path_str(&s.series), name: None }).await;
+    h.send(ClientMsg::command(1, Action::AddMediaFolder { path: path_str(&s.series), name: None }))
+        .await;
     let m = h.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
     let code = ErrorCode::MediaFolder { problem: MediaFolderProblem::NoMediaRoot };
     assert_eq!(m, ServerMsg::Denied { req_id: 1, code });
-    h.send(ClientMsg::RemoveMediaFolder { req_id: 2, name: "Movies".into() }).await;
+    h.send(ClientMsg::command(2, Action::RemoveMediaFolder { name: "Movies".into() })).await;
     let m = h.recv_until(is_folders).await;
     assert!(folder_names(&m).is_empty());
     s.server.shutdown().await;
@@ -264,12 +268,13 @@ async fn folders_outside_the_media_root_are_refused() {
     let outside = [path_str(&s.series), path_str(fs_root), path_str(&inside.join("../.."))];
     for (i, path) in outside.into_iter().enumerate() {
         let req_id = i as u32 + 1;
-        h.send(ClientMsg::AddMediaFolder { req_id, path, name: None }).await;
+        h.send(ClientMsg::command(req_id, Action::AddMediaFolder { path, name: None })).await;
         let m = h.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
         let code = ErrorCode::MediaFolder { problem: MediaFolderProblem::OutsideMediaRoot };
         assert_eq!(m, ServerMsg::Denied { req_id, code });
     }
-    h.send(ClientMsg::AddMediaFolder { req_id: 10, path: path_str(&inside), name: None }).await;
+    h.send(ClientMsg::command(10, Action::AddMediaFolder { path: path_str(&inside), name: None }))
+        .await;
     let m = h.recv_until(is_folders).await;
     assert_eq!(folder_names(&m), ["Movies".to_owned(), "Series".to_owned()]);
     s.server.shutdown().await;

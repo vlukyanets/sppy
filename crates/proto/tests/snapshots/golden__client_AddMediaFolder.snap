@@ -3,8 +3,11 @@ source: crates/proto/tests/golden.rs
 expression: msg
 ---
 {
-  "type": "AddMediaFolder",
+  "type": "Command",
   "req_id": 15,
-  "path": "/srv/series",
-  "name": "Series"
+  "action": {
+    "kind": "AddMediaFolder",
+    "path": "/srv/series",
+    "name": "Series"
+  }
 }

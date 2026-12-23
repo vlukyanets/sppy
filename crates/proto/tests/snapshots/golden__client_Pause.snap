@@ -3,6 +3,9 @@ source: crates/proto/tests/golden.rs
 expression: msg
 ---
 {
-  "type": "Pause",
-  "req_id": 2
+  "type": "Command",
+  "req_id": 2,
+  "action": {
+    "kind": "Pause"
+  }
 }

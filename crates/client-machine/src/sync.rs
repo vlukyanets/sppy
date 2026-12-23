@@ -2,7 +2,7 @@
 //! pause), taking the user's own actions to it, and the undo of someone's jump.
 
 use sppy_player_types::{PlayerCmd, PlayerEvent};
-use sppy_proto::{ClientMsg, LagPolicy, ParticipantId, ReqId};
+use sppy_proto::{Action, ClientMsg, LagPolicy, ParticipantId, ReqId};
 use sppy_sync::{
     CatchUp, Classified, Correction, DriftController, EchoFilter, Observed, PendingOp, RawEvent,
     SyncParams, Target, UserAction,
@@ -202,7 +202,7 @@ impl ClientMachine {
                 // It carries the position: a seek held back is no longer needed.
                 self.follow.held_seek = None;
                 let position_ms = Some(room(position_ms));
-                Some(self.request(|req_id| ClientMsg::Pause { req_id, position_ms }))
+                Some(self.request(Action::Pause { position_ms }))
             }
             UserAction::Play { position_ms } => {
                 // The room may be waiting for someone: playing locally would just be
@@ -212,7 +212,7 @@ impl ClientMachine {
                 }
                 self.follow.held_seek = None;
                 let position_ms = Some(room(position_ms));
-                Some(self.request(|req_id| ClientMsg::Play { req_id, position_ms }))
+                Some(self.request(Action::Play { position_ms }))
             }
             UserAction::Seek { position_ms } => self.seek_room(room(position_ms)),
         };
@@ -231,7 +231,7 @@ impl ClientMachine {
         }
         self.follow.held_seek = None;
         self.follow.last_seek_ms = Some(now);
-        Some(self.request(|req_id| ClientMsg::Seek { req_id, position_ms }))
+        Some(self.request(Action::Seek { position_ms }))
     }
 
     /// "Waiting for alice, bob" while the room waits.
@@ -402,7 +402,7 @@ impl ClientMachine {
         {
             self.follow.undoing = Some(undo.back_to_ms);
             let position_ms = undo.back_to_ms;
-            self.request(|req_id| ClientMsg::Seek { req_id, position_ms });
+            self.request(Action::Seek { position_ms });
         }
     }
 

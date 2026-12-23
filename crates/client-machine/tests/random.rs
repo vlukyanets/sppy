@@ -129,9 +129,10 @@ impl Reached {
                     self.corrections += 1
                 }
                 Effect::Download { priority: Priority::Current, .. } => self.current_downloads += 1,
-                Effect::Send(ClientMsg::Pause { .. } | ClientMsg::Seek { .. }) => {
-                    self.room_requests += 1
-                }
+                Effect::Send(
+                    ClientMsg::Command { action: Action::Pause { .. }, .. }
+                    | ClientMsg::Command { action: Action::Seek { .. }, .. },
+                ) => self.room_requests += 1,
                 _ => {}
             }
         }

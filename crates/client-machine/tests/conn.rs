@@ -87,10 +87,10 @@ fn requests_carry_increasing_req_ids() {
     assert_eq!(
         msgs,
         [
-            ClientMsg::Play { req_id: 1, position_ms: None },
-            ClientMsg::Pause { req_id: 2, position_ms: None },
-            ClientMsg::SetSpeed { req_id: 3, speed: 1.5 },
-            ClientMsg::PlaylistAdd { req_id: 4, sources: vec![], after: None },
+            ClientMsg::command(1, Action::Play { position_ms: None }),
+            ClientMsg::command(2, Action::Pause { position_ms: None }),
+            ClientMsg::command(3, Action::SetSpeed { speed: 1.5 }),
+            ClientMsg::command(4, Action::PlaylistAdd { sources: vec![], after: None }),
         ]
     );
 }

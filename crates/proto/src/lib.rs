@@ -1,11 +1,13 @@
 //! Protocol message and state types for sppy. No I/O.
 
+mod action;
 mod ids;
 mod library;
 mod messages;
 mod notice;
 mod state;
 
+pub use action::*;
 pub use ids::*;
 pub use library::*;
 pub use messages::*;

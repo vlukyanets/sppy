@@ -1,7 +1,7 @@
 //! Control rights, control modes and host-only administration (spec §4.4).
 
 use sppy_proto::{
-    CloseReason, ControlMode, ErrorCode, LagPolicy, NoticeAction, ParticipantId, ReqId,
+    CloseReason, ControlMode, ErrorCode, LagPolicy, NoticeAction, ParticipantId, ReqId, Right,
 };
 
 use super::{Effect, Room};
@@ -9,15 +9,7 @@ use super::{Effect, Room};
 impl Room {
     /// Whether `pid` may control playback and edit the playlist.
     pub fn can_control(&self, pid: ParticipantId) -> bool {
-        let Some(m) = self.member(pid) else {
-            return false;
-        };
-        m.info.is_host
-            || match self.control_mode {
-                ControlMode::Everyone => true,
-                ControlMode::HostOnly => false,
-                ControlMode::Selected => m.info.can_control,
-            }
+        self.has(pid, Right::Control)
     }
 
     pub(super) fn set_control_mode(

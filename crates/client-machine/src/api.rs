@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use sppy_proto::{
     ChatMessage, ControlMode, ErrorCode, ItemId, LibraryNode, ParticipantId, PlaybackState,
-    ProgressEntry, RoomState, Source,
+    ProgressEntry, Right, RoomState, Source,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -189,13 +189,7 @@ impl Snapshot {
     /// Whether I may control playback and edit the playlist (spec §4.4).
     pub fn can_control(&self) -> bool {
         let (Some(me), Some(room)) = (self.me, &self.room) else { return false };
-        let Some(p) = room.participants.iter().find(|p| p.id == me) else { return false };
-        p.is_host
-            || match room.control_mode {
-                ControlMode::Everyone => true,
-                ControlMode::HostOnly => false,
-                ControlMode::Selected => p.can_control,
-            }
+        room.allows(me, Right::Control)
     }
 }
 

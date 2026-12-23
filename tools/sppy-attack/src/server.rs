@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use futures_util::SinkExt;
 use sppy_proto::{
-    Auth, ClientMsg, CloseReason, ErrorCode, LagPolicy, MediaStatus, ServerMsg, Source,
+    Action, Auth, ClientMsg, CloseReason, ErrorCode, LagPolicy, MediaStatus, ServerMsg, Source,
 };
 use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::Message;
@@ -193,7 +193,7 @@ pub async fn garbage(t: &Target) -> Result<Report> {
     let samples = [
         "{not json".to_owned(),
         r#"{"type":"FromTheFuture"}"#.to_owned(),
-        r#"{"type":"Seek","req_id":"one","position_ms":-5}"#.to_owned(),
+        r#"{"type":"Command","req_id":"one","action":{"kind":"Seek","position_ms":-5}}"#.to_owned(),
         "x".repeat(2 << 20),
     ];
     let mut lost = None;
@@ -307,11 +307,10 @@ pub async fn playlist(t: &Target) -> Result<Report> {
     let mut taken = Vec::new();
     for (i, url) in tricky.iter().enumerate() {
         let req = 100 + i as u32;
-        let msg = ClientMsg::PlaylistAdd {
-            req_id: req,
-            sources: vec![Source::Url { url: (*url).into() }],
-            after: None,
-        };
+        let msg = ClientMsg::command(
+            req,
+            Action::PlaylistAdd { sources: vec![Source::Url { url: (*url).into() }], after: None },
+        );
         send(&mut ws, &msg).await?;
         let mut answer = None;
         while let Ok(Some(m)) = recv(&mut ws).await {
@@ -332,7 +331,8 @@ pub async fn playlist(t: &Target) -> Result<Report> {
     }
     let mut refused = 0;
     for i in 0..40u32 {
-        let msg = ClientMsg::SetRepeat { req_id: 1000 + i, repeat: sppy_proto::Repeat::Off };
+        let msg =
+            ClientMsg::command(1000 + i, Action::SetRepeat { repeat: sppy_proto::Repeat::Off });
         send(&mut ws, &msg).await?;
     }
     let end = Instant::now() + Duration::from_secs(2);
@@ -397,11 +397,13 @@ async fn add_library_file(
         }
     };
     let Some(file_id) = file else { return Ok(None) };
-    let add = ClientMsg::PlaylistAdd {
-        req_id: 7,
-        sources: vec![Source::File { file_id: file_id.clone() }],
-        after: None,
-    };
+    let add = ClientMsg::command(
+        7,
+        Action::PlaylistAdd {
+            sources: vec![Source::File { file_id: file_id.clone() }],
+            after: None,
+        },
+    );
     send(ws, &add).await?;
     while let Some(m) = recv(ws).await? {
         if let ServerMsg::Playlist { items } = m
@@ -423,8 +425,11 @@ pub async fn lag(t: &Target, host: Option<&Target>) -> Result<Report> {
         None => t.join("stage").await?,
     };
     if host.is_some() {
-        send(&mut stage, &ClientMsg::SetLagPolicy { req_id: 3, policy: LagPolicy::FollowSlowest })
-            .await?;
+        send(
+            &mut stage,
+            &ClientMsg::command(3, Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
+        )
+        .await?;
     } else if welcome.room.lag_policy != LagPolicy::FollowSlowest {
         r.info("'If someone lags' is not 'Room waits', and no --host-link to set it");
         return Ok(r);
@@ -437,12 +442,12 @@ pub async fn lag(t: &Target, host: Option<&Target>) -> Result<Report> {
         item_id,
         status: MediaStatus::Ready { duration_ms: None, title: None },
     };
-    let select = ClientMsg::PlaylistSelect { req_id: 4, item_id: item };
+    let select = ClientMsg::command(4, Action::PlaylistSelect { item_id: item });
     send(&mut stage, &select).await?;
     let (mut ws, _) = t.join("laggard").await?;
     send(&mut stage, &ready(item)).await?;
     send(&mut ws, &ready(item)).await?;
-    send(&mut stage, &ClientMsg::Play { req_id: 5, position_ms: Some(600_000) }).await?;
+    send(&mut stage, &ClientMsg::command(5, Action::Play { position_ms: Some(600_000) })).await?;
     let playing = loop {
         match recv(&mut ws).await? {
             Some(ServerMsg::Playback(p)) if p.item_id == Some(item) && p.is_playing() => {
