@@ -216,3 +216,80 @@ async fn real_mpv_keeps_its_offset() {
     assert!(room.wants_to_play(), "the room plays on");
     server.shutdown().await;
 }
+
+/// Real mpv plays on when it opens the next item, and says nothing of it: while the room
+/// waits for the start, it must stand still all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real-time check with real mpv: run by hand"]
+async fn real_mpv_stands_still_while_the_next_item_waits_for_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = make_clip(dir.path(), 60) else {
+        eprintln!("mpv not available or cannot encode, skipping");
+        return;
+    };
+    std::fs::copy(&clip, dir.path().join("next.mkv")).unwrap();
+    let seeks = dir.path().join("seeks");
+    let script = dir.path().join("seeks.lua");
+    std::fs::write(
+        &script,
+        format!(
+            "mp.register_event('seek', function() local f = io.open('{}', 'a') f:write('x') \
+             f:close() end)",
+            seeks.display()
+        ),
+    )
+    .unwrap();
+    let cfg = sppy_server::ServerConfig {
+        media: vec![sppy_server::MediaRoot { name: "Clips".into(), path: dir.path().into() }],
+        ..test_config()
+    };
+    let server = start_server(&dir.path().join("server"), cfg).await;
+    let launcher = MpvLauncher::new(MpvConfig {
+        headless: true,
+        extra_args: vec![format!("--script={}", script.display())],
+        ..MpvConfig::default()
+    });
+    let a = spawn_client(ClientConfig { nickname: "a".into(), ..Default::default() }, launcher);
+    // The ready check needs a second participant.
+    let quiet = MpvLauncher::new(MpvConfig { headless: true, ..MpvConfig::default() });
+    let b = spawn_client(ClientConfig { nickname: "b".into(), ..Default::default() }, quiet);
+    a.commands
+        .send(UiCommand::BecomeHostConnect {
+            listen: server.local_addr,
+            host_token: server.host_token.clone(),
+            nickname: "a".into(),
+            pin: server.cert_pin.clone(),
+        })
+        .unwrap();
+    let invite =
+        format!("sppys://{}/{}#{}", server.local_addr, server.invite_token(), server.cert_pin);
+    b.commands.send(UiCommand::Connect { address: invite, nickname: "b".into() }).unwrap();
+    wait("connected", 10, || {
+        a.state.borrow().connection == ConnState::Connected
+            && b.state.borrow().connection == ConnState::Connected
+    })
+    .await;
+    let sources = ["clip.mkv", "next.mkv"]
+        .map(|f| Source::File { file_id: server.file_id(dir.path(), Path::new(f)) });
+    a.commands.send(UiCommand::PlaylistAdd(sources.into())).unwrap();
+    a.commands.send(UiCommand::Play).unwrap();
+    let position = || a.state.borrow().player_position_ms;
+    wait("playing", 15, || position().is_some_and(|p| p > 2_000)).await;
+    a.commands.send(UiCommand::SetReadyCheck(true)).unwrap();
+    let next = a.state.borrow().playlist[1].item_id;
+    a.commands.send(UiCommand::PlaylistSelect(next)).unwrap();
+    let waits = || {
+        let playback = a.state.borrow().playback.clone();
+        playback.is_some_and(|p| p.item_id == Some(next) && p.wait().is_some())
+    };
+    wait("the next item open", 10, || waits() && position().is_some()).await;
+    let count = || std::fs::read(&seeks).map_or(0, |s| s.len());
+    let before = count();
+    // Longer than the client gives a player to settle, several times over.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (at, seeks) = (position(), count() - before);
+    eprintln!("after 5 s of waiting: at {at:?}, sought {seeks} times");
+    assert!(waits(), "nobody pressed Ready");
+    assert!(seeks <= 1, "sought {seeks} times while it should stand still");
+    server.shutdown().await;
+}

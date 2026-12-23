@@ -77,6 +77,11 @@ pub(crate) struct Media {
     pub speed: f64,
     /// The position it last reported before it reached the end, while it stands there.
     pub ended_at: Option<u64>,
+    /// It got there in an earlier run: in this one it has ended only if the room is there too.
+    pub ended_before: bool,
+    /// Where my copy ends, as far as that is known: at first its length; then where the
+    /// player was seen to stop, which can be seconds before that when the sound is longer.
+    pub ends_at: Option<u64>,
     /// How far from the room it played when that was last measured, if the room has not
     /// started, stopped or jumped since, nor has the player been sent after it.
     pub drift_ms: Option<i64>,
@@ -87,7 +92,8 @@ pub(crate) struct Media {
 }
 
 impl Media {
-    fn new(delivery: Delivery) -> Media {
+    /// Handed to a player that is `paused` or not and runs at `speed`: it opens it as it is.
+    fn new(delivery: Delivery, paused: bool, speed: f64) -> Media {
         Media {
             delivery,
             buffering: false,
@@ -98,9 +104,11 @@ impl Media {
             title: None,
             pos_ms: 0,
             pos_at_ms: 0,
-            paused: true,
-            speed: 1.0,
+            paused,
+            speed,
             ended_at: None,
+            ended_before: false,
+            ends_at: None,
             drift_ms: None,
             drift_at_ms: 0,
             foreign_jump_until: 0,
@@ -518,7 +526,8 @@ impl ClientMachine {
             return;
         }
         let local = delivery == Delivery::Local;
-        self.set_phase(Phase::Opening(Media::new(delivery)));
+        let (paused, speed) = (self.player.paused, self.player.speed);
+        self.set_phase(Phase::Opening(Media::new(delivery, paused, speed)));
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
         self.player_cmd(PlayerCmd::Load { media, subtitles });

@@ -129,7 +129,7 @@ fn a_user_pause_goes_to_the_room_with_the_room_position() {
     let effects = h.event(PlayerEvent::Pause(true));
     assert_eq!(
         room_requests(&effects),
-        [ClientMsg::command(1, Action::Pause { position_ms: Some(7_000) })]
+        [ClientMsg::command_in(RunId(1), 1, Action::Pause { position_ms: Some(7_000) })]
     );
 }
 
@@ -149,7 +149,7 @@ fn a_seek_by_the_user_goes_to_the_room() {
     let effects = h.event(PlayerEvent::Seeked { position_ms: 60_000 });
     assert_eq!(
         room_requests(&effects),
-        [ClientMsg::command(1, Action::Seek { position_ms: 60_000 })]
+        [ClientMsg::command_in(RunId(1), 1, Action::Seek { position_ms: 60_000 })]
     );
 }
 
@@ -160,9 +160,9 @@ fn a_held_seek_key_reaches_the_room_four_times_a_second() {
     asked.extend(room_requests(&h.ui(UiCommand::Seek(10_000))));
     asked.extend(room_requests(&h.later(50).ui(UiCommand::Seek(11_000))));
     asked.extend(room_requests(&h.later(50).ui(UiCommand::Seek(12_000))));
-    assert_eq!(asked, [ClientMsg::command(1, Action::Seek { position_ms: 10_000 })]);
+    assert_eq!(asked, [ClientMsg::command_in(RunId(1), 1, Action::Seek { position_ms: 10_000 })]);
     let later = room_requests(&h.later(200).input(Input::Tick));
-    assert_eq!(later, [ClientMsg::command(2, Action::Seek { position_ms: 12_000 })]);
+    assert_eq!(later, [ClientMsg::command_in(RunId(1), 2, Action::Seek { position_ms: 12_000 })]);
 }
 
 #[test]
@@ -180,13 +180,13 @@ fn resuming_does_not_jump_ahead_by_the_pause() {
     let pause = h.event(PlayerEvent::Pause(true));
     assert_eq!(
         room_requests(&pause),
-        [ClientMsg::command(1, Action::Pause { position_ms: Some(4_000) })]
+        [ClientMsg::command_in(RunId(1), 1, Action::Pause { position_ms: Some(4_000) })]
     );
     h.later(10_000);
     let play = h.event(PlayerEvent::Pause(false));
     assert_eq!(
         room_requests(&play),
-        [ClientMsg::command(2, Action::Play { position_ms: Some(4_000) })]
+        [ClientMsg::command_in(RunId(1), 2, Action::Play { position_ms: Some(4_000) })]
     );
 }
 
@@ -285,7 +285,7 @@ fn my_own_undo_is_not_offered_back() {
     let effects = h.ui(UiCommand::UndoSeek);
     assert_eq!(
         room_requests(&effects),
-        [ClientMsg::command(1, Action::Seek { position_ms: 5_000 })]
+        [ClientMsg::command_in(RunId(1), 1, Action::Seek { position_ms: 5_000 })]
     );
     h.msg(ServerMsg::Event(Event::Notice {
         actor: Some(ME),
@@ -504,4 +504,197 @@ fn a_correcting_seek_takes_its_drift_with_it() {
     let effects = report(&mut h, 1_500, 2_800);
     assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
     assert!(drifts(&effects).is_empty(), "over before a ping could tell it");
+}
+
+/// In step and playing, my player opened the next item, whose room is at `next`: mpv plays
+/// on through a load, and reports no `pause` as nothing changed.
+fn next_item_opened_while_playing(next: impl FnOnce(u64) -> PlaybackState) -> Harness {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    let items = vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))];
+    h.msg(ServerMsg::Playlist { items });
+    let next = next(h.now);
+    h.msg(ServerMsg::Playback(next));
+    h.input(Input::Located {
+        item_id: ItemId(2),
+        purpose: Purpose::Current,
+        found: Located { cached: Some("/cache/y".into()), ..Located::default() },
+        epoch: h.m.epoch(),
+    });
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    h
+}
+
+#[test]
+fn a_player_that_plays_on_into_the_next_item_is_paused_while_the_room_waits() {
+    let wait = Wait { reason: WaitReason::ItemStart, waiting_for: vec![OTHER], then_play: true };
+    let mut h = next_item_opened_while_playing(|now| PlaybackState {
+        stage: Stage::Waiting(wait),
+        ..playback(Some(2), 0, now, false)
+    });
+    h.later(250).event(PlayerEvent::TimePos(250));
+    let effects = h.input(Input::Tick);
+    assert_eq!(player_cmds(&effects), [PlayerCmd::Pause]);
+}
+
+#[test]
+fn a_player_that_plays_on_into_the_next_item_is_left_alone_once_in_step() {
+    let mut h = next_item_opened_while_playing(|now| playback(Some(2), 0, now, false));
+    for i in 1..=40 {
+        h.later(250).event(PlayerEvent::TimePos(i * 250));
+        assert_eq!(player_cmds(&h.input(Input::Tick)), [], "after {} ms", i * 250);
+    }
+}
+
+/// The pause is reported while the next item is not in the player's hands yet.
+#[test]
+fn a_pause_between_two_items_is_known_in_the_next_one() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    let items = vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))];
+    h.msg(ServerMsg::Playlist { items });
+    h.msg(ServerMsg::Playback(playback(Some(2), 0, h.now, false)));
+    h.event(PlayerEvent::Pause(true));
+    h.input(Input::Located {
+        item_id: ItemId(2),
+        purpose: Purpose::Current,
+        found: Located { cached: Some("/cache/y".into()), ..Located::default() },
+        epoch: h.m.epoch(),
+    });
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    assert_eq!(player_cmds(&h.input(Input::Tick)), [PlayerCmd::Play]);
+}
+
+/// Where a seek lands says how long it took only if the room played on meanwhile.
+#[test]
+fn a_seek_landing_after_the_room_jumped_does_not_change_the_next_one() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
+    assert_eq!(seeks(&effects), [60_000]);
+    // The room jumps on before that seek lands.
+    h.later(100);
+    let jumped_at = h.now;
+    h.msg(ServerMsg::Playback(playback(Some(1), 200_000, jumped_at, false)));
+    h.later(100).event(PlayerEvent::Seeked { position_ms: 60_000 });
+    let mut effects = Vec::new();
+    while seeks(&effects).is_empty() {
+        effects = h.later(250).input(Input::Tick);
+        assert!(h.now < 20_000, "never follows the room");
+    }
+    let room = 200_000 + h.now - jumped_at;
+    assert_eq!(seeks(&effects), [room], "straight to where the room is");
+}
+
+/// The room went on to `room_ms`, past the 600 s of my copy; my player was sent after it
+/// and stopped at `lands_ms`, the last picture it has.
+fn sent_past_the_end(room_ms: u64, paused: bool, lands_ms: u64) -> (Harness, Vec<Effect>) {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), room_ms, h.now, paused)));
+    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
+    if paused {
+        h.event(PlayerEvent::Pause(true));
+    }
+    let effects = h.later(100).event(PlayerEvent::Seeked { position_ms: lands_ms });
+    (h, effects)
+}
+
+#[test]
+fn a_shorter_copy_does_not_take_the_room_back_to_its_end() {
+    let (_, effects) = sent_past_the_end(700_000, true, 600_000);
+    assert_eq!(room_requests(&effects), []);
+}
+
+/// The sound may go on for seconds after the last picture: that is where mpv stops, and it
+/// does not say that this is the end when it is paused.
+#[test]
+fn a_paused_player_stays_at_the_last_picture_of_a_shorter_copy() {
+    let (mut h, mut effects) = sent_past_the_end(700_000, true, 597_000);
+    for _ in 0..40 {
+        effects.extend(h.later(250).input(Input::Tick));
+    }
+    assert_eq!((room_requests(&effects), player_cmds(&effects)), (vec![], vec![]));
+}
+
+#[test]
+fn a_player_at_the_end_of_a_shorter_copy_waits_there_until_the_room_comes_back() {
+    let (mut h, mut effects) = sent_past_the_end(700_000, false, 597_000);
+    effects.extend(h.event(PlayerEvent::Eof));
+    for _ in 0..40 {
+        effects.extend(h.later(250).input(Input::Tick));
+    }
+    assert_eq!((room_requests(&effects), player_cmds(&effects)), (vec![], vec![]));
+    assert_eq!(h.snap().player_position_ms, Some(597_000));
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 100_000, h.now, false)));
+    assert_eq!(seeks(&effects), [100_000], "as if it had never been past the end");
+}
+
+/// A live stream grows after it was opened: the length it had then is not its end.
+#[test]
+fn a_stream_that_plays_on_past_its_length_is_still_kept_in_step() {
+    let mut h = in_step();
+    for _ in 0..1_300 {
+        assert_eq!(player_cmds(&report(&mut h, 500, 0)), []);
+    }
+    let effects = report(&mut h, 500, 5_000);
+    let effects = [effects, h.later(2_000).input(Input::Tick)].concat();
+    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
+    let room = h.now - 1_000;
+    let effects = h.event(PlayerEvent::Seeked { position_ms: room - 100_000 });
+    assert_eq!(room_requests(&effects).len(), 1, "a jump of the user's");
+}
+
+/// My player reached the end of the item with the room.
+fn at_the_end() -> Harness {
+    let mut h = in_step();
+    h.later(599_000);
+    h.event(PlayerEvent::TimePos(600_000));
+    assert_eq!(statuses(&h.event(PlayerEvent::Eof)), [PlayerReport::Ended]);
+    h
+}
+
+/// The player does not move, so it reports no other end.
+#[test]
+fn a_player_already_at_the_end_has_ended_in_a_run_that_starts_there() {
+    let mut h = at_the_end();
+    let at_end = PlaybackState { run: RunId(9), ..playback(Some(1), 600_000, h.now, false) };
+    let mut effects = h.msg(ServerMsg::Playback(at_end));
+    for _ in 0..8 {
+        effects.extend(h.later(250).input(Input::Tick));
+    }
+    assert!(seeks(&effects).is_empty(), "{effects:?}");
+    assert_eq!(statuses(&effects), [PlayerReport::Ended]);
+}
+
+#[test]
+fn a_player_still_at_the_end_has_not_ended_in_a_run_that_starts_over() {
+    let mut h = at_the_end();
+    let over = PlaybackState { run: RunId(9), ..playback(Some(1), 0, h.now, false) };
+    let mut effects = h.msg(ServerMsg::Playback(over));
+    effects.extend(h.later(250).input(Input::Tick));
+    effects.extend(h.event(PlayerEvent::Seeked { position_ms: 0 }));
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+/// The same item starts again before a held seek had its turn: it was about the start before.
+#[test]
+fn a_held_seek_is_dropped_when_the_item_starts_again() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    h.event(PlayerEvent::Seeked { position_ms: 60_000 });
+    h.later(50).event(PlayerEvent::Seeked { position_ms: 70_000 });
+    let again = PlaybackState { run: RunId(9), ..playback(Some(1), 0, h.now, false) };
+    h.msg(ServerMsg::Playback(again));
+    assert_eq!(room_requests(&h.later(500).input(Input::Tick)), []);
+}
+
+/// Pause in the window has no position: it is as good for the next item.
+#[test]
+fn only_a_request_with_a_position_is_about_a_run() {
+    let mut h = in_step();
+    let pause = ClientMsg::command(1, Action::Pause { position_ms: None });
+    assert_eq!(room_requests(&h.ui(UiCommand::Pause)), [pause]);
+    let seek = ClientMsg::command_in(RunId(1), 2, Action::Seek { position_ms: 5_000 });
+    assert_eq!(room_requests(&h.ui(UiCommand::Seek(5_000))), [seek]);
 }

@@ -518,7 +518,9 @@ flowchart LR
     L -->|no| D[Refused]
     L -->|yes| R{Has the right?}
     R -->|no| D
-    R -->|yes| V{Values make sense?}
+    R -->|yes| U{Another item started meanwhile?}
+    U -->|yes| D
+    U -->|no| V{Values make sense?}
     V -->|no| D
     V -->|yes| S[The room changes]
     S --> A[Everyone is told]
@@ -552,7 +554,8 @@ stateDiagram-v2
   someone in control presses **Start without them**.
 - Play and pause during a wait decide what comes after it. Seeking and changing the speed
   never change the state.
-- Every start of an item has a new number, its *run*. Reports about another run are ignored.
+- Every start of an item has a new number, its *run*. Reports about another run are ignored;
+  a pause, play or jump to a position in another run is refused.
 
 ### A participant's player
 

@@ -45,7 +45,7 @@ weakness, and with 2 if any could not run (the room full, say). One at a time: `
 | `seek-storm` | a guest seeking, pausing and playing as fast as it can | the others' players are moved a few times, not once per command |
 | `big-playlist` | a playlist of the longest links up to its size limit, moved again and again, while one participant stops reading | refused past 1 MiB, moves limited, the non-reader let go |
 | `delays` | a guest whose player stalls again and again; then the room is told not to wait for them | the room waits, then goes on and is not held up again |
-| `old-run` | reports about an earlier start of the item, or one that never was | they change nothing |
+| `old-run` | reports and commands about an earlier start of the item, or one that never was | they change nothing |
 | `report-flood` | a guest's player reporting something new as fast as the connection may | the others get the room at most four times a second |
 | `frames` | WebSocket frames written by hand: 4 EiB long, 1.25 MiB in fragments, 2000 pings, unmasked, reserved bits and opcodes, broken UTF-8; and a message in one-byte fragments | each closes its connection; the fragmented message is answered |
 | `hub-stall` | eight tasks sending Hellos with wrong tokens while a member's chat is timed | the chat keeps its pace |

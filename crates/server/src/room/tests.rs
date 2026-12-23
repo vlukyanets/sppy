@@ -3391,3 +3391,57 @@ mod do_not_wait {
         assert_eq!(hints(&stall(&mut r, 81_000, b)), [], "said once");
     }
 }
+
+/// Commands that were on their way when another item started.
+mod run_over {
+    use super::*;
+
+    /// Item 1 is over, item 2 waits for its start; the run of item 1.
+    fn next_item() -> (Room, ParticipantId, RunId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let link = |s: &str| Source::Url { url: s.into() };
+        add(&mut r, 0, h, vec![link("https://a/"), link("https://b/")], None);
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+        status(&mut r, 0, h, 1, ready());
+        let run = r.playback().run;
+        ended(&mut r, 60_000, h, 1);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+        (r, h, run)
+    }
+
+    #[test]
+    fn a_position_in_the_item_before_is_refused_in_the_next() {
+        for action in [
+            Action::Pause { position_ms: Some(60_000) },
+            Action::Play { position_ms: Some(60_000) },
+            Action::Seek { position_ms: 30_000 },
+        ] {
+            let (mut r, h, run) = next_item();
+            let before = r.playback();
+            let effects = r.command(60_050, h, ClientMsg::command_in(run, 2, action));
+            assert_denied(&effects, h, 2, ErrorCode::RunOver);
+            assert_eq!(r.playback(), before);
+        }
+    }
+
+    #[test]
+    fn a_position_in_the_current_run_is_taken() {
+        let (mut r, h, _) = next_item();
+        let pause = Action::Pause { position_ms: Some(5_000) };
+        r.command(60_050, h, ClientMsg::command_in(r.playback().run, 2, pause));
+        assert_eq!(r.playback().position_ms, 5_000);
+        assert!(!r.playback().wants_to_play());
+    }
+
+    /// Who may not do it is told that, not to try again.
+    #[test]
+    fn the_right_comes_before_the_run() {
+        let (mut r, h, run) = next_item();
+        let g = join(&mut r, "guest");
+        let host_only = Action::SetControlMode { mode: ControlMode::HostOnly };
+        r.command(60_000, h, ClientMsg::command(2, host_only));
+        let seek = ClientMsg::command_in(run, 3, Action::Seek { position_ms: 1 });
+        assert_denied(&r.command(60_050, g, seek), g, 3, ErrorCode::NotPermitted);
+    }
+}

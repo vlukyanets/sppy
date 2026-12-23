@@ -303,7 +303,11 @@ impl Room {
     /// Handle a room-level message from `pid`.
     pub fn command(&mut self, now_ms: u64, pid: ParticipantId, msg: ClientMsg) -> Vec<Effect> {
         match msg {
-            ClientMsg::Command { req_id, action } => match self.admit(now_ms, pid, &action) {
+            ClientMsg::Command { req_id, run, action } => match self.admit(now_ms, pid, &action) {
+                // It was on its way when another item started.
+                Ok(()) if run.is_some_and(|run| run != self.run) => {
+                    self.denied(pid, req_id, ErrorCode::RunOver)
+                }
                 Ok(()) => self.act(now_ms, pid, req_id, action),
                 Err(code) => self.denied(pid, req_id, code),
             },

@@ -828,9 +828,10 @@ pub async fn delays(t: &Target) -> Result<Report> {
     Ok(r)
 }
 
-/// Reports about a start that is over: they must not start, end or skip the one after it.
+/// Reports and commands about a start that is over: they must not start, end, skip or move
+/// the one after it.
 pub async fn old_run(t: &Target) -> Result<Report> {
-    let mut r = Report::new("old-run", "reports about an earlier start of the item");
+    let mut r = Report::new("old-run", "reports and commands about an earlier start of the item");
     let (mut ws, _) = t.join("old-run").await?;
     let (mut other, _) = t.join("old-run-2").await?;
     let (item, old) = match current_link(&mut ws, &unique_link("old-run")).await {
@@ -850,6 +851,14 @@ pub async fn old_run(t: &Target) -> Result<Report> {
             send(&mut ws, &player(run, said.clone(), true)).await?;
             send(&mut other, &player(run, said, true)).await?;
         }
+        // Only the first one asks: a refusal comes with the playback, as a change does.
+        for action in [
+            Action::Pause { position_ms: Some(60_000) },
+            Action::Play { position_ms: Some(60_000) },
+            Action::Seek { position_ms: 60_000 },
+        ] {
+            send(&mut ws, &ClientMsg::command_in(run, 905, action)).await?;
+        }
     }
     let seen = collect(&mut other, Duration::from_secs(1)).await;
     let changed = seen.iter().filter(|m| matches!(m, ServerMsg::Playback(_))).count();
@@ -861,7 +870,7 @@ pub async fn old_run(t: &Target) -> Result<Report> {
     let starts = until(&mut other, |m| matches!(m, ServerMsg::Playback(p) if p.is_playing()));
     let started = starts.await.is_some();
     r.line(format!(
-        "18 reports about other starts changed the playback {changed} times and the room {shown} \
+        "18 reports and 9 commands about other starts changed the playback {changed} times and the room {shown} \
          times; the right one starts the item: {started}"
     ));
     remove(&mut ws, item).await;
@@ -870,9 +879,9 @@ pub async fn old_run(t: &Target) -> Result<Report> {
     if !started {
         r.info("the item never started: someone else is in the room?");
     } else if changed + shown == 0 {
-        r.ok("reports about another start change nothing");
+        r.ok("reports and commands about another start change nothing");
     } else {
-        r.weak("a report about another start changed the room");
+        r.weak("a report or a command about another start changed the room");
     }
     Ok(r)
 }

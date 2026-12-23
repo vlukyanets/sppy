@@ -14,7 +14,7 @@ use crate::item::{Media, Phase, Reserve};
 /// setting for it.
 const DEFAULT_RESERVE_MS: u64 = 10_000;
 /// A seek that lands this close to where the player ended leaves it at the end.
-const AT_THE_END_MS: u64 = 500;
+pub(crate) const AT_THE_END_MS: u64 = 500;
 
 impl ClientMachine {
     /// The media the player has, loaded or still loading.
@@ -40,6 +40,7 @@ impl ClientMachine {
                 let Phase::Opening(m) = &c.phase else { return };
                 let mut m = m.clone();
                 m.duration_ms = *duration_ms;
+                m.ends_at = *duration_ms;
                 m.title = title.clone();
                 c.phase = Phase::Following(m);
                 self.update_reserve();
@@ -64,6 +65,8 @@ impl ClientMachine {
                 if let Some(Phase::Following(m)) = self.items.current.as_mut().map(|c| &mut c.phase)
                 {
                     m.ended_at = Some(m.pos_ms);
+                    m.ended_before = false;
+                    m.ends_at = Some(m.pos_ms);
                 }
             }
             PlayerEvent::Seeked { position_ms } => {

@@ -450,6 +450,7 @@ impl Hub {
                             | Action::AddMediaFolder { .. }
                             | Action::RemoveMediaFolder { .. }
                             | Action::RescanLibrary),
+                        ..
                     } => (req_id, action),
                     msg => {
                         let effects = slot.room.command(now, pid, msg);

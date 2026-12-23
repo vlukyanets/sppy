@@ -72,9 +72,10 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
         ),
         ("Ping", ClientMsg::ping(123)),
         ("Bye", ClientMsg::Bye),
-        ("Play", ClientMsg::command(1, Action::Play { position_ms: Some(1000) })),
+        ("Play", ClientMsg::command_in(RunId(5), 1, Action::Play { position_ms: Some(1000) })),
         ("Pause", ClientMsg::command(2, Action::Pause { position_ms: None })),
-        ("Seek", ClientMsg::command(3, Action::Seek { position_ms: 120_000 })),
+        ("PauseAt", ClientMsg::command_in(RunId(5), 2, Action::Pause { position_ms: Some(1000) })),
+        ("Seek", ClientMsg::command_in(RunId(5), 3, Action::Seek { position_ms: 120_000 })),
         ("SetSpeed", ClientMsg::command(4, Action::SetSpeed { speed: 1.25 })),
         (
             "PlaylistAdd",
@@ -300,6 +301,7 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
             }),
         ),
         ("Denied", ServerMsg::Denied { req_id: 4, code: ErrorCode::NotPermitted }),
+        ("DeniedRunOver", ServerMsg::Denied { req_id: 5, code: ErrorCode::RunOver }),
         (
             "Library",
             ServerMsg::Library {
@@ -380,7 +382,7 @@ fn roundtrip_all() {
 #[test]
 fn seek_wire_format() {
     assert_eq!(
-        encode(&ClientMsg::command(7, Action::Seek { position_ms: 120000 })),
-        r#"{"type":"Command","req_id":7,"action":{"kind":"Seek","position_ms":120000}}"#
+        encode(&ClientMsg::command_in(RunId(5), 7, Action::Seek { position_ms: 120000 })),
+        r#"{"type":"Command","req_id":7,"run":5,"action":{"kind":"Seek","position_ms":120000}}"#
     );
 }

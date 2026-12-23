@@ -5,6 +5,7 @@ expression: msg
 {
   "type": "Command",
   "req_id": 1,
+  "run": 5,
   "action": {
     "kind": "Play",
     "position_ms": 1000

@@ -91,9 +91,18 @@ impl EchoFilter {
 
     /// Whether one of our own seeks is still in flight.
     pub fn seek_pending(&self, now_ms: u64) -> bool {
-        self.pending.iter().any(|(t, op)| {
-            matches!(op, PendingOp::Seek { .. })
-                && now_ms.saturating_sub(*t) <= SEEK_TIMEOUT_MS.max(self.timeout_ms)
+        self.awaited_seek(now_ms).is_some()
+    }
+
+    /// Where the last of our own seeks still in flight goes.
+    pub fn awaited_seek(&self, now_ms: u64) -> Option<u64> {
+        self.pending.iter().rev().find_map(|(t, op)| match op {
+            PendingOp::Seek { target_ms }
+                if now_ms.saturating_sub(*t) <= SEEK_TIMEOUT_MS.max(self.timeout_ms) =>
+            {
+                Some(*target_ms)
+            }
+            _ => None,
         })
     }
 

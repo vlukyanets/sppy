@@ -10,6 +10,7 @@ use crate::api::ConnState;
 use crate::io::Effect;
 use crate::item::{Media, Phase, Reserve, Step};
 use crate::player::PlayerState;
+use crate::status::AT_THE_END_MS;
 
 #[derive(Debug, Default)]
 pub(crate) struct Reports {
@@ -26,7 +27,6 @@ pub(crate) struct Reports {
 impl Media {
     fn report(&self) -> PlayerReport {
         match self.reserve {
-            _ if self.ended_at.is_some() => PlayerReport::Ended,
             Reserve::Filling => PlayerReport::Loading,
             Reserve::Full => PlayerReport::Ready,
             Reserve::RanOut => PlayerReport::Stalled,
@@ -45,8 +45,9 @@ impl ClientMachine {
         self.reports_on_playback();
     }
 
-    /// In a new run nobody is ready, and nobody has reached the end. In any case the room
-    /// forgot the drifts it knew: measured against the position before, they mean nothing.
+    /// In a new run nobody is ready, and an end reached before is not one of this run. In
+    /// any case the room forgot the drifts it knew: measured against the position before,
+    /// they mean nothing.
     pub(crate) fn reports_on_playback(&mut self) {
         self.reports.last_telemetry = None;
         if let Some(m) = self.media_mut() {
@@ -58,9 +59,18 @@ impl ClientMachine {
         }
         self.reports.run = run;
         self.reports.ready = false;
+        self.follow_on_new_run();
         if let Some(m) = self.media_mut() {
-            m.ended_at = None;
+            m.ended_before = true;
         }
+    }
+
+    /// Whether my player stands at the end of the item, in this run. One that got there
+    /// before and need not move for this run reports no other end.
+    fn has_ended(&self, m: &Media) -> bool {
+        let room_is_there =
+            |at| self.target().is_some_and(|t| t.position_ms.saturating_add(AT_THE_END_MS) >= at);
+        m.ended_at.is_some_and(|at| !m.ended_before || room_is_there(at))
     }
 
     /// My player as the room should know it; `None` without a current item.
@@ -70,6 +80,9 @@ impl ClientMachine {
         let phase = self.items.current.as_ref().filter(|c| c.id == item_id).map(|c| &c.phase);
         let player = match (&self.player.state, phase) {
             (PlayerState::None | PlayerState::ClosedByUser, _) => PlayerReport::Closed,
+            (PlayerState::Open { .. }, Some(Phase::Following(m))) if self.has_ended(m) => {
+                PlayerReport::Ended
+            }
             (PlayerState::Open { .. }, Some(Phase::Following(m))) => m.report(),
             (PlayerState::Open { .. }, Some(Phase::Unable { message })) => {
                 PlayerReport::Failed { message: message.clone() }
