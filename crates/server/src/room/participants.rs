@@ -116,7 +116,7 @@ impl Room {
         m.info.connected = true;
         m.disconnected_at = None;
         let pid = m.info.id;
-        let waited_for = self.is_active(pid) && self.join_item_start(pid);
+        let waited_for = self.counts(pid) && self.join_item_start(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {

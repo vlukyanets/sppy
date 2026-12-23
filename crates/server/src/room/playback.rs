@@ -91,7 +91,7 @@ impl Room {
             .values()
             .filter(|e| Some(e.item_id) == self.item_id)
             .filter(|e| {
-                self.is_active(e.participant_id)
+                self.counts(e.participant_id)
                     && self
                         .member(e.participant_id)
                         .is_some_and(|m| matches!(m.info.status, MediaStatus::Ready { .. }))

@@ -326,7 +326,7 @@ impl Room {
         }
         self.on_item_changed();
         let ev = match next {
-            Some(_) => StageEvent::Selected { waiting_for: self.active_ids(), play: !paused },
+            Some(_) => StageEvent::Selected { waiting_for: self.counted(), play: !paused },
             None => StageEvent::Cleared,
         };
         self.go(now_ms, ev);

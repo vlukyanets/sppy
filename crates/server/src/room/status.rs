@@ -62,7 +62,7 @@ impl Room {
                 *duration_ms = None;
             }
         }
-        let was_active = self.is_active(pid);
+        let counted_before = self.counts(pid);
         let Some(m) = self.member_mut(pid) else {
             return Vec::new();
         };
@@ -74,7 +74,7 @@ impl Room {
         if !matches!(status, MediaStatus::Ready { .. }) {
             m.lengthened = None;
         }
-        let joined_the_start = !was_active && self.is_active(pid) && self.join_item_start(pid);
+        let joined_the_start = !counted_before && self.counts(pid) && self.join_item_start(pid);
         match status {
             MediaStatus::Stalled => {
                 self.stalled_since.entry(pid).or_insert(now_ms);
@@ -183,7 +183,7 @@ impl Room {
             && sppy_proto::ready_needed(self.ready_check, self.members.iter().map(|m| &m.info));
         let still_waiting = waiting_for.iter().any(|pid| {
             self.member(*pid).is_some_and(|m| {
-                self.is_active(m.info.id)
+                self.counts(m.info.id)
                     && (!matches!(m.info.status, MediaStatus::Ready { .. })
                         || (wants_ready && !m.info.ready))
             })
@@ -228,9 +228,7 @@ impl Room {
         let mut stalled: Vec<ParticipantId> = self
             .stalled_since
             .iter()
-            .filter(|(pid, since)| {
-                now_ms.saturating_sub(**since) >= limit_ms && self.is_active(**pid)
-            })
+            .filter(|(pid, since)| now_ms.saturating_sub(**since) >= limit_ms && self.counts(**pid))
             .map(|(pid, _)| *pid)
             .collect();
         if stalled.is_empty() {
@@ -278,9 +276,9 @@ impl Room {
         let over = match self.server_duration() {
             Some(d) => self.stage == Stage::Playing && expected >= d,
             None => {
-                let active = self.active_ids();
+                let counted = self.counted();
                 let everyone =
-                    !self.ended.is_empty() && active.iter().all(|p| self.ended.contains(p));
+                    !self.ended.is_empty() && counted.iter().all(|p| self.ended.contains(p));
                 // A player that never reports its end does not hold the room forever.
                 let late = item.duration_ms.is_some_and(|d| {
                     self.stage == Stage::Playing && expected >= d.saturating_add(LATE_END_MS)

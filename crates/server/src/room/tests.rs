@@ -958,6 +958,30 @@ mod status {
         assert_eq!(r.playback().position_ms, 30_000);
     }
 
+    /// One rule for the start, a stall and the end: who cannot show the item has no say.
+    #[test]
+    fn whoever_cannot_show_the_item_decides_nothing() {
+        let failed = MediaStatus::Failed { message: "x".into() };
+        for gone in [Some(failed), Some(MediaStatus::PlayerClosed), None] {
+            let (mut r, h, g) = playing_room();
+            status(&mut r, 500, g, 1, MediaStatus::Stalled);
+            match &gone {
+                Some(s) => drop(status(&mut r, 1_000, g, 1, s.clone())),
+                None => drop(r.disconnected(1_000, g)),
+            }
+            r.tick(20_000);
+            assert!(r.playback().is_playing(), "no stall: {gone:?}");
+            r.command(21_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "the end: {gone:?}");
+            // The next item asks everyone anew, but not a closed player or a lost one.
+            if let Some(MediaStatus::Failed { .. }) = gone {
+                status(&mut r, 21_000, g, 2, gone.clone().unwrap());
+            }
+            status(&mut r, 22_000, h, 2, ready());
+            assert!(r.playback().is_playing(), "the start: {gone:?}");
+        }
+    }
+
     #[test]
     fn item_start_hold_released_when_all_ready() {
         let mut r = room();

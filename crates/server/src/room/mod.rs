@@ -385,11 +385,13 @@ impl Room {
     }
 
     /// Participants who can block the room: connected, player open, not failed.
-    fn active_ids(&self) -> Vec<ParticipantId> {
-        self.members.iter().map(|m| m.info.id).filter(|pid| self.is_active(*pid)).collect()
+    fn counted(&self) -> Vec<ParticipantId> {
+        self.members.iter().map(|m| m.info.id).filter(|pid| self.counts(*pid)).collect()
     }
 
-    fn is_active(&self, pid: ParticipantId) -> bool {
+    /// Whether the room reckons with `pid` when it decides anything: whom a start or a stall
+    /// waits for, whom it goes back for, who must have reached the end.
+    fn counts(&self, pid: ParticipantId) -> bool {
         self.member(pid).is_some_and(|m| m.info.takes_part())
     }
 
