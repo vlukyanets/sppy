@@ -6,11 +6,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use sppy_common::link::{ServerAddress, parse_address};
 use sppy_proto::{
     Action, ChatMessage, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId,
-    PlaybackState, ProgressEntry, ReqId, RoomState, ServerMsg, Welcome,
+    PlaybackState, ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Welcome,
 };
 
 use crate::ClientMachine;
-use crate::api::{AuthToken, ConnState, ServerFolders, UiCommand, UiEvent};
+use crate::api::{AuthToken, ConnState, DelayHint, ServerFolders, UiCommand, UiEvent};
 use crate::io::{ConnInput, Effect};
 use crate::notice::{denied_text, nickname, osd_worthy, reject_text, render_notice};
 
@@ -52,6 +52,8 @@ pub(crate) struct Conn {
     pub invite_token: Option<String>,
     pub server_folders: Option<ServerFolders>,
     pub chat_history: Vec<ChatMessage>,
+    /// Who the server says keeps holding the room up, and in which run of an item.
+    pub keeps_delaying: Option<(ParticipantId, RunId)>,
 }
 
 impl Conn {
@@ -144,6 +146,9 @@ impl ClientMachine {
             }
             UiCommand::RescanLibrary => {
                 self.request(Action::RescanLibrary);
+            }
+            UiCommand::SetWait(participant_id, wait) => {
+                self.request(Action::SetWait { participant_id, wait });
             }
             UiCommand::StartWithoutWaiting => {
                 self.request(Action::StartWithoutWaiting);
@@ -275,6 +280,17 @@ impl ClientMachine {
         self.on_joined();
     }
 
+    /// The hint about who keeps holding the room up, for as long as it is about this item
+    /// and there is something I can do about it.
+    pub(crate) fn delay_hint(&self) -> Option<DelayHint> {
+        let (participant_id, run) = self.conn.keeps_delaying?;
+        let room = self.conn.room.as_ref()?;
+        let same_item = self.conn.playback.as_ref().is_some_and(|p| p.run == run);
+        let them = room.participants.iter().find(|p| p.id == participant_id)?;
+        (same_item && them.waited_for && room.allows(self.conn.me?, Right::Control))
+            .then(|| DelayHint { participant_id, nickname: nickname(room, participant_id) })
+    }
+
     fn on_server_msg(&mut self, msg: ServerMsg) {
         match msg {
             ServerMsg::Playback(p) => {
@@ -282,6 +298,12 @@ impl ClientMachine {
                 self.on_playback_changed();
             }
             ServerMsg::Room(r) => {
+                // Waited for again later, they are not the talk of the room any more.
+                if let Some((pid, _)) = self.conn.keeps_delaying
+                    && !r.participants.iter().any(|p| p.id == pid && p.waited_for)
+                {
+                    self.conn.keeps_delaying = None;
+                }
                 if let Some(me) = self.conn.me
                     && let Some(p) = r.participants.iter().find(|p| p.id == me)
                 {
@@ -318,6 +340,10 @@ impl ClientMachine {
             ServerMsg::Event(Event::Notice { actor, action }) => {
                 if let sppy_proto::NoticeAction::Seeked { from_ms, to_ms } = action {
                     self.offer_undo(actor, from_ms, to_ms);
+                }
+                if let sppy_proto::NoticeAction::KeepsDelaying { participant_id } = action {
+                    let run = self.conn.playback.as_ref().map(|p| p.run);
+                    self.conn.keeps_delaying = run.map(|run| (participant_id, run));
                 }
                 let Some(room) = &self.conn.room else { return };
                 let name = actor.map(|a| nickname(room, a));

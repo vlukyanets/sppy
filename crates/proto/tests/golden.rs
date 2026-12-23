@@ -286,6 +286,13 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
             }),
         ),
         (
+            "EventNoticeKeepsDelaying",
+            ServerMsg::Event(Event::Notice {
+                actor: None,
+                action: NoticeAction::KeepsDelaying { participant_id: ParticipantId(2) },
+            }),
+        ),
+        (
             "EventNoticeLagPolicyChanged",
             ServerMsg::Event(Event::Notice {
                 actor: Some(ParticipantId(1)),

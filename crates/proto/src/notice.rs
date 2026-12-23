@@ -66,6 +66,11 @@ pub enum NoticeAction {
         participant_id: ParticipantId,
         wait: bool,
     },
+    /// Only to those who control the room: this participant has held it up again and again
+    /// during the current item. They may tell it to go on without them.
+    KeepsDelaying {
+        participant_id: ParticipantId,
+    },
     WaitStarted {
         wait: Wait,
     },

@@ -1,5 +1,6 @@
 //! Pure room state machine (spec §4.9). No I/O: time is passed in, effects are returned.
 
+mod delays;
 mod gate;
 mod participants;
 mod permissions;
@@ -128,6 +129,8 @@ struct Member {
     /// item, however often its reports go back and forth).
     fell_back: Option<ItemId>,
     resume_rate: TokenBucket,
+    /// How often they held the room up during the current item.
+    delays: u32,
 }
 
 /// The whole pure state of the single room.
@@ -161,6 +164,8 @@ pub struct Room {
     stalled_since: HashMap<ParticipantId, u64>,
     progress: HashMap<ParticipantId, ProgressEntry>,
     progress_dirty: bool,
+    /// See [`Room::check_slow_start`].
+    last_one: Option<delays::LastOne>,
     last_progress_ms: Option<u64>,
     /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
     room_dirty: bool,
@@ -195,6 +200,7 @@ impl Room {
             stalled_since: HashMap::new(),
             progress: HashMap::new(),
             progress_dirty: false,
+            last_one: None,
             last_progress_ms: None,
             room_dirty: false,
             items_dirty: Vec::new(),
@@ -269,6 +275,7 @@ impl Room {
             effects.extend(self.broadcast_item(id));
         }
         effects.extend(self.expire_disconnected(now_ms));
+        effects.extend(self.check_slow_start(now_ms));
         effects.extend(self.check_stalls(now_ms));
         effects.extend(self.follow_slowest(now_ms));
         effects.extend(self.flush_progress(now_ms));
@@ -402,6 +409,7 @@ impl Room {
     /// Hook for per-item state that must reset on item change (extended later).
     fn on_item_changed(&mut self) {
         self.stalled_since.clear();
+        self.forget_delays();
         self.progress.clear();
         self.progress_dirty = false;
         for m in &mut self.members {

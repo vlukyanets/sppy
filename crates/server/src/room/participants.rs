@@ -75,6 +75,7 @@ impl Room {
             lengthened: None,
             fell_back: None,
             resume_rate: TokenBucket::new(now_ms, RESUME_BURST, RESUME_REFILL_MS),
+            delays: 0,
         });
         let waited_for = self.join_item_start(pid);
         let mut effects =

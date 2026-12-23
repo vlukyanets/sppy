@@ -3205,4 +3205,107 @@ mod do_not_wait {
             assert_eq!(r.playback().item_id, Some(ItemId(2)), "marked first: {mark_first}");
         }
     }
+
+    fn hints(effects: &[Effect]) -> Vec<(ParticipantId, ParticipantId)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Send {
+                    to,
+                    msg:
+                        ServerMsg::Event(Event::Notice {
+                            action: NoticeAction::KeepsDelaying { participant_id },
+                            ..
+                        }),
+                } => Some((*to, *participant_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// All three play item 1; the host and `a` control the room, `b` does not.
+    fn playing() -> (Room, ParticipantId, ParticipantId, ParticipantId) {
+        let (mut r, h, a, b) = starting();
+        status(&mut r, 0, a, 1, ready());
+        status(&mut r, 0, b, 1, ready());
+        let mode = Action::SetControlMode { mode: ControlMode::Selected };
+        r.command(0, h, ClientMsg::command(2, mode));
+        let give = Action::SetCanControl { participant_id: a, allowed: true };
+        r.command(0, h, ClientMsg::command(3, give));
+        assert!(r.playback().is_playing());
+        (r, h, a, b)
+    }
+
+    /// `pid` stalls until the room waits, then goes on; what the tick that waited said.
+    fn stall(r: &mut Room, at: u64, pid: ParticipantId) -> Vec<Effect> {
+        let item = r.playback().item_id.unwrap().0;
+        status(r, at, pid, item, PlayerReport::Stalled);
+        let effects = r.tick(at + 10_000);
+        assert!(r.playback().wait().is_some());
+        status(r, at + 11_000, pid, item, ready());
+        assert!(r.playback().is_playing());
+        effects
+    }
+
+    #[test]
+    fn the_third_delay_is_told_to_those_in_control_once() {
+        let (mut r, h, a, b) = playing();
+        let told: Vec<_> = (0..5).map(|i| hints(&stall(&mut r, 1_000 + i * 20_000, b))).collect();
+        assert_eq!(told, [vec![], vec![], vec![(h, b), (a, b)], vec![], vec![]]);
+        // The one in control is not told of themself; of a host nobody is.
+        let told: Vec<_> =
+            (5..8).flat_map(|i| hints(&stall(&mut r, 1_000 + i * 20_000, a))).collect();
+        assert_eq!(told, [(h, a)]);
+        let told: Vec<_> =
+            (8..12).flat_map(|i| hints(&stall(&mut r, 1_000 + i * 20_000, h))).collect();
+        assert_eq!(told, []);
+    }
+
+    #[test]
+    fn going_back_for_someone_is_a_delay_too() {
+        let (mut r, h, a, b) = playing();
+        let policy = Action::SetLagPolicy { policy: LagPolicy::FollowSlowest };
+        r.command(0, h, ClientMsg::command(4, policy));
+        let mut told = Vec::new();
+        for i in 1..=3 {
+            let now = i * 2 * GO_BACK_EVERY_MS;
+            r.command(now, b, telemetry(&r, Delivery::Stream, Some(-3_000)));
+            told.push(hints(&r.tick(now)));
+        }
+        assert_eq!(told, [vec![], vec![], vec![(h, b), (a, b)]]);
+    }
+
+    #[test]
+    fn a_start_counts_only_when_one_alone_is_waited_for() {
+        let (mut r, h, a, b) = playing();
+        stall(&mut r, 1_000, b);
+        stall(&mut r, 21_000, b);
+        // The same item from the start: counted anew.
+        let select = |id| ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(id) });
+        r.command(50_000, h, select(1));
+        status(&mut r, 50_000, h, 1, ready());
+        assert_eq!(hints(&r.tick(100_000)), [], "two are missing: it is slow for everyone");
+        status(&mut r, 100_000, a, 1, ready());
+        let mut told = Vec::new();
+        // However long it takes, one start is one delay.
+        for now in (100_250..400_000).step_by(250) {
+            told.extend(hints(&r.tick(now)));
+        }
+        assert_eq!(told, []);
+        status(&mut r, 400_000, b, 1, ready());
+        assert_eq!(hints(&stall(&mut r, 401_000, b)), []);
+        assert_eq!(hints(&stall(&mut r, 421_000, b)), [(h, b), (a, b)], "a start and two stalls");
+    }
+
+    #[test]
+    fn a_new_item_counts_anew() {
+        let (mut r, h, a, b) = playing();
+        stall(&mut r, 1_000, b);
+        stall(&mut r, 21_000, b);
+        r.command(50_000, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(2) }));
+        for p in [h, a, b] {
+            status(&mut r, 50_000, p, 2, ready());
+        }
+        assert_eq!(hints(&stall(&mut r, 51_000, b)), []);
+    }
 }

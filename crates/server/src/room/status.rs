@@ -179,18 +179,23 @@ impl Room {
                 .is_some_and(|m| std::mem::replace(&mut m.info.ready, ready) != ready)
     }
 
-    /// End the wait once everyone it waits for is ready or inactive.
-    pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
+    /// Whom the current wait is really for: they count and are not ready.
+    pub(super) fn holding_up(&self) -> Vec<ParticipantId> {
         let Some(wait) = self.stage.wait() else { return Vec::new() };
         let wants_ready = wait.reason.wants_ready()
             && sppy_proto::ready_needed(self.ready_check, self.members.iter().map(|m| &m.info));
-        let still_waiting = wait.waiting_for.iter().any(|pid| {
+        let holds = |pid: &ParticipantId| {
             self.member(*pid).is_some_and(|m| {
                 self.counts(m.info.id)
                     && (!m.info.status.is_ready() || (wants_ready && !m.info.ready))
             })
-        });
-        if still_waiting {
+        };
+        wait.waiting_for.iter().copied().filter(holds).collect()
+    }
+
+    /// End the wait once everyone it waits for is ready or inactive.
+    pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
+        if self.stage.wait().is_none() || !self.holding_up().is_empty() {
             return Vec::new();
         }
         self.go(now_ms, StageEvent::WaitOver);
@@ -275,12 +280,15 @@ impl Room {
         stalled.sort();
         let position = self.expected_position_ms(now_ms);
         self.rebase(now_ms, position);
-        self.go(now_ms, StageEvent::Stalled(stalled));
+        self.go(now_ms, StageEvent::Stalled(stalled.clone()));
         self.playback_changed();
         self.cause = None;
         let mut effects = vec![self.broadcast_playback()];
         if let Some(wait) = self.stage.wait() {
             effects.push(Self::notice(None, NoticeAction::WaitStarted { wait: wait.clone() }));
+        }
+        for pid in stalled {
+            effects.extend(self.delayed_by(pid));
         }
         effects
     }

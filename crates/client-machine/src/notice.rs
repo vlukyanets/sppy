@@ -44,6 +44,7 @@ pub fn osd_worthy(action: &NoticeAction, actor_is_me: bool) -> bool {
         | NoticeAction::WaitEnded
         | NoticeAction::ItemSkipped { .. }
         | NoticeAction::WentBackFor { .. }
+        | NoticeAction::KeepsDelaying { .. }
         | NoticeAction::Kicked { .. } => true,
         NoticeAction::PlaylistAdded { .. }
         | NoticeAction::PlaylistRemoved { .. }
@@ -178,6 +179,9 @@ pub fn render_notice(
             } else {
                 format!("The room no longer waits for {n}")
             }
+        }
+        NoticeAction::KeepsDelaying { participant_id } => {
+            format!("{} keeps delaying the room", nickname(room, *participant_id))
         }
         NoticeAction::WaitStarted { wait } => {
             let names: Vec<String> = wait.waiting_for.iter().map(|p| nickname(room, *p)).collect();

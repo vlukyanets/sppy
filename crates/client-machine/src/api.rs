@@ -72,8 +72,12 @@ pub enum UiCommand {
     OpenPlayer,
     /// Close the player and start it again (e.g. after changing its path or arguments).
     RestartPlayer,
-    /// Host: end the current wait even though some participants are not ready.
+    /// End the current wait even though some participants are not ready.
     StartWithoutWaiting,
+    /// Whether the room waits for this participant (never false for a host).
+    SetWait(ParticipantId, bool),
+    /// Go on waiting for the one in [`Snapshot::delay_hint`].
+    DismissDelayHint,
     SetMode(DeliveryMode),
     /// Host: share a folder of the server's machine.
     AddServerFolder {
@@ -141,6 +145,14 @@ pub struct UndoSeek {
     pub by: String,
 }
 
+/// Someone has held the room up again and again during this item: go on without waiting for
+/// them ([`UiCommand::SetWait`]) or not ([`UiCommand::DismissDelayHint`])?
+#[derive(Debug, Clone, PartialEq)]
+pub struct DelayHint {
+    pub participant_id: ParticipantId,
+    pub nickname: String,
+}
+
 /// The folders a server shares, as its host sees them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerFolders {
@@ -183,6 +195,7 @@ pub struct Snapshot {
     pub server_offset_ms: Option<i64>,
     pub link_question: Option<LinkQuestion>,
     pub undo_seek: Option<UndoSeek>,
+    pub delay_hint: Option<DelayHint>,
 }
 
 impl Snapshot {
