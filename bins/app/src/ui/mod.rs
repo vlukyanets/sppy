@@ -126,8 +126,40 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 if let Some(ready) = ready_button(ui, room, wait, snap.me) {
                     app.send(UiCommand::SetReady(ready));
                 }
-                if snap.is_host && ui.button("Start without them").clicked() {
+                if !snap.can_control() {
+                    return;
+                }
+                if ui
+                    .button("Start without them")
+                    .on_hover_text("This once: the next time the room waits again")
+                    .clicked()
+                {
                     app.send(UiCommand::StartWithoutWaiting);
+                }
+                for p in participants::may_go_on_without(room, wait, snap.me) {
+                    let text = format!("Don't wait for {}", p.nickname);
+                    let button = ui
+                        .add(egui::Button::new(text).truncate())
+                        .on_hover_text("Until you tick \"The room waits for them\" in their menu");
+                    if button.clicked() {
+                        app.send(UiCommand::SetWait(p.id, false));
+                    }
+                }
+            });
+        });
+    }
+    if let Some(hint) = &snap.delay_hint {
+        theme::callout(ui, YELLOW, |ui| {
+            ui.label(format!(
+                "{} keeps delaying the room. Go on without waiting for them?",
+                hint.nickname
+            ));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Don't wait").clicked() {
+                    app.send(UiCommand::SetWait(hint.participant_id, false));
+                }
+                if ui.button("Keep waiting").clicked() {
+                    app.send(UiCommand::DismissDelayHint);
                 }
             });
         });
