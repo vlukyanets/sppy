@@ -275,6 +275,10 @@ Built-in limits keep one participant from spoiling the room for the others:
   a request's headers must arrive within 10 seconds;
 - an IPv6 address counts as its /64 for every per-address limit.
 
+The app does not trust the server's files either: it follows no redirects of theirs and
+refuses a playlist or other text in place of a video, so a host cannot have your player
+connect to somewhere else.
+
 ### As a service (systemd)
 
 [contrib/systemd](contrib/systemd) has a unit that runs the server at boot as user

@@ -12,6 +12,9 @@ use sppy_proto::*;
 use sppy_server::{MediaRoot, ServerConfig, ServerHandle};
 use support::*;
 
+/// Starts like no text does: the relay passes no text on as a video.
+const NEXT: &[u8] = b"\0next file";
+
 fn data() -> Vec<u8> {
     (0..50_000u32).map(|i| (i % 253) as u8).collect()
 }
@@ -135,7 +138,7 @@ async fn preload_failure_falls_back_to_stream() {
 async fn a_stale_copy_of_the_next_item_is_fetched_again() {
     let (dir, media, cache) =
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    std::fs::write(media.path().join("Next.mkv"), b"next file").unwrap();
+    std::fs::write(media.path().join("Next.mkv"), NEXT).unwrap();
     let server = media_server(dir.path(), media.path()).await;
     let next = server.file_id(media.path(), Path::new("Next.mkv"));
     let next_path = cache.path().join("media").join(&next.0);
@@ -152,10 +155,8 @@ async fn a_stale_copy_of_the_next_item_is_fetched_again() {
         Source::File { file_id: movie(&server, media.path()) },
         Source::File { file_id: next },
     ]));
-    eventually("next item fetched again", 5, || {
-        std::fs::read(&next_path).is_ok_and(|b| b == b"next file")
-    })
-    .await;
+    eventually("next item fetched again", 5, || std::fs::read(&next_path).is_ok_and(|b| b == NEXT))
+        .await;
     server.shutdown().await;
 }
 
@@ -163,7 +164,7 @@ async fn a_stale_copy_of_the_next_item_is_fetched_again() {
 async fn prefetches_next_item_and_clear_cache_keeps_playlist_files() {
     let (dir, media, cache) =
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    std::fs::write(media.path().join("Next.mkv"), b"next file").unwrap();
+    std::fs::write(media.path().join("Next.mkv"), NEXT).unwrap();
     let server = media_server(dir.path(), media.path()).await;
     let next = server.file_id(media.path(), Path::new("Next.mkv"));
     let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
@@ -173,7 +174,7 @@ async fn prefetches_next_item_and_clear_cache_keeps_playlist_files() {
     ]));
     let next_path = cache.path().join("media").join(&next.0);
     eventually("next item prefetched", 5, || next_path.is_file()).await;
-    assert_eq!(std::fs::read(&next_path).unwrap(), b"next file");
+    assert_eq!(std::fs::read(&next_path).unwrap(), NEXT);
     eventually("cache usage reported", 5, || snap(&h.handle).local.cache_used_bytes > 50_000).await;
 
     // Files of the playlist survive "Clear cache"; others are deleted.
