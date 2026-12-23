@@ -705,12 +705,10 @@ impl Hub {
 
     /// Keep the `/media` token set equal to the sessions of all rooms.
     fn sync_sessions(&self) {
-        let current: std::collections::HashSet<String> =
-            self.slots.iter().flat_map(|s| s.room.session_tokens().map(str::to_owned)).collect();
-        let mut shared = self.media.sessions.write().expect("sessions lock");
-        if *shared != current {
-            *shared = current;
-        }
+        let current = self.slots.iter().enumerate().flat_map(|(room, slot)| {
+            slot.room.session_tokens().map(move |(token, pid)| (token, (room, pid)))
+        });
+        self.media.sessions.write().expect("sessions lock").replace(current);
     }
 
     fn rotate_invite(&mut self, seat: Seat, req_id: u32) {

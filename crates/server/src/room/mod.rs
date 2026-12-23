@@ -198,17 +198,18 @@ impl Room {
         self.member(pid).is_some_and(|m| m.info.is_host)
     }
 
-    /// Session tokens of all current (possibly disconnected) participants.
-    pub fn session_tokens(&self) -> impl Iterator<Item = &str> {
-        self.members
-            .iter()
-            .flat_map(|m| std::iter::once(&m.session_token).chain(&m.previous_token))
-            .map(String::as_str)
+    /// Session tokens of all current (possibly disconnected) participants, with whose each is.
+    pub fn session_tokens(&self) -> impl Iterator<Item = (&str, ParticipantId)> {
+        self.members.iter().flat_map(|m| {
+            std::iter::once(&m.session_token)
+                .chain(&m.previous_token)
+                .map(|t| (t.as_str(), m.info.id))
+        })
     }
 
     /// Whether a session token belongs to a current (possibly disconnected) participant.
     pub fn session_valid(&self, session_token: &str) -> bool {
-        self.session_tokens().any(|t| t == session_token)
+        self.session_tokens().any(|(t, _)| t == session_token)
     }
 
     /// Periodic housekeeping (every 250 ms from the I/O layer).

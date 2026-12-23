@@ -263,3 +263,78 @@ async fn vobsub_companion_is_served() {
     assert_eq!(https().get(format!("{base}/companion")).send().await.unwrap().status(), 401);
     server.shutdown().await;
 }
+
+/// Whoever is removed from the room stops getting the file they are downloading, not only
+/// the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kick_ends_a_download_under_way() {
+    use futures_util::StreamExt;
+
+    // Far more than the sockets' buffers hold; sparse, so it takes no disk.
+    const SIZE: u64 = 256 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    std::fs::File::create(media.path().join("Movie.mkv")).unwrap().set_len(SIZE).unwrap();
+    let cfg = ServerConfig {
+        media: vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }],
+        ..test_config()
+    };
+    let server = start_server(dir.path(), cfg).await;
+    let host = Auth::Host { token: server.host_token.clone() };
+    let (mut host, _) = TestClient::join(server.local_addr, host, "h").await;
+    let guest = Auth::Invite { token: server.invite_token() };
+    let (_guest, w) = TestClient::join(server.local_addr, guest, "g").await;
+    let url = format!("https://{}/media/{}", server.local_addr, movie_id(&server, &media).0);
+    let res = https().get(&url).bearer_auth(&w.session_token).send().await.unwrap();
+    let mut body = res.bytes_stream();
+    let mut got = body.next().await.unwrap().unwrap().len() as u64;
+
+    host.send(ClientMsg::Kick { req_id: 1, participant_id: w.participant_id }).await;
+    host.recv_until(|m| {
+        matches!(m, ServerMsg::Room(r) if r.participants.iter().all(|p| p.id != w.participant_id))
+    })
+    .await;
+
+    while let Some(Ok(chunk)) = body.next().await {
+        got += chunk.len() as u64;
+    }
+    assert!(got < SIZE, "all of the file came after the kick");
+    server.shutdown().await;
+}
+
+/// A session token changes with each comeback; a download begun with the one before goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comeback_does_not_end_a_download_under_way() {
+    use futures_util::StreamExt;
+
+    const SIZE: u64 = 64 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    std::fs::File::create(media.path().join("Movie.mkv")).unwrap().set_len(SIZE).unwrap();
+    let cfg = ServerConfig {
+        media: vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }],
+        ..test_config()
+    };
+    let server = start_server(dir.path(), cfg).await;
+    let guest = Auth::Invite { token: server.invite_token() };
+    let (old, w) = TestClient::join(server.local_addr, guest, "g").await;
+    let url = format!("https://{}/media/{}", server.local_addr, movie_id(&server, &media).0);
+    let res = https().get(&url).bearer_auth(&w.session_token).send().await.unwrap();
+    let mut body = res.bytes_stream();
+    let mut got = body.next().await.unwrap().unwrap().len() as u64;
+
+    drop(old);
+    let back = Auth::Resume { session_token: w.session_token.clone() };
+    let (mut new, _) = TestClient::join(server.local_addr, back, "g").await;
+    // Speaking with the new token ends the old one.
+    new.send(ClientMsg::Ping { client_time_ms: 0 }).await;
+    new.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await;
+    let refused = https().get(&url).bearer_auth(&w.session_token).send().await.unwrap();
+    assert_eq!(refused.status(), 401);
+
+    while let Some(Ok(chunk)) = body.next().await {
+        got += chunk.len() as u64;
+    }
+    assert_eq!(got, SIZE);
+    server.shutdown().await;
+}
