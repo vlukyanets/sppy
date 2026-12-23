@@ -167,19 +167,23 @@ impl RoomSlot {
         }
     }
 
+    /// To everyone in the room but `except`.
+    fn broadcast(&mut self, msg: &ServerMsg, except: Option<ParticipantId>) {
+        // Encoded once: everyone's copy shares the buffer.
+        let encoded = Encoded::new(msg);
+        for (pid, (_, out)) in self.conns.iter().filter(|(pid, _)| Some(**pid) != except) {
+            if out.try_send(encoded.clone()).is_err() {
+                self.overflowed.push(*pid);
+            }
+        }
+    }
+
     fn apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::Send { to, msg } => self.send(to, msg),
-                Effect::Broadcast { msg } => {
-                    // Encoded once: everyone's copy shares the buffer.
-                    let encoded = Encoded::new(&msg);
-                    for (pid, (_, out)) in &self.conns {
-                        if out.try_send(encoded.clone()).is_err() {
-                            self.overflowed.push(*pid);
-                        }
-                    }
-                }
+                Effect::Broadcast { msg } => self.broadcast(&msg, None),
+                Effect::TellOthers { than, msg } => self.broadcast(&msg, Some(than)),
                 Effect::Close { to, reason } => {
                     if let Some((_, out)) = self.conns.remove(&to) {
                         // Best effort: a full queue is closed all the same.

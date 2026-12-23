@@ -36,6 +36,31 @@ pub(super) fn participant(room: &Room, pid: ParticipantId) -> Option<Participant
 mod participants {
     use super::*;
 
+    /// The Welcome has the room and the playback in it: only the others need them.
+    #[test]
+    fn whoever_comes_in_is_not_told_the_room_twice() {
+        let mut r = room();
+        let h = host(&mut r);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        let request =
+            JoinRequest { nickname: "g".into(), role: JoinRole::Guest, session_token: "s".into() };
+        let joined = r.join(0, request).unwrap();
+        let g = joined.participant_id;
+        let resumed = r.resume(0, "s", "s2".into()).unwrap();
+        for effects in [joined.effects, resumed.effects] {
+            let state = |m: &ServerMsg| matches!(m, ServerMsg::Room(_) | ServerMsg::Playback(_));
+            assert!(!effects.iter().any(|e| match e {
+                Effect::Send { to, msg } => *to == g && state(msg),
+                Effect::Broadcast { msg } => state(msg),
+                _ => false,
+            }));
+            assert!(effects.iter().any(|e| matches!(
+                e,
+                Effect::TellOthers { than, msg: ServerMsg::Room(_) } if *than == g
+            )));
+        }
+    }
+
     #[test]
     fn join_sends_welcome_and_broadcasts_room() {
         let mut r = room();
@@ -61,7 +86,7 @@ mod participants {
             }
             other => panic!("expected Welcome, got {other:?}"),
         }
-        assert!(matches!(joined.effects[1], Effect::Broadcast { msg: ServerMsg::Room(_) }));
+        assert!(matches!(joined.effects[1], Effect::TellOthers { msg: ServerMsg::Room(_), .. }));
         assert!(matches!(
             joined.effects[2],
             Effect::Broadcast {
@@ -472,7 +497,8 @@ pub(super) fn last_playback(effects: &[Effect]) -> PlaybackState {
         .iter()
         .rev()
         .find_map(|e| match e {
-            Effect::Broadcast { msg: ServerMsg::Playback(p) } => Some(p.clone()),
+            Effect::Broadcast { msg: ServerMsg::Playback(p) }
+            | Effect::TellOthers { msg: ServerMsg::Playback(p), .. } => Some(p.clone()),
             _ => None,
         })
         .expect("a Playback broadcast")

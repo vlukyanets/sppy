@@ -17,7 +17,6 @@ async fn host_handshake() {
     .await;
     assert!(w.is_host);
     assert_eq!(w.room.participants.len(), 1);
-    c.recv_until(|m| matches!(m, ServerMsg::Room(_))).await;
     let ServerMsg::InviteToken { token } =
         c.recv_until(|m| matches!(m, ServerMsg::InviteToken { .. })).await
     else {

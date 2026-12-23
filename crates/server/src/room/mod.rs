@@ -74,9 +74,22 @@ pub struct RoomConfig {
 /// Something the I/O layer must do after the room handled an input.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    Send { to: ParticipantId, msg: ServerMsg },
-    Broadcast { msg: ServerMsg },
-    Close { to: ParticipantId, reason: CloseReason },
+    Send {
+        to: ParticipantId,
+        msg: ServerMsg,
+    },
+    Broadcast {
+        msg: ServerMsg,
+    },
+    /// To everyone but `than`, who has it already.
+    TellOthers {
+        than: ParticipantId,
+        msg: ServerMsg,
+    },
+    Close {
+        to: ParticipantId,
+        reason: CloseReason,
+    },
     Persist,
 }
 

@@ -1,6 +1,7 @@
 //! What the room is told about my item, fetching the next one ahead, keeping the cache.
 
 use std::collections::HashSet;
+use std::mem::discriminant;
 
 use sppy_player_types::PlayerEvent;
 use sppy_proto::{ClientMsg, FileId, ItemId, MediaStatus, Source};
@@ -118,7 +119,8 @@ impl ClientMachine {
 
     /// The client is the source of truth for its own status. If the server shows something
     /// else for the item I have (e.g. it restarted the same item and reset everyone to
-    /// Loading), say it again; otherwise the room would wait for me forever.
+    /// Loading), say it again; otherwise the room would wait for me forever. The details of
+    /// a status are the server's to keep as it likes (it cuts long texts): only its kind counts.
     pub(crate) fn reassert_status(&mut self) {
         let (Some(me), Some(room), Some(c)) = (self.conn.me, &self.conn.room, &self.items.current)
         else {
@@ -128,7 +130,7 @@ impl ClientMachine {
             return;
         }
         let server_view = room.participants.iter().find(|p| p.id == me).map(|p| &p.status);
-        if server_view.is_some_and(|s| *s != c.status) {
+        if server_view.is_some_and(|s| discriminant(s) != discriminant(&c.status)) {
             self.send_status();
         }
     }

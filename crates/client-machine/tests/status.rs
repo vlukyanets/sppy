@@ -233,3 +233,17 @@ fn the_delivery_mode_and_media_folders_can_change() {
     assert_eq!(h.ui(UiCommand::SetMediaFolders(folders.clone())), [Effect::ScanLocal(folders)]);
     assert_eq!(h.snap().local.indexed_files, None, "being scanned");
 }
+
+/// The server keeps a report in its own words (a library file's title is not the player's
+/// to tell): that is no reason to say it again with every message about the room.
+#[test]
+fn a_status_the_server_has_in_other_words_is_not_said_again() {
+    let mut h = streamed();
+    h.event(loaded());
+    h.event(PlayerEvent::CacheAhead { ms: 10_000, eof: false });
+    let mut r = room();
+    r.participants[0].status = MediaStatus::Ready { duration_ms: Some(60_000), title: None };
+    assert_eq!(statuses(&h.msg(ServerMsg::Room(r.clone()))), []);
+    r.participants[0].status = MediaStatus::Loading;
+    assert_eq!(statuses(&h.msg(ServerMsg::Room(r))), [ready()], "a status it lost");
+}
