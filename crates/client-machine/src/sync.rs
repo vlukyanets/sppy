@@ -27,6 +27,9 @@ const UNDO_WINDOW_MS: u64 = 30_000;
 const SEEK_EVERY_MS: u64 = 250;
 /// Why the player was taken back is said at most this often.
 const SAY_WHY_EVERY_MS: u64 = 2000;
+/// A player this far past the end of its copy shows that it is not the end: a live stream
+/// grows after it was opened.
+const PAST_THE_END_MS: u64 = 1000;
 
 #[derive(Debug)]
 pub(crate) struct Follow {
@@ -68,9 +71,26 @@ impl Media {
     /// they stand still.
     pub(crate) fn position(&self, now: u64) -> u64 {
         if self.paused || self.buffering {
-            self.pos_ms
-        } else {
-            self.pos_ms + (now.saturating_sub(self.pos_at_ms) as f64 * self.speed).round() as u64
+            return self.pos_ms;
+        }
+        let gone = (now.saturating_sub(self.pos_at_ms) as f64 * self.speed).round() as u64;
+        let position = self.pos_ms + gone;
+        self.end().map_or(position, |end| position.min(end))
+    }
+
+    /// The furthest the player can go, as far as that is known.
+    fn end(&self) -> Option<u64> {
+        self.ends_at.map(|end| end.max(self.pos_ms))
+    }
+
+    /// The player reports that it is at `ms`.
+    fn arrived(&mut self, ms: u64, now: u64) {
+        self.pos_ms = ms;
+        self.pos_at_ms = now;
+        let possible = |end: &u64| ms <= end.saturating_add(PAST_THE_END_MS);
+        // An end once disproved is not believed again, even if the player goes back.
+        if self.ends_at.is_some_and(|end| !possible(&end)) {
+            self.ends_at = self.duration_ms.filter(possible);
         }
     }
 
@@ -125,8 +145,7 @@ impl ClientMachine {
                 if loaded && ms.abs_diff(m.position(now)) > threshold && !seek_pending {
                     m.foreign_jump_until = now + FOREIGN_JUMP_GRACE_MS;
                 }
-                m.pos_ms = ms;
-                m.pos_at_ms = now;
+                m.arrived(ms, now);
                 return;
             }
             PlayerEvent::Pause(paused) => {
@@ -135,8 +154,7 @@ impl ClientMachine {
             }
             PlayerEvent::Seeked { position_ms } => {
                 m.foreign_jump_until = 0;
-                m.pos_ms = position_ms;
-                m.pos_at_ms = now;
+                m.arrived(position_ms, now);
                 RawEvent::Seeked { position_ms }
             }
             PlayerEvent::Speed(speed) => {
@@ -174,6 +192,14 @@ impl ClientMachine {
         }
         let now = self.now;
         let Some(position_ms) = self.player_position() else { return };
+        if let RawEvent::Seeked { position_ms: landed_ms } = ev
+            && let Some(target_ms) = self.stopped_at_the_end(landed_ms)
+        {
+            self.follow.echo.observe(now, RawEvent::Seeked { position_ms: target_ms }, landed_ms);
+            // How far short it fell is no measure of how long seeks take.
+            self.follow.controller.forget_seek();
+            return;
+        }
         match self.follow.echo.observe(now, ev, position_ms) {
             Classified::Ours => {
                 if let RawEvent::Seeked { position_ms } = ev
@@ -195,6 +221,19 @@ impl ClientMachine {
                 self.player_cmd(PlayerCmd::SetSpeed(speed));
             }
         }
+    }
+
+    /// The room is past the end of my copy, or nearly, and my player was sent after it: it
+    /// stopped at `landed_ms`, its end, which is no jump of the user's. Where it was sent.
+    fn stopped_at_the_end(&mut self, landed_ms: u64) -> Option<u64> {
+        let target_ms = self.follow.echo.awaited_seek(self.now)?;
+        let m = self.media_mut()?;
+        let end = m.end()?;
+        if target_ms < end || landed_ms >= end {
+            return None;
+        }
+        m.ends_at = Some(landed_ms);
+        Some(target_ms)
     }
 
     /// The user played, paused or jumped in the player: the room does it for everyone.
@@ -284,7 +323,7 @@ impl ClientMachine {
     }
 
     /// Where my player should be now, for the item it has: the room's position shifted by
-    /// my offset.
+    /// my offset, but not past the end of my copy, which may be shorter than the others'.
     fn target(&self) -> Option<Target> {
         let pb = self.conn.playback.as_ref()?;
         if pb.item_id.is_none() || pb.item_id != self.loaded_item() {
@@ -296,7 +335,11 @@ impl ClientMachine {
             playing: pb.is_playing(),
             room_speed: pb.speed,
         };
-        Some(sppy_sync::player_target(room, self.settings.offset_ms))
+        let mut target = sppy_sync::player_target(room, self.settings.offset_ms);
+        if let Some(end) = self.loaded_media().and_then(Media::end) {
+            target.position_ms = target.position_ms.min(end);
+        }
+        Some(target)
     }
 
     /// The room's state changed: an answer to my request lets the player follow again.

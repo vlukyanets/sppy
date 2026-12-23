@@ -585,3 +585,62 @@ fn a_seek_landing_after_the_room_jumped_does_not_change_the_next_one() {
     let room = 200_000 + h.now - jumped_at;
     assert_eq!(seeks(&effects), [room], "straight to where the room is");
 }
+
+/// The room went on to `room_ms`, past the 600 s of my copy; my player was sent after it
+/// and stopped at `lands_ms`, the last picture it has.
+fn sent_past_the_end(room_ms: u64, paused: bool, lands_ms: u64) -> (Harness, Vec<Effect>) {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), room_ms, h.now, paused)));
+    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
+    if paused {
+        h.event(PlayerEvent::Pause(true));
+    }
+    let effects = h.later(100).event(PlayerEvent::Seeked { position_ms: lands_ms });
+    (h, effects)
+}
+
+#[test]
+fn a_shorter_copy_does_not_take_the_room_back_to_its_end() {
+    let (_, effects) = sent_past_the_end(700_000, true, 600_000);
+    assert_eq!(room_requests(&effects), []);
+}
+
+/// The sound may go on for seconds after the last picture: that is where mpv stops, and it
+/// does not say that this is the end when it is paused.
+#[test]
+fn a_paused_player_stays_at_the_last_picture_of_a_shorter_copy() {
+    let (mut h, mut effects) = sent_past_the_end(700_000, true, 597_000);
+    for _ in 0..40 {
+        effects.extend(h.later(250).input(Input::Tick));
+    }
+    assert_eq!((room_requests(&effects), player_cmds(&effects)), (vec![], vec![]));
+}
+
+#[test]
+fn a_player_at_the_end_of_a_shorter_copy_waits_there_until_the_room_comes_back() {
+    let (mut h, mut effects) = sent_past_the_end(700_000, false, 597_000);
+    effects.extend(h.event(PlayerEvent::Eof));
+    for _ in 0..40 {
+        effects.extend(h.later(250).input(Input::Tick));
+    }
+    assert_eq!((room_requests(&effects), player_cmds(&effects)), (vec![], vec![]));
+    assert_eq!(h.snap().player_position_ms, Some(597_000));
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 100_000, h.now, false)));
+    assert_eq!(seeks(&effects), [100_000], "as if it had never been past the end");
+}
+
+/// A live stream grows after it was opened: the length it had then is not its end.
+#[test]
+fn a_stream_that_plays_on_past_its_length_is_still_kept_in_step() {
+    let mut h = in_step();
+    for _ in 0..1_300 {
+        assert_eq!(player_cmds(&report(&mut h, 500, 0)), []);
+    }
+    let effects = report(&mut h, 500, 5_000);
+    let effects = [effects, h.later(2_000).input(Input::Tick)].concat();
+    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
+    let room = h.now - 1_000;
+    let effects = h.event(PlayerEvent::Seeked { position_ms: room - 100_000 });
+    assert_eq!(room_requests(&effects).len(), 1, "a jump of the user's");
+}
