@@ -1,8 +1,8 @@
 //! Playlist editing, item changes and the library catalog (spec §4.5).
 
 use sppy_proto::{
-    ErrorCode, FileId, Fingerprint, Hold, HoldReason, Item, ItemId, MediaStatus, NoticeAction,
-    ParticipantId, Repeat, ReqId, SkipReason, Source, Subtitle,
+    ErrorCode, FileId, Fingerprint, Item, ItemId, MediaStatus, NoticeAction, ParticipantId, Repeat,
+    ReqId, SkipReason, Source, Subtitle,
 };
 
 /// Fisher–Yates with a small generator (splitmix64): enough for a playlist, no dependency.
@@ -21,7 +21,7 @@ fn shuffle<T>(items: &mut [T], seed: u64) {
     }
 }
 
-use super::{Effect, MAX_PLAYLIST_ITEMS, Room};
+use super::{Effect, MAX_PLAYLIST_ITEMS, Room, StageEvent};
 
 /// What the room needs to know about a library file.
 #[derive(Debug, Clone, PartialEq)]
@@ -157,7 +157,7 @@ impl Room {
         }
         // The playlist first: "Now playing" names the item.
         let mut effects = vec![self.broadcast_playlist()];
-        if self.playback.item_id.is_none() {
+        if self.item_id.is_none() {
             effects.extend(self.change_item_paused(now_ms, Some(ids[0]), true));
         }
         effects.push(Self::notice(Some(pid), NoticeAction::PlaylistAdded { item_ids: ids }));
@@ -181,7 +181,7 @@ impl Room {
         let next = self.item_after(item_id);
         self.playlist.remove(pos);
         let mut effects = vec![self.broadcast_playlist()];
-        if self.playback.item_id == Some(item_id) {
+        if self.item_id == Some(item_id) {
             effects.extend(self.change_item(now_ms, next));
         }
         effects.push(Self::notice(Some(pid), NoticeAction::PlaylistRemoved { item_id }));
@@ -247,7 +247,7 @@ impl Room {
         if !self.can_control(pid) {
             return self.denied(pid, req_id, ErrorCode::NotPermitted);
         }
-        let start = self.playback.item_id.and_then(|id| self.position_of(id)).map_or(0, |p| p + 1);
+        let start = self.item_id.and_then(|id| self.position_of(id)).map_or(0, |p| p + 1);
         shuffle(&mut self.playlist[start..], now_ms ^ self.next_item_id.rotate_left(32));
         vec![
             self.broadcast_playlist(),
@@ -325,22 +325,15 @@ impl Room {
             }
         }
         self.on_item_changed();
-        self.playback.item_id = next;
-        self.playback.position_ms = 0;
-        self.playback.at_server_ms = now_ms;
+        let ev = match next {
+            Some(_) => StageEvent::Selected { waiting_for: self.active_ids(), play: !paused },
+            None => StageEvent::Cleared,
+        };
+        self.go(now_ms, ev);
+        self.item_id = next;
+        self.position_ms = 0;
         self.playback_changed();
-        self.playback.cause = None;
-        match next {
-            Some(_) => {
-                self.playback.paused = paused;
-                self.playback.hold =
-                    Some(Hold { reason: HoldReason::ItemStart, waiting_for: self.active_ids() });
-            }
-            None => {
-                self.playback.paused = true;
-                self.playback.hold = None;
-            }
-        }
+        self.cause = None;
         // The statuses (all Loading now) first: notices name items and people.
         let mut out = vec![self.broadcast_room(), self.broadcast_playback()];
         out.extend(effects);

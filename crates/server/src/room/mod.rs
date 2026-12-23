@@ -5,20 +5,22 @@ mod permissions;
 mod persist;
 mod playback;
 mod playlist;
+mod stage;
 mod status;
 
 use std::collections::{HashMap, VecDeque};
 
 use sppy_proto::{
-    ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Item, ItemId,
-    LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry, Repeat,
-    ReqId, RoomId, RoomSettings, RoomState, ServerMsg, Welcome,
+    Cause, ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId, Hold, Item,
+    ItemId, LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState, ProgressEntry,
+    Repeat, ReqId, RoomId, RoomSettings, RoomState, ServerMsg, Welcome,
 };
 
 pub use participants::{JoinRequest, JoinRole, Joined};
 pub use persist::PersistedState;
 use playback::PlaybackCmd;
 pub use playlist::FileInfo;
+use stage::{Stage, StageEvent};
 
 use crate::rate::TokenBucket;
 
@@ -130,7 +132,16 @@ pub struct Room {
     playlist: Vec<Item>,
     next_item_id: u64,
     catalog: HashMap<FileId, FileInfo>,
-    playback: PlaybackState,
+    /// Changed only by [`Room::go`].
+    stage: Stage,
+    /// The current item; `None` only in [`Stage::Empty`].
+    item_id: Option<ItemId>,
+    /// Where the item was at `at_server_ms`.
+    position_ms: u64,
+    at_server_ms: u64,
+    speed: f64,
+    /// The request behind the last change of the playback.
+    cause: Option<Cause>,
     chat: VecDeque<ChatMessage>,
     stalled_since: HashMap<ParticipantId, u64>,
     progress: HashMap<ParticipantId, ProgressEntry>,
@@ -160,15 +171,12 @@ impl Room {
             playlist: Vec::new(),
             next_item_id: 1,
             catalog: HashMap::new(),
-            playback: PlaybackState {
-                item_id: None,
-                position_ms: 0,
-                at_server_ms: 0,
-                paused: true,
-                speed: 1.0,
-                hold: None,
-                cause: None,
-            },
+            stage: Stage::Empty,
+            item_id: None,
+            position_ms: 0,
+            at_server_ms: 0,
+            speed: 1.0,
+            cause: None,
             chat: VecDeque::new(),
             stalled_since: HashMap::new(),
             progress: HashMap::new(),
@@ -202,8 +210,27 @@ impl Room {
         &self.playlist
     }
 
-    pub fn playback(&self) -> &PlaybackState {
-        &self.playback
+    /// The playback as clients are told it.
+    pub fn playback(&self) -> PlaybackState {
+        PlaybackState {
+            item_id: self.item_id,
+            position_ms: self.position_ms,
+            at_server_ms: self.at_server_ms,
+            paused: !self.stage.wants_to_play(),
+            speed: self.speed,
+            hold: match &self.stage {
+                Stage::Waiting { reason, waiting_for, .. } => {
+                    Some(Hold { reason: *reason, waiting_for: waiting_for.clone() })
+                }
+                Stage::Empty | Stage::Playing | Stage::Paused => None,
+            },
+            cause: self.cause,
+        }
+    }
+
+    /// Where the item is at `now_ms`.
+    fn expected_position_ms(&self, now_ms: u64) -> u64 {
+        self.playback().expected_position_ms(now_ms)
     }
 
     pub fn is_host(&self, pid: ParticipantId) -> bool {
@@ -352,7 +379,7 @@ impl Room {
     pub fn denied(&self, pid: ParticipantId, req_id: ReqId, code: ErrorCode) -> Vec<Effect> {
         vec![
             Effect::Send { to: pid, msg: ServerMsg::Denied { req_id, code } },
-            Effect::Send { to: pid, msg: ServerMsg::Playback(self.playback.clone()) },
+            Effect::Send { to: pid, msg: ServerMsg::Playback(self.playback()) },
             Effect::Send { to: pid, msg: ServerMsg::Room(self.state()) },
         ]
     }
@@ -392,7 +419,7 @@ impl Room {
     }
 
     fn current_item(&self) -> Option<&Item> {
-        let id = self.playback.item_id?;
+        let id = self.item_id?;
         self.playlist.iter().find(|i| i.item_id == id)
     }
 
@@ -413,7 +440,7 @@ impl Room {
                 session_token: m.session_token.clone(),
                 room: self.state(),
                 playlist: self.playlist.clone(),
-                playback: self.playback.clone(),
+                playback: self.playback(),
                 chat_history: self.chat.iter().cloned().collect(),
                 motd: self.config.motd.clone(),
             }),

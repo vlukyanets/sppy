@@ -943,6 +943,21 @@ mod status {
         (r, h, g)
     }
 
+    /// A player may tell a length shorter than the room has already played: the end of a
+    /// wait must not throw everyone back to it.
+    #[test]
+    fn the_end_of_a_wait_moves_nobody() {
+        let (mut r, h, g) = playing_room();
+        status(&mut r, 20_000, g, 1, MediaStatus::Stalled);
+        r.tick(30_000);
+        assert!(r.playback().hold.is_some());
+        status(&mut r, 30_500, h, 1, MediaStatus::Loading);
+        status(&mut r, 31_000, h, 1, MediaStatus::Ready { duration_ms: Some(8_000), title: None });
+        status(&mut r, 32_000, g, 1, ready());
+        assert!(r.playback().is_playing());
+        assert_eq!(r.playback().position_ms, 30_000);
+    }
+
     #[test]
     fn item_start_hold_released_when_all_ready() {
         let mut r = room();

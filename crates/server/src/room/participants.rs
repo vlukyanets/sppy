@@ -1,8 +1,6 @@
 //! Joining, resuming, disconnecting and leaving.
 
-use sppy_proto::{
-    ErrorCode, HoldReason, MediaStatus, NoticeAction, Participant, ParticipantId, ServerMsg,
-};
+use sppy_proto::{ErrorCode, MediaStatus, NoticeAction, Participant, ParticipantId, ServerMsg};
 
 use super::{
     CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, Member, PLAYBACK_BURST,
@@ -51,9 +49,8 @@ impl Room {
         self.next_participant_id += 1;
         // Joining while an item plays, they missed its start: ready. Joining while it
         // waits to start, they are asked like everyone.
-        let starting =
-            self.playback.hold.as_ref().is_some_and(|h| h.reason == HoldReason::ItemStart);
-        let ready = self.playback.item_id.is_some() && !starting;
+        let starting = self.stage.is_starting();
+        let ready = self.item_id.is_some() && !starting;
         self.members.push(Member {
             info: Participant {
                 id: pid,
@@ -79,7 +76,7 @@ impl Room {
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
-            effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback.clone())));
+            effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback())));
         }
         effects.push(Self::notice(Some(pid), NoticeAction::Joined));
         Ok(Joined { participant_id: pid, effects })
@@ -123,7 +120,7 @@ impl Room {
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
-            effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback.clone())));
+            effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback())));
         }
         Ok(Joined { participant_id: pid, effects })
     }

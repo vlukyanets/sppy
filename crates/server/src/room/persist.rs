@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use sppy_proto::{ControlMode, Item, ItemId, LagPolicy, Repeat};
 
-use super::{Room, RoomConfig};
+use super::{Room, RoomConfig, Stage};
 
 pub const PERSISTED_VERSION: u32 = 1;
 
@@ -30,8 +30,8 @@ impl Room {
             version: PERSISTED_VERSION,
             playlist: self.playlist.clone(),
             next_item_id: self.next_item_id,
-            current: self.playback.item_id,
-            position_ms: self.playback.expected_position_ms(now_ms),
+            current: self.item_id,
+            position_ms: self.expected_position_ms(now_ms),
             control_mode: self.control_mode,
             lag_policy: self.lag_policy,
             ready_check: self.ready_check,
@@ -53,14 +53,14 @@ impl Room {
         room.lag_policy = state.lag_policy;
         room.ready_check = state.ready_check;
         room.repeat = state.repeat;
-        room.playback.item_id = current;
+        room.item_id = current;
         // A state saved before positions were bounded may hold anything.
         let limit = room.current_item().and_then(|i| i.duration_ms);
-        room.playback.position_ms = match current {
+        room.position_ms = match current {
             Some(_) => state.position_ms.min(limit.unwrap_or(super::MAX_REPORTED_DURATION_MS)),
             None => 0,
         };
-        room.playback.paused = true;
+        room.stage = if current.is_some() { Stage::Paused } else { Stage::Empty };
         room
     }
 }
