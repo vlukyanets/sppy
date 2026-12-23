@@ -53,11 +53,11 @@ pub fn status_line(app: &mut SppyApp, ui: &mut egui::Ui, _snap: &Snapshot) {
 fn ready_button(
     ui: &mut egui::Ui,
     room: &sppy_proto::RoomState,
-    hold: &sppy_proto::Hold,
+    wait: &sppy_proto::Wait,
     me: Option<sppy_proto::ParticipantId>,
 ) -> Option<bool> {
     let me = room.participants.iter().find(|p| Some(p.id) == me)?;
-    if !participants::waits_for_ready(room, Some(hold), me) {
+    if !participants::waits_for_ready(room, Some(wait), me) {
         return None;
     }
     let mut ready = me.ready;
@@ -119,18 +119,56 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             });
         });
     }
-    if let (Some(room), Some(hold)) =
-        (&snap.room, snap.playback.as_ref().and_then(|p| p.hold.as_ref()))
-    {
+    if let (Some(room), Some(wait)) = (&snap.room, snap.playback.as_ref().and_then(|p| p.wait())) {
         theme::callout(ui, YELLOW, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(waiting_line(hold, room, &snap.progress, snap.me));
-                if let Some(ready) = ready_button(ui, room, hold, snap.me) {
+                ui.label(waiting_line(wait, room, &snap.progress, snap.me));
+                if let Some(ready) = ready_button(ui, room, wait, snap.me) {
                     app.send(UiCommand::SetReady(ready));
                 }
-                if snap.is_host && ui.button("Start without them").clicked() {
+                if !snap.can_control() {
+                    return;
+                }
+                if ui
+                    .button("Start without them")
+                    .on_hover_text("This once: the next time the room waits again")
+                    .clicked()
+                {
                     app.send(UiCommand::StartWithoutWaiting);
                 }
+            });
+            if !snap.can_control() {
+                return;
+            }
+            // A line and an id for each: when someone drops out of the list, the button that
+            // moves under the pointer must not take the click meant for theirs.
+            for p in participants::may_go_on_without(room, wait, snap.me) {
+                let text = format!("Don't wait for {}", p.nickname);
+                let button = ui
+                    .push_id(p.id, |ui| ui.add(egui::Button::new(text).truncate()))
+                    .inner
+                    .on_hover_text("Until you tick \"The room waits for them\" in their menu");
+                if button.clicked() {
+                    app.send(UiCommand::SetWait(p.id, false));
+                }
+            }
+        });
+    }
+    if let Some(hint) = &snap.delay_hint {
+        theme::callout(ui, YELLOW, |ui| {
+            ui.label(format!(
+                "{} keeps delaying the room. Go on without waiting for them?",
+                hint.nickname
+            ));
+            ui.push_id(hint.participant_id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Don't wait").clicked() {
+                        app.send(UiCommand::SetWait(hint.participant_id, false));
+                    }
+                    if ui.button("Keep waiting").clicked() {
+                        app.send(UiCommand::DismissDelayHint);
+                    }
+                })
             });
         });
     }
@@ -155,13 +193,13 @@ mod tests {
 
     /// The waiting line of a new item, as `me` (participant 1) sees it with someone else
     /// in the room.
-    fn waiting(ready_check: bool, reason: HoldReason, ready: bool) -> Harness<'static, Vec<bool>> {
+    fn waiting(ready_check: bool, reason: WaitReason, ready: bool) -> Harness<'static, Vec<bool>> {
         waiting_with(ready_check, reason, ready, true, true)
     }
 
     fn waiting_with(
         ready_check: bool,
-        reason: HoldReason,
+        reason: WaitReason,
         ready: bool,
         other_connected: bool,
         me_waited_for: bool,
@@ -171,8 +209,9 @@ mod tests {
             nickname: "me".into(),
             is_host: false,
             can_control: false,
+            waited_for: true,
             connected: true,
-            status: MediaStatus::Ready { duration_ms: None, title: None },
+            status: PlayerReport::Ready,
             ready,
         };
         let other = Participant {
@@ -192,11 +231,11 @@ mod tests {
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         };
         let waited = if me_waited_for { ParticipantId(1) } else { ParticipantId(2) };
-        let hold = Hold { reason, waiting_for: vec![waited] };
+        let wait = Wait { reason, waiting_for: vec![waited], then_play: true };
         let mut h = Harness::builder().with_size([300.0, 60.0]).build_ui_state(
             move |ui, pressed: &mut Vec<bool>| {
                 super::theme::apply(ui.ctx());
-                pressed.extend(super::ready_button(ui, &room, &hold, Some(ParticipantId(1))));
+                pressed.extend(super::ready_button(ui, &room, &wait, Some(ParticipantId(1))));
             },
             Vec::new(),
         );
@@ -207,7 +246,7 @@ mod tests {
     #[test]
     fn ready_is_ticked_and_taken_back() {
         for ready in [false, true] {
-            let mut h = waiting(true, HoldReason::ItemStart, ready);
+            let mut h = waiting(true, WaitReason::ItemStart, ready);
             h.get_by_role_and_label(Role::CheckBox, "I'm ready").click();
             h.run();
             assert_eq!(h.state(), &[!ready]);
@@ -216,7 +255,7 @@ mod tests {
 
     #[test]
     fn no_ready_tick_without_the_check_or_for_a_stall() {
-        for (check, reason) in [(false, HoldReason::ItemStart), (true, HoldReason::Stalled)] {
+        for (check, reason) in [(false, WaitReason::ItemStart), (true, WaitReason::Stalled)] {
             let h = waiting(check, reason, false);
             assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0, "{check} {reason:?}");
         }
@@ -225,14 +264,14 @@ mod tests {
     /// Alone in the room the item starts once loaded: nothing to tick.
     #[test]
     fn no_ready_tick_when_alone() {
-        let h = waiting_with(true, HoldReason::ItemStart, false, false, true);
+        let h = waiting_with(true, WaitReason::ItemStart, false, false, true);
         assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0);
     }
 
     /// The start does not wait for me (my player is closed, say): nothing to tick.
     #[test]
     fn no_ready_tick_when_the_start_does_not_wait_for_me() {
-        let h = waiting_with(true, HoldReason::ItemStart, false, true, false);
+        let h = waiting_with(true, WaitReason::ItemStart, false, true, false);
         assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0);
     }
 

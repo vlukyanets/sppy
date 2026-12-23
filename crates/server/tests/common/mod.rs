@@ -244,7 +244,7 @@ impl TestClient {
                         Some(msg) => msg,
                         None => return,
                     },
-                    _ = ping.tick() => ClientMsg::Ping { client_time_ms: 0 },
+                    _ = ping.tick() => ClientMsg::ping(0),
                 };
                 if sink.send(Message::text(encode(&msg))).await.is_err() {
                     return;
@@ -299,4 +299,10 @@ impl Drop for LiveClient {
             task.abort();
         }
     }
+}
+
+/// What a client says of its player in this run; not ready.
+#[allow(dead_code)]
+pub fn report(run: RunId, player: PlayerReport) -> ClientMsg {
+    ClientMsg::Report(Report { run, player, ready: false, title: None, duration_ms: None })
 }

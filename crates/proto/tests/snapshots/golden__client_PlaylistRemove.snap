@@ -3,7 +3,10 @@ source: crates/proto/tests/golden.rs
 expression: msg
 ---
 {
-  "type": "PlaylistRemove",
+  "type": "Command",
   "req_id": 6,
-  "item_id": 3
+  "action": {
+    "kind": "PlaylistRemove",
+    "item_id": 3
+  }
 }

@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use sppy_proto::{
-    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, Welcome, decode_server,
-    encode,
+    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, Telemetry, Welcome,
+    decode_server, encode,
 };
 use sppy_sync::ClockEstimator;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -72,6 +72,9 @@ impl SessionToken {
 pub struct ConnectionHandle {
     /// Requests to the server. Dropping it ends the connection with `Bye`.
     pub tx: mpsc::UnboundedSender<ClientMsg>,
+    /// What the next ping tells of the item. Each value goes out once: the server would
+    /// take an old drift told again for one measured now.
+    pub telemetry: watch::Sender<Option<Telemetry>>,
     pub events: mpsc::UnboundedReceiver<ConnEvent>,
     pub clock: Arc<Mutex<ClockEstimator>>,
     pub epoch: Instant,
@@ -107,6 +110,7 @@ pub fn spawn_connection_at(
 ) -> ConnectionHandle {
     let (tx, out_rx) = mpsc::unbounded_channel();
     let (ev_tx, events) = mpsc::unbounded_channel();
+    let (telemetry, telemetry_rx) = watch::channel(None);
     let clock = Arc::new(Mutex::new(ClockEstimator::new()));
     let session_token = SessionToken::default();
     let ctx = Ctx {
@@ -114,6 +118,7 @@ pub fn spawn_connection_at(
         auth,
         nickname,
         out_rx,
+        telemetry: telemetry_rx,
         ev_tx,
         clock: clock.clone(),
         epoch,
@@ -122,7 +127,12 @@ pub fn spawn_connection_at(
         nickname_taken_since: None,
     };
     tokio::spawn(ctx.run());
-    ConnectionHandle { tx, events, clock, epoch, session_token }
+    ConnectionHandle { tx, telemetry, events, clock, epoch, session_token }
+}
+
+/// The last value, unless a ping told it already.
+fn untold(rx: &mut watch::Receiver<Option<Telemetry>>) -> Option<Telemetry> {
+    if rx.has_changed().unwrap_or(false) { rx.borrow_and_update().clone() } else { None }
 }
 
 enum Outcome {
@@ -138,6 +148,7 @@ struct Ctx {
     auth: AuthToken,
     nickname: String,
     out_rx: mpsc::UnboundedReceiver<ClientMsg>,
+    telemetry: watch::Receiver<Option<Telemetry>>,
     ev_tx: mpsc::UnboundedSender<ConnEvent>,
     clock: Arc<Mutex<ClockEstimator>>,
     epoch: Instant,
@@ -244,6 +255,8 @@ impl Ctx {
                 self.nickname_taken_since = None;
                 let resumed = self.session.replace(w.session_token.clone()).is_some();
                 self.session_token.set(Some(w.session_token.clone()));
+                // From before this connection: whoever is told of it tells anew.
+                self.telemetry.mark_unchanged();
                 *self.clock.lock().expect("clock") = ClockEstimator::new();
                 if self.ev_tx.send(ConnEvent::Connected { welcome: w, resumed }).is_err() {
                     return Outcome::UserQuit;
@@ -287,7 +300,10 @@ impl Ctx {
                     if last_pong.elapsed() > PONG_TIMEOUT {
                         return Outcome::Dropped("server not responding".into());
                     }
-                    let ping = ClientMsg::Ping { client_time_ms: self.local_ms() };
+                    let ping = ClientMsg::Ping {
+                        client_time_ms: self.local_ms(),
+                        telemetry: untold(&mut self.telemetry),
+                    };
                     if sink.send(Message::text(encode(&ping))).await.is_err() {
                         return Outcome::Dropped("connection lost".into());
                     }
@@ -335,5 +351,33 @@ impl Ctx {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sppy_proto::{Delivery, RunId};
+
+    use super::*;
+
+    #[test]
+    fn a_ping_tells_the_last_value_and_only_once() {
+        let (tx, mut rx) = watch::channel(None);
+        let drift = |ms| {
+            Some(Telemetry {
+                run: RunId(1),
+                delivery: Delivery::Stream,
+                download_failed: false,
+                drift_ms: Some(ms),
+            })
+        };
+        assert_eq!(untold(&mut rx), None);
+        tx.send_replace(drift(1));
+        tx.send_replace(drift(2));
+        assert_eq!(untold(&mut rx), drift(2));
+        assert_eq!(untold(&mut rx), None, "told already");
+        tx.send_replace(drift(3));
+        tx.send_replace(None);
+        assert_eq!(untold(&mut rx), None, "taken back before a ping told it");
     }
 }

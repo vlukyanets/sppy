@@ -93,6 +93,12 @@ enum Attack {
     BigPlaylist { link: String },
     /// A guest seeking, pausing and playing as fast as it can.
     SeekStorm { link: String },
+    /// A guest stalling again and again, before and after the room is told not to wait.
+    Delays { link: String },
+    /// Reports about an earlier start of the item.
+    OldRun { link: String },
+    /// A guest's player reporting something new nonstop.
+    ReportFlood { link: String },
     /// WebSocket frames written by hand: huge, fragmented, unmasked, reserved.
     Frames { link: String },
     /// Idle connections from many addresses (127.0.0.x: only on the server's machine).
@@ -169,6 +175,12 @@ async fn main() -> Result<()> {
             t.free_places().await;
             all.extend(one(room::big_playlist(&t).await));
             t.free_places().await;
+            all.extend(one(room::delays(&t).await));
+            t.free_places().await;
+            all.extend(one(room::old_run(&t).await));
+            t.free_places().await;
+            all.extend(one(room::report_flood(&t).await));
+            t.free_places().await;
             all.extend(one(transport::frames(&t).await));
             t.free_places().await;
             all.extend(one(transport::hub_stall(&t, 8).await));
@@ -205,6 +217,9 @@ async fn main() -> Result<()> {
         Attack::Titles { link } => one(room::titles(&target(&link)?).await),
         Attack::BigPlaylist { link } => one(room::big_playlist(&target(&link)?).await),
         Attack::SeekStorm { link } => one(room::seek_storm(&target(&link)?).await),
+        Attack::Delays { link } => one(room::delays(&target(&link)?).await),
+        Attack::OldRun { link } => one(room::old_run(&target(&link)?).await),
+        Attack::ReportFlood { link } => one(room::report_flood(&target(&link)?).await),
         Attack::Frames { link } => one(transport::frames(&target(&link)?).await),
         Attack::Crowd { link, addresses, each } => {
             one(transport::crowd(&target(&link)?, addresses, each).await)

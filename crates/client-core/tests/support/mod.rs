@@ -83,7 +83,7 @@ impl Peer {
             r.speed(),
             r.position_ms(),
             s.server_offset_ms,
-            s.playback.as_ref().is_some_and(|p| p.hold.is_some()),
+            s.playback.as_ref().is_some_and(|p| p.wait().is_some()),
         ));
         let band = sppy_sync::SyncParams::default().dead_band_ms as i64;
         !r.paused() && drift.is_some_and(|d| d.abs() <= band)
@@ -147,7 +147,7 @@ pub fn is_playing(p: &Peer) -> bool {
 pub async fn add_and_play(h: &Peer, urls: &[&str]) {
     h.send(UiCommand::PlaylistAdd(urls.iter().map(|u| url(u)).collect()));
     eventually("item ready (hold released)", 5, || {
-        snap(&h.handle).playback.is_some_and(|pb| pb.item_id.is_some() && pb.hold.is_none())
+        snap(&h.handle).playback.is_some_and(|pb| pb.item_id.is_some() && pb.wait().is_none())
     })
     .await;
     h.send(UiCommand::Play);

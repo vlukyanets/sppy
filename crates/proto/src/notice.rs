@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{ItemId, ParticipantId};
-use crate::state::{ControlMode, Hold, LagPolicy, Repeat};
+use crate::state::{ControlMode, LagPolicy, Repeat, Wait};
 
 /// Structured notification; clients render the text themselves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,10 +61,20 @@ pub enum NoticeAction {
         participant_id: ParticipantId,
         allowed: bool,
     },
-    HoldStarted {
-        hold: Hold,
+    /// The actor told the room to go on without waiting for them, or to wait again.
+    WaitChanged {
+        participant_id: ParticipantId,
+        wait: bool,
     },
-    HoldEnded,
+    /// Only to those who control the room: this participant has held it up again and again
+    /// during the current item. They may tell it to go on without them.
+    KeepsDelaying {
+        participant_id: ParticipantId,
+    },
+    WaitStarted {
+        wait: Wait,
+    },
+    WaitEnded,
     ItemSkipped {
         item_id: ItemId,
         reason: SkipReason,

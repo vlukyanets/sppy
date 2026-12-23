@@ -43,7 +43,7 @@ async fn session(mut ws: WebSocket, fake: Fake) {
     }
     while let Some(Ok(m)) = ws.recv().await {
         if let Message::Text(t) = m
-            && let Ok(ClientMsg::Ping { client_time_ms }) = decode_client(t.as_str())
+            && let Ok(ClientMsg::Ping { client_time_ms, .. }) = decode_client(t.as_str())
         {
             fake.pings.fetch_add(1, Ordering::SeqCst);
             let server_time_ms = fake.pong_ms.load(Ordering::SeqCst);
@@ -98,8 +98,9 @@ fn participant(id: u64) -> Participant {
         nickname: format!("p{id}"),
         is_host: false,
         can_control: true,
+        waited_for: true,
         connected: true,
-        status: MediaStatus::Loading,
+        status: PlayerReport::Loading,
         ready: false,
     }
 }
@@ -131,12 +132,12 @@ fn room() -> RoomState {
 
 fn playback(item: Option<u64>, position_ms: u64, at_server_ms: u64, speed: f64) -> PlaybackState {
     PlaybackState {
+        run: RunId(1),
         item_id: item.map(ItemId),
+        stage: Stage::Playing,
         position_ms,
         at_server_ms,
-        paused: false,
         speed,
-        hold: None,
         cause: None,
     }
 }

@@ -3,7 +3,10 @@ source: crates/proto/tests/golden.rs
 expression: msg
 ---
 {
-  "type": "Seek",
+  "type": "Command",
   "req_id": 3,
-  "position_ms": 120000
+  "action": {
+    "kind": "Seek",
+    "position_ms": 120000
+  }
 }

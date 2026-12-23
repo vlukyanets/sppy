@@ -53,8 +53,9 @@ fn room() -> RoomState {
         nickname: nick.into(),
         is_host: id == 2,
         can_control: true,
+        waited_for: true,
         connected: true,
-        status: MediaStatus::Failed { message: "x".repeat(100_000) },
+        status: PlayerReport::Failed { message: "x".repeat(100_000) },
         ready: true,
     };
     RoomState {
@@ -74,12 +75,12 @@ const FAR_MS: u64 = (1 << 63) + 12_345;
 
 fn playback(item: u64) -> PlaybackState {
     PlaybackState {
+        run: RunId(1),
         item_id: Some(ItemId(item)),
+        stage: Stage::Playing,
         position_ms: FAR_MS,
         at_server_ms: 0,
-        paused: false,
         speed: 1e300,
-        hold: None,
         cause: None,
     }
 }
@@ -209,7 +210,7 @@ async fn treat(
     println!("[{peer}] script done; answering pings with a clock past 2^63 ms");
     while let Some(Ok(m)) = ws.next().await {
         if let Message::Text(t) = m
-            && let Ok(ClientMsg::Ping { client_time_ms }) = decode_client(t.as_str())
+            && let Ok(ClientMsg::Ping { client_time_ms, .. }) = decode_client(t.as_str())
         {
             let pong = ServerMsg::Pong { client_time_ms, server_time_ms: FAR_MS };
             if ws.send(Message::text(encode(&pong))).await.is_err() {

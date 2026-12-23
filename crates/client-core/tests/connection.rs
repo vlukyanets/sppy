@@ -67,6 +67,38 @@ async fn forwards_requests_and_messages() {
 }
 
 #[tokio::test]
+async fn progress_travels_with_the_ping() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let addr = pinned(server.local_addr, &server.cert_pin);
+    let mut h = spawn_connection(addr, AuthToken::Host(server.host_token.clone()), "host".into());
+    wait_connected(&mut h).await;
+    let sources = vec![Source::Url { url: "https://example.org/a".into() }];
+    h.tx.send(ClientMsg::command(1, Action::PlaylistAdd { sources, after: None })).unwrap();
+    let run = loop {
+        if let ConnEvent::Message(ServerMsg::Playback(p)) = next_event(&mut h).await
+            && p.item_id.is_some()
+        {
+            break p.run;
+        }
+    };
+    let delivery = Delivery::Download { bytes: 7, total: 9 };
+    h.telemetry.send_replace(Some(Telemetry {
+        run,
+        delivery: delivery.clone(),
+        download_failed: false,
+        drift_ms: None,
+    }));
+    loop {
+        if let ConnEvent::Message(ServerMsg::ProgressBatch { entries }) = next_event(&mut h).await {
+            assert_eq!(entries[0].delivery, delivery);
+            break;
+        }
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn reconnects_with_resume() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;

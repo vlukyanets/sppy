@@ -12,13 +12,11 @@ fn launches(effects: &[Effect]) -> usize {
     effects.iter().filter(|e| matches!(e, Effect::LaunchPlayer)).count()
 }
 
-fn closed_statuses(effects: &[Effect]) -> Vec<ItemId> {
-    sent(effects)
+fn closed_statuses(effects: &[Effect]) -> Vec<RunId> {
+    reports(effects)
         .into_iter()
-        .filter_map(|m| match m {
-            ClientMsg::SetStatus { item_id, status: MediaStatus::PlayerClosed } => Some(item_id),
-            _ => None,
-        })
+        .filter(|r| r.player == PlayerReport::Closed)
+        .map(|r| r.run)
         .collect()
 }
 
@@ -57,7 +55,7 @@ fn a_player_that_cannot_start_is_shown_and_told_to_the_room() {
             "mpv not found (/usr/bin/mpv): install mpv or set its path in Settings".into()
         )]
     );
-    assert_eq!(closed_statuses(&effects), [ItemId(1)]);
+    assert_eq!(closed_statuses(&effects), [RunId(1)]);
     h.ui(UiCommand::OpenPlayer);
     let other = h.player(PlayerInput::LaunchFailed { not_installed: None, message: "boom".into() });
     assert_eq!(
@@ -74,11 +72,11 @@ fn no_player_is_told_to_the_room_once_per_item() {
         playback(Some(1), 0, 0, true),
     ));
     let first = h.player(PlayerInput::LaunchFailed { not_installed: None, message: "x".into() });
-    assert_eq!(closed_statuses(&first), [ItemId(1)]);
+    assert_eq!(closed_statuses(&first), [RunId(1)]);
     let same = h.msg(ServerMsg::Playback(playback(Some(1), 5_000, 0, true)));
     assert_eq!(closed_statuses(&same), []);
     let next = h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
-    assert_eq!(closed_statuses(&next), [ItemId(2)]);
+    assert_eq!(closed_statuses(&next), [RunId(2)]);
     // A reconnect is a new participant on the server: the player is tried again, and if it
     // still cannot start, the room is told again.
     let again = h.conn(ConnInput::Connected {
@@ -87,7 +85,7 @@ fn no_player_is_told_to_the_room_once_per_item() {
     });
     assert_eq!(launches(&again), 1);
     let failed = h.player(PlayerInput::LaunchFailed { not_installed: None, message: "x".into() });
-    assert_eq!(closed_statuses(&failed), [ItemId(2)]);
+    assert_eq!(closed_statuses(&failed), [RunId(2)]);
 }
 
 #[test]
@@ -101,7 +99,7 @@ fn a_player_closed_by_the_user_is_not_reopened_on_reconnect() {
         resumed: true,
     });
     assert_eq!(launches(&again), 0);
-    assert_eq!(closed_statuses(&again), [ItemId(1)]);
+    assert_eq!(closed_statuses(&again), [RunId(1)]);
     assert_eq!(launches(&h.ui(UiCommand::OpenPlayer)), 1);
 }
 

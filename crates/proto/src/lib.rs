@@ -1,11 +1,13 @@
 //! Protocol message and state types for sppy. No I/O.
 
+mod action;
 mod ids;
 mod library;
 mod messages;
 mod notice;
 mod state;
 
+pub use action::*;
 pub use ids::*;
 pub use library::*;
 pub use messages::*;
@@ -13,7 +15,7 @@ pub use notice::*;
 pub use state::*;
 
 /// Wire protocol version. A mismatch is rejected during the handshake.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// The longest nickname a server takes, in characters (after trimming spaces).
 pub const MAX_NICKNAME_CHARS: usize = 32;

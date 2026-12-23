@@ -1,20 +1,22 @@
 //! Participants: colored status, delivery, sync indicator; host actions in a menu.
 
 use sppy_client_core::api::{Snapshot, UiCommand};
-use sppy_proto::{ControlMode, Delivery, Hold, MediaStatus, Participant, RoomState};
+use sppy_proto::{
+    ControlMode, Delivery, Participant, ParticipantId, PlayerReport, RoomState, Wait,
+};
 
 use super::{GREEN, RED, YELLOW, theme};
 use crate::app::SppyApp;
 
 /// A word for the status pill, its colour, and the details behind it (shown on hover).
-pub fn status_text(s: &MediaStatus) -> (&'static str, egui::Color32, Option<&str>) {
+pub fn status_text(s: &PlayerReport) -> (&'static str, egui::Color32, Option<&str>) {
     let gray = egui::Color32::GRAY;
     match s {
-        MediaStatus::Loading => ("loading", gray, None),
-        MediaStatus::Ready { .. } => ("loaded", GREEN, None),
-        MediaStatus::Stalled => ("buffering", YELLOW, None),
-        MediaStatus::Failed { message } => ("failed", RED, Some(message.as_str())),
-        MediaStatus::PlayerClosed => ("player closed", RED, None),
+        PlayerReport::Loading => ("loading", gray, None),
+        PlayerReport::Ready | PlayerReport::Ended => ("loaded", GREEN, None),
+        PlayerReport::Stalled => ("buffering", YELLOW, None),
+        PlayerReport::Failed { message } => ("failed", RED, Some(message.as_str())),
+        PlayerReport::Closed => ("player closed", RED, None),
     }
 }
 
@@ -39,10 +41,25 @@ pub fn sync_text(drift_ms: i64, dead_band_ms: u64) -> (String, egui::Color32) {
 
 /// Whether the start of the item waits for `p` to press Ready: the room's ready check
 /// counts (it is on, and there is someone else to wait for), and the start waits for them.
-pub fn waits_for_ready(room: &RoomState, hold: Option<&Hold>, p: &Participant) -> bool {
+pub fn waits_for_ready(room: &RoomState, wait: Option<&Wait>, p: &Participant) -> bool {
     room.ready_needed()
-        && hold.is_some_and(|h| h.reason.wants_ready() && h.waiting_for.contains(&p.id))
+        && wait.is_some_and(|w| w.reason.wants_ready() && w.waiting_for.contains(&p.id))
         && p.takes_part()
+}
+
+/// Whom the wait is for right now and may be left out of it: they count, are not ready, and
+/// are neither a host (always waited for) nor me.
+pub fn may_go_on_without<'a>(
+    room: &'a RoomState,
+    wait: &Wait,
+    me: Option<ParticipantId>,
+) -> Vec<&'a Participant> {
+    let holds_up = |p: &&Participant| {
+        wait.waiting_for.contains(&p.id)
+            && p.takes_part()
+            && (!p.status.is_ready() || (waits_for_ready(room, Some(wait), p) && !p.ready))
+    };
+    room.participants.iter().filter(holds_up).filter(|p| !p.is_host && Some(p.id) != me).collect()
 }
 
 /// Whether someone is ready, shown only while it matters ([`waits_for_ready`]).
@@ -54,10 +71,15 @@ pub fn ready_pill(waits_for_ready: bool, ready: bool) -> Option<(&'static str, e
     }
 }
 
+/// Kept free for the menu at the end of a row, whatever the name.
+const MENU_WIDTH: f32 = 40.0;
+/// And for the "control" pill before it.
+const CONTROL_WIDTH: f32 = 56.0;
+
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let Some(room) = &snap.room else { return };
     let playing = snap.playback.as_ref().is_some_and(|p| p.is_playing());
-    let hold = snap.playback.as_ref().and_then(|p| p.hold.as_ref());
+    let wait = snap.playback.as_ref().and_then(|p| p.wait());
     for p in &room.participants {
         let id = ui.scope_id().with(("participant", p.id));
         theme::row(ui, id, false, |ui, _| {
@@ -75,21 +97,45 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     if !p.connected {
                         name = name.color(theme::MUTED);
                     }
-                    ui.add(egui::Label::new(name).truncate());
+                    // A host is always waited for and cannot be removed.
+                    let menu = snap.can_control() && !p.is_host && Some(p.id) != snap.me;
+                    let control =
+                        !p.is_host && p.can_control && room.control_mode == ControlMode::Selected;
+                    ui.scope(|ui| {
+                        let menu = if menu { MENU_WIDTH } else { 0.0 };
+                        let control = if control { CONTROL_WIDTH } else { 0.0 };
+                        ui.set_max_width(ui.available_width() - menu - control);
+                        ui.add(egui::Label::new(name).truncate());
+                    });
                     if Some(p.id) == snap.me {
                         ui.label(egui::RichText::new("you").small().color(theme::MUTED));
                     }
                     if p.is_host {
                         theme::pill(ui, "host", theme::ACCENT);
-                    } else if p.can_control && room.control_mode == ControlMode::Selected {
+                    } else if control {
                         theme::pill(ui, "control", theme::ACCENT);
                     }
-                    if snap.is_host && !p.is_host {
+                    if menu {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.menu_button("⋯", |ui| {
+                                let mut wait = p.waited_for;
+                                if theme::tick(ui, &mut wait, "The room waits for them")
+                                    .on_hover_text(
+                                        "Unticked, the room starts and plays on without \
+                                         waiting for their player",
+                                    )
+                                    .changed()
+                                {
+                                    app.send(UiCommand::SetWait(p.id, wait));
+                                }
+                                if !snap.is_host {
+                                    return;
+                                }
                                 if room.control_mode == ControlMode::Selected {
                                     let mut allowed = p.can_control;
-                                    if ui.checkbox(&mut allowed, "May control playback").changed() {
+                                    if theme::tick(ui, &mut allowed, "May control playback")
+                                        .changed()
+                                    {
                                         app.send(UiCommand::SetCanControl(p.id, allowed));
                                     }
                                 }
@@ -109,9 +155,13 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     if let Some(details) = details {
                         pill.on_hover_text(details);
                     }
-                    if let Some((text, color)) = ready_pill(waits_for_ready(room, hold, p), p.ready)
+                    if let Some((text, color)) = ready_pill(waits_for_ready(room, wait, p), p.ready)
                     {
                         theme::pill(ui, text, color);
+                    }
+                    if !p.waited_for {
+                        theme::pill(ui, "not waited for", theme::MUTED)
+                            .on_hover_text("The room starts and plays on without them");
                     }
                     let entry = snap.progress.get(&p.id);
                     match entry.map(|e| &e.delivery) {
@@ -177,16 +227,16 @@ mod tests {
     /// hover text, the pill says only "failed".
     #[test]
     fn failure_details_stay_out_of_the_pill() {
-        let failed = MediaStatus::Failed { message: "mpv could not open the media".into() };
+        let failed = PlayerReport::Failed { message: "mpv could not open the media".into() };
         assert_eq!(status_text(&failed), ("failed", RED, Some("mpv could not open the media")));
-        assert_eq!(status_text(&MediaStatus::Loading).2, None);
+        assert_eq!(status_text(&PlayerReport::Loading).2, None);
     }
 
     /// "ready" is what Start on Ready asks for; a loaded file is "loaded", so the two pills
     /// next to a name cannot be mistaken for each other.
     #[test]
     fn a_loaded_file_is_not_called_ready() {
-        let loaded = MediaStatus::Ready { duration_ms: None, title: None };
+        let loaded = PlayerReport::Ready;
         assert_eq!(status_text(&loaded), ("loaded", GREEN, None));
     }
 
@@ -244,8 +294,9 @@ mod tests {
             nickname: "me".into(),
             is_host: false,
             can_control: false,
+            waited_for: true,
             connected: true,
-            status: MediaStatus::Ready { duration_ms: None, title: None },
+            status: PlayerReport::Ready,
             ready: true,
         };
         let ann = Participant {
@@ -255,7 +306,7 @@ mod tests {
             ..me.clone()
         };
         let closed =
-            Participant { id: ParticipantId(3), status: MediaStatus::PlayerClosed, ..ann.clone() };
+            Participant { id: ParticipantId(3), status: PlayerReport::Closed, ..ann.clone() };
         let room = RoomState {
             room_id: RoomId::main(),
             participants: vec![me, ann, closed],
@@ -265,25 +316,33 @@ mod tests {
             repeat: Repeat::Off,
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         };
-        for (hold, shown) in [
-            (None, false),
-            (Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![] }), false),
+        for (stage, shown) in [
+            (Stage::Playing, false),
             (
-                Some(Hold {
-                    reason: HoldReason::ItemStart,
+                Stage::Waiting(Wait {
+                    reason: WaitReason::Stalled,
+                    waiting_for: vec![],
+                    then_play: true,
+                }),
+                false,
+            ),
+            (
+                Stage::Waiting(Wait {
+                    reason: WaitReason::ItemStart,
                     waiting_for: vec![ParticipantId(1), ParticipantId(2), ParticipantId(3)],
+                    then_play: true,
                 }),
                 true,
             ),
         ] {
             let mut app = crate::testing::app(crate::testing::config());
             let playback = PlaybackState {
+                run: RunId(1),
                 item_id: Some(ItemId(1)),
+                stage: stage.clone(),
                 position_ms: 0,
                 at_server_ms: 0,
-                paused: false,
                 speed: 1.0,
-                hold: hold.clone(),
                 cause: None,
             };
             let snap = Snapshot {
@@ -297,9 +356,209 @@ mod tests {
             app.harness.run();
             let h = &app.harness;
             let not_ready = h.query_all_by_label("not ready").count();
-            assert_eq!(not_ready, usize::from(shown), "ann only, {hold:?}");
-            assert_eq!(h.query_by_label("ready").is_some(), shown, "me, {hold:?}");
-            assert!(h.query_by_role_and_label(Role::CheckBox, "ready").is_none(), "{hold:?}");
+            assert_eq!(not_ready, usize::from(shown), "ann only, {stage:?}");
+            assert_eq!(h.query_by_label("ready").is_some(), shown, "me, {stage:?}");
+            assert!(h.query_by_role_and_label(Role::CheckBox, "ready").is_none(), "{stage:?}");
+        }
+    }
+
+    mod going_on_without {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        use sppy_client_core::api::{ConnState, DelayHint, Snapshot};
+        use sppy_proto::*;
+
+        use super::super::*;
+        use crate::testing::TestApp;
+
+        const LONG: &str = "Bartholomew the Third of Nottingham";
+
+        /// The host (1), me (2) in a room everyone controls, bob (3), who has the item, and
+        /// `ann` (4), whom its start waits for.
+        fn waiting(ann: &str) -> Snapshot {
+            let person = |id, nickname: &str, status| Participant {
+                id: ParticipantId(id),
+                nickname: nickname.into(),
+                is_host: id == 1,
+                can_control: false,
+                waited_for: true,
+                connected: true,
+                status,
+                ready: false,
+            };
+            let participants = vec![
+                person(1, "hal", PlayerReport::Loading),
+                person(2, "me", PlayerReport::Loading),
+                person(3, "bob", PlayerReport::Ready),
+                person(4, ann, PlayerReport::Loading),
+            ];
+            let waiting_for = participants.iter().map(|p| p.id).collect();
+            Snapshot {
+                connection: ConnState::Connected,
+                me: Some(ParticipantId(2)),
+                room: Some(RoomState {
+                    room_id: RoomId::main(),
+                    participants,
+                    control_mode: ControlMode::Everyone,
+                    lag_policy: LagPolicy::default(),
+                    ready_check: false,
+                    repeat: Repeat::Off,
+                    settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+                }),
+                playback: Some(PlaybackState {
+                    run: RunId(1),
+                    item_id: Some(ItemId(1)),
+                    stage: Stage::Waiting(Wait {
+                        reason: WaitReason::ItemStart,
+                        waiting_for,
+                        then_play: true,
+                    }),
+                    position_ms: 0,
+                    at_server_ms: 0,
+                    speed: 1.0,
+                    cause: None,
+                }),
+                ..Snapshot::default()
+            }
+        }
+
+        fn shown(snap: Snapshot) -> TestApp {
+            let mut app = crate::testing::app(crate::testing::config());
+            app.ends.state.send(snap).unwrap();
+            app.harness.run();
+            app
+        }
+
+        fn click(app: &mut TestApp, role: Role, label: &str) -> Vec<UiCommand> {
+            app.harness.get_by_role_and_label(role, label).click();
+            app.harness.run();
+            app.sent()
+        }
+
+        #[test]
+        fn whoever_controls_can_go_on_without_those_who_hold_the_start_up() {
+            let mut app = shown(waiting("ann"));
+            // Not for the host, for me or for whoever is ready.
+            assert_eq!(app.harness.query_all_by_label_contains("Don't wait for").count(), 1);
+            let sent = click(&mut app, Role::Button, "Don't wait for ann");
+            assert_eq!(sent, [UiCommand::SetWait(ParticipantId(4), false)]);
+            let sent = click(&mut app, Role::Button, "Start without them");
+            assert_eq!(sent, [UiCommand::StartWithoutWaiting]);
+        }
+
+        #[test]
+        fn the_hint_asks_and_takes_either_answer() {
+            let hint = DelayHint { participant_id: ParticipantId(4), nickname: "ann".into() };
+            let mut app = shown(Snapshot { delay_hint: Some(hint), ..waiting("ann") });
+            app.harness
+                .get_by_label("ann keeps delaying the room. Go on without waiting for them?");
+            let sent = click(&mut app, Role::Button, "Don't wait");
+            assert_eq!(sent, [UiCommand::SetWait(ParticipantId(4), false)]);
+            let sent = click(&mut app, Role::Button, "Keep waiting");
+            assert_eq!(sent, [UiCommand::DismissDelayHint]);
+        }
+
+        #[test]
+        fn the_menu_shows_the_mark_and_takes_it_back() {
+            let mut snap = waiting("ann");
+            snap.room.as_mut().unwrap().participants[3].waited_for = false;
+            let mut app = shown(snap);
+            app.harness.get_by_label("not waited for");
+            // Of bob and ann: hosts have none, nor have I.
+            let menus: Vec<_> = app.harness.get_all_by_label("⋯").collect();
+            assert_eq!(menus.len(), 2);
+            menus[1].click();
+            app.harness.run();
+            assert!(app.harness.query_by_label_contains("Remove from").is_none(), "for hosts");
+            let sent = click(&mut app, Role::CheckBox, "The room waits for them");
+            assert_eq!(sent, [UiCommand::SetWait(ParticipantId(4), true)]);
+        }
+
+        #[test]
+        fn a_guest_without_control_sees_none_of_it() {
+            let mut snap = waiting("ann");
+            snap.room.as_mut().unwrap().control_mode = ControlMode::HostOnly;
+            let app = shown(snap);
+            for label in ["Don't wait", "Start without", "⋯"] {
+                assert_eq!(app.harness.query_all_by_label_contains(label).count(), 0, "{label}");
+            }
+        }
+
+        /// The smallest window, the longest names.
+        #[test]
+        fn nothing_sticks_out_of_the_smallest_window() {
+            let hint = DelayHint { participant_id: ParticipantId(4), nickname: LONG.into() };
+            let mut snap = waiting(LONG);
+            snap.room.as_mut().unwrap().participants[2].status = PlayerReport::Loading;
+            snap.room.as_mut().unwrap().participants[2].nickname = LONG.to_uppercase();
+            snap.delay_hint = Some(hint);
+            let mut app = crate::testing::app(crate::testing::config());
+            app.harness.set_size(egui::vec2(640.0, 420.0));
+            app.ends.state.send(snap).unwrap();
+            app.harness.run();
+            let buttons: Vec<_> = app
+                .harness
+                .query_all_by_label_contains("wait")
+                .map(|n| (format!("{n:?}"), n.rect()))
+                .collect();
+            assert!(buttons.len() >= 5, "{buttons:?}");
+            let name = app.harness.get_by_label(LONG).rect();
+            let menu = app.harness.get_all_by_label("⋯").last().expect("ann's").rect();
+            assert!(name.right() <= menu.left(), "{name:?} runs under {menu:?}");
+            for (label, rect) in buttons {
+                assert!(rect.right() <= 640.0 && rect.left() >= 0.0, "{label:?} at {rect:?}");
+            }
+        }
+
+        /// Someone loads the item between the press and the release: the next one's button
+        /// takes the place of theirs, and must not take the click.
+        #[test]
+        fn a_click_is_for_whom_it_was_pressed_on() {
+            let both = || {
+                let mut s = waiting("ann");
+                s.room.as_mut().unwrap().participants[2].status = PlayerReport::Loading;
+                s
+            };
+            let mut app = shown(both());
+            let button = app.harness.get_by_role_and_label(Role::Button, "Don't wait for bob");
+            let pos = button.rect().center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            app.harness.event(egui::Event::PointerMoved(pos));
+            app.harness.event(button(true));
+            app.harness.step();
+            app.ends.state.send(waiting("ann")).unwrap();
+            app.harness.step();
+            app.harness.step();
+            app.harness.event(button(false));
+            app.harness.run();
+            let sent = app.sent();
+            assert!(!sent.contains(&UiCommand::SetWait(ParticipantId(4), false)), "{sent:?}");
+        }
+
+        #[test]
+        fn a_long_name_leaves_room_for_the_control_pill() {
+            for size in [egui::vec2(640.0, 420.0), egui::vec2(1100.0, 700.0)] {
+                let mut snap = waiting(LONG);
+                snap.is_host = true;
+                let room = snap.room.as_mut().unwrap();
+                room.control_mode = ControlMode::Selected;
+                room.participants[1].is_host = true;
+                room.participants[3].can_control = true;
+                let mut app = crate::testing::app(crate::testing::config());
+                app.harness.set_size(size);
+                app.ends.state.send(snap).unwrap();
+                app.harness.run();
+                let pill = app.harness.get_by_label("control").rect();
+                let menus: Vec<_> = app.harness.get_all_by_label("⋯").map(|n| n.rect()).collect();
+                let menu = menus[menus.len() - 1];
+                assert!((menu.right() - menus[0].right()).abs() < 1.0, "the menu is pushed aside");
+                assert!(pill.right() <= menu.left(), "{size:?}: {pill:?} under {menu:?}");
+            }
         }
     }
 }

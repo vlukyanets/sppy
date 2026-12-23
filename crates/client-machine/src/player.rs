@@ -2,7 +2,6 @@
 //! counts as one), left closed when its user closed it.
 
 use sppy_player_types::{Capabilities, PlayerCmd};
-use sppy_proto::{ClientMsg, ItemId, MediaStatus};
 
 use crate::ClientMachine;
 use crate::api::UiEvent;
@@ -30,8 +29,6 @@ pub(crate) struct Player {
     pub state: PlayerState,
     /// When it last crashed and was restarted.
     last_crash_ms: Option<u64>,
-    /// The item the room was last told I have no player for.
-    no_player_told: Option<ItemId>,
 }
 
 impl Player {
@@ -67,26 +64,9 @@ impl ClientMachine {
         self.out.push(Effect::LaunchPlayer);
     }
 
-    /// A new participant on the server knows nothing of my player yet, and a word sent
-    /// while the connection was down may be lost: tell it again.
     pub(crate) fn player_on_joined(&mut self) {
-        self.player.no_player_told = None;
         if self.player.state == PlayerState::None {
             self.ensure_player();
-        }
-        self.tell_no_player();
-    }
-
-    /// Without a player, tell the room so for the current item, once: otherwise the server
-    /// counts me as loading it, and every start waits for me.
-    pub(crate) fn tell_no_player(&mut self) {
-        if matches!(self.player.state, PlayerState::Open { .. } | PlayerState::Launching) {
-            return;
-        }
-        let Some(item_id) = self.current_item_id() else { return };
-        if self.player.no_player_told != Some(item_id) {
-            self.player.no_player_told = Some(item_id);
-            self.send(ClientMsg::SetStatus { item_id, status: MediaStatus::PlayerClosed });
         }
     }
 
@@ -97,7 +77,6 @@ impl ClientMachine {
                     return;
                 }
                 self.player.state = PlayerState::Open { capabilities };
-                self.player.no_player_told = None;
                 self.on_player_opened();
             }
             PlayerInput::LaunchFailed { not_installed, message } => {
@@ -112,7 +91,6 @@ impl ClientMachine {
                     None => format!("Cannot start the player: {message}"),
                 };
                 self.emit(UiEvent::PlayerUnavailable(text));
-                self.tell_no_player();
             }
             PlayerInput::Event(ev) => {
                 if self.player.is_open() {
@@ -160,13 +138,9 @@ impl ClientMachine {
         }
     }
 
-    /// Closed by its user: the room hears it at once, and it stays closed.
+    /// Closed by its user: it stays closed.
     fn player_closed(&mut self) {
         self.player.state = PlayerState::ClosedByUser;
-        if let Some(item_id) = self.loaded_item() {
-            self.send(ClientMsg::SetStatus { item_id, status: MediaStatus::PlayerClosed });
-            self.player.no_player_told = Some(item_id);
-        }
         self.player_lost();
     }
 

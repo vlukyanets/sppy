@@ -1,12 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ItemId, ParticipantId, ReqId};
+use crate::action::Action;
+use crate::ids::{ParticipantId, ReqId};
 use crate::library::{FolderAdding, LibraryNode, MediaFolder};
 use crate::notice::NoticeAction;
-use crate::state::{
-    ChatMessage, ControlMode, Delivery, Item, LagPolicy, MediaStatus, PlaybackState, ProgressEntry,
-    Repeat, RoomState, Source,
-};
+use crate::state::{ChatMessage, Item, PlaybackState, ProgressEntry, Report, RoomState, Telemetry};
 
 /// How a client authenticates in `Hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,167 +24,35 @@ pub enum ClientMsg {
         auth: Auth,
         nickname: String,
     },
+    /// Asks for the time, and tells how the item arrives if there is news of it since the
+    /// last ping.
     Ping {
         client_time_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        telemetry: Option<Telemetry>,
     },
     Bye,
-    Play {
-        req_id: ReqId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position_ms: Option<u64>,
-    },
-    Pause {
-        req_id: ReqId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position_ms: Option<u64>,
-    },
-    Seek {
-        req_id: ReqId,
-        position_ms: u64,
-    },
-    SetSpeed {
-        req_id: ReqId,
-        speed: f64,
-    },
-    PlaylistAdd {
-        req_id: ReqId,
-        sources: Vec<Source>,
-        /// Insert after this item; `None` appends to the end.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<ItemId>,
-    },
-    PlaylistRemove {
-        req_id: ReqId,
-        item_id: ItemId,
-    },
-    PlaylistMove {
-        req_id: ReqId,
-        item_id: ItemId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<ItemId>,
-    },
-    PlaylistSelect {
-        req_id: ReqId,
-        item_id: ItemId,
-    },
-    /// Put the items after the current one (all, without one) in a random order.
-    PlaylistShuffle {
-        req_id: ReqId,
-    },
-    SetWatched {
-        req_id: ReqId,
-        item_id: ItemId,
-        watched: bool,
-    },
-    SetRepeat {
-        req_id: ReqId,
-        repeat: Repeat,
-    },
-    SetStatus {
-        item_id: ItemId,
-        status: MediaStatus,
-    },
-    /// At most once per second: how the item arrives and, while playing, the drift.
-    Progress {
-        item_id: ItemId,
-        delivery: Delivery,
-        /// Player position minus the room position, in ms.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        drift_ms: Option<i64>,
-    },
-    ItemEnded {
-        item_id: ItemId,
-    },
+    /// What my player is doing and whether I am ready, whenever that changes. The last one
+    /// counts: the server may apply it a little later, but never drops it for one before it.
+    Report(Report),
     Chat {
         text: String,
     },
-    /// Ready (or no longer) for the current item to start.
-    SetReady {
-        ready: bool,
-    },
-    SetControlMode {
+    /// A request the server answers: with the change it makes, or with `Denied`.
+    Command {
         req_id: ReqId,
-        mode: ControlMode,
-    },
-    /// Host: what the room does about participants who fall behind.
-    SetLagPolicy {
-        req_id: ReqId,
-        policy: LagPolicy,
-    },
-    /// Host: whether a new item also waits for everyone to press Ready.
-    SetReadyCheck {
-        req_id: ReqId,
-        on: bool,
-    },
-    SetCanControl {
-        req_id: ReqId,
-        participant_id: ParticipantId,
-        allowed: bool,
-    },
-    Kick {
-        req_id: ReqId,
-        participant_id: ParticipantId,
-    },
-    RotateInvite {
-        req_id: ReqId,
-    },
-    RescanLibrary {
-        req_id: ReqId,
-    },
-    /// Host: end the current wait even though some participants are not ready.
-    StartWithoutWaiting {
-        req_id: ReqId,
-    },
-    /// Host: share one more folder of the server's machine (`path` as seen by the server).
-    /// Without a name, the folder's own name is used.
-    AddMediaFolder {
-        req_id: ReqId,
-        path: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
-    },
-    /// Host: stop sharing a folder.
-    RemoveMediaFolder {
-        req_id: ReqId,
-        name: String,
+        action: Action,
     },
 }
 
 impl ClientMsg {
-    /// The request id of a mutating request, if this message carries one.
-    pub fn req_id(&self) -> Option<ReqId> {
-        use ClientMsg::*;
-        match self {
-            Play { req_id, .. }
-            | Pause { req_id, .. }
-            | Seek { req_id, .. }
-            | SetSpeed { req_id, .. }
-            | PlaylistAdd { req_id, .. }
-            | PlaylistRemove { req_id, .. }
-            | PlaylistMove { req_id, .. }
-            | PlaylistSelect { req_id, .. }
-            | PlaylistShuffle { req_id }
-            | SetWatched { req_id, .. }
-            | SetRepeat { req_id, .. }
-            | SetControlMode { req_id, .. }
-            | SetLagPolicy { req_id, .. }
-            | SetReadyCheck { req_id, .. }
-            | SetCanControl { req_id, .. }
-            | Kick { req_id, .. }
-            | RotateInvite { req_id }
-            | RescanLibrary { req_id }
-            | StartWithoutWaiting { req_id }
-            | AddMediaFolder { req_id, .. }
-            | RemoveMediaFolder { req_id, .. } => Some(*req_id),
-            Hello { .. }
-            | Ping { .. }
-            | Bye
-            | SetStatus { .. }
-            | Progress { .. }
-            | ItemEnded { .. }
-            | Chat { .. }
-            | SetReady { .. } => None,
-        }
+    pub fn command(req_id: ReqId, action: Action) -> ClientMsg {
+        ClientMsg::Command { req_id, action }
+    }
+
+    /// A ping with no news of the item.
+    pub fn ping(client_time_ms: u64) -> ClientMsg {
+        ClientMsg::Ping { client_time_ms, telemetry: None }
     }
 }
 

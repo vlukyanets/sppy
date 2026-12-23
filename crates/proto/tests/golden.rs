@@ -21,8 +21,9 @@ fn room() -> RoomState {
             nickname: "alice".into(),
             is_host: true,
             can_control: true,
+            waited_for: true,
             connected: true,
-            status: MediaStatus::Ready { duration_ms: Some(5_400_000), title: None },
+            status: PlayerReport::Ready,
             ready: true,
         }],
         control_mode: ControlMode::Selected,
@@ -34,13 +35,15 @@ fn room() -> RoomState {
 }
 
 fn playback() -> PlaybackState {
+    let wait =
+        Wait { reason: WaitReason::Stalled, waiting_for: vec![ParticipantId(2)], then_play: true };
     PlaybackState {
+        run: RunId(5),
         item_id: Some(ItemId(3)),
+        stage: Stage::Waiting(wait),
         position_ms: 120_000,
         at_server_ms: 42_000,
-        paused: false,
         speed: 1.0,
-        hold: Some(Hold { reason: HoldReason::Stalled, waiting_for: vec![ParticipantId(2)] }),
         cause: Some(Cause { participant_id: ParticipantId(1), req_id: 9 }),
     }
 }
@@ -67,71 +70,108 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
                 nickname: "alice".into(),
             },
         ),
-        ("Ping", ClientMsg::Ping { client_time_ms: 123 }),
+        ("Ping", ClientMsg::ping(123)),
         ("Bye", ClientMsg::Bye),
-        ("Play", ClientMsg::Play { req_id: 1, position_ms: Some(1000) }),
-        ("Pause", ClientMsg::Pause { req_id: 2, position_ms: None }),
-        ("Seek", ClientMsg::Seek { req_id: 3, position_ms: 120_000 }),
-        ("SetSpeed", ClientMsg::SetSpeed { req_id: 4, speed: 1.25 }),
+        ("Play", ClientMsg::command(1, Action::Play { position_ms: Some(1000) })),
+        ("Pause", ClientMsg::command(2, Action::Pause { position_ms: None })),
+        ("Seek", ClientMsg::command(3, Action::Seek { position_ms: 120_000 })),
+        ("SetSpeed", ClientMsg::command(4, Action::SetSpeed { speed: 1.25 })),
         (
             "PlaylistAdd",
-            ClientMsg::PlaylistAdd {
-                req_id: 5,
-                sources: vec![
-                    Source::File { file_id: FileId("0123456789abcdef".into()) },
-                    Source::Url { url: "https://example.com/v".into() },
-                ],
-                after: Some(ItemId(3)),
-            },
+            ClientMsg::command(
+                5,
+                Action::PlaylistAdd {
+                    sources: vec![
+                        Source::File { file_id: FileId("0123456789abcdef".into()) },
+                        Source::Url { url: "https://example.com/v".into() },
+                    ],
+                    after: Some(ItemId(3)),
+                },
+            ),
         ),
-        ("PlaylistRemove", ClientMsg::PlaylistRemove { req_id: 6, item_id: ItemId(3) }),
-        ("PlaylistMove", ClientMsg::PlaylistMove { req_id: 7, item_id: ItemId(3), after: None }),
-        ("PlaylistSelect", ClientMsg::PlaylistSelect { req_id: 8, item_id: ItemId(3) }),
+        ("PlaylistRemove", ClientMsg::command(6, Action::PlaylistRemove { item_id: ItemId(3) })),
         (
-            "SetStatus",
-            ClientMsg::SetStatus {
-                item_id: ItemId(3),
-                status: MediaStatus::Failed { message: "boom".into() },
-            },
+            "PlaylistMove",
+            ClientMsg::command(7, Action::PlaylistMove { item_id: ItemId(3), after: None }),
+        ),
+        ("PlaylistSelect", ClientMsg::command(8, Action::PlaylistSelect { item_id: ItemId(3) })),
+        (
+            "Report",
+            ClientMsg::Report(Report {
+                run: RunId(5),
+                player: PlayerReport::Ready,
+                ready: true,
+                title: Some("Clip".into()),
+                duration_ms: Some(5_400_000),
+            }),
         ),
         (
-            "Progress",
-            ClientMsg::Progress {
-                item_id: ItemId(3),
-                delivery: Delivery::Download { bytes: 10, total: 100 },
-                drift_ms: None,
+            "ReportFailed",
+            ClientMsg::Report(Report {
+                run: RunId(5),
+                player: PlayerReport::Failed { message: "boom".into() },
+                ready: false,
+                title: None,
+                duration_ms: None,
+            }),
+        ),
+        (
+            "PingTelemetry",
+            ClientMsg::Ping {
+                client_time_ms: 123,
+                telemetry: Some(Telemetry {
+                    run: RunId(5),
+                    delivery: Delivery::Download { bytes: 10, total: 100 },
+                    download_failed: false,
+                    drift_ms: Some(-40),
+                }),
             },
         ),
-        ("ItemEnded", ClientMsg::ItemEnded { item_id: ItemId(3) }),
         ("Chat", ClientMsg::Chat { text: "hi".into() }),
-        ("SetControlMode", ClientMsg::SetControlMode { req_id: 9, mode: ControlMode::HostOnly }),
-        ("SetLagPolicy", ClientMsg::SetLagPolicy { req_id: 11, policy: LagPolicy::FollowSlowest }),
-        ("SetReadyCheck", ClientMsg::SetReadyCheck { req_id: 12, on: true }),
-        ("SetReady", ClientMsg::SetReady { ready: true }),
-        ("PlaylistShuffle", ClientMsg::PlaylistShuffle { req_id: 13 }),
-        ("SetWatched", ClientMsg::SetWatched { req_id: 14, item_id: ItemId(3), watched: false }),
-        ("SetRepeat", ClientMsg::SetRepeat { req_id: 15, repeat: Repeat::One }),
+        (
+            "SetControlMode",
+            ClientMsg::command(9, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        ),
+        (
+            "SetLagPolicy",
+            ClientMsg::command(11, Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
+        ),
+        ("SetReadyCheck", ClientMsg::command(12, Action::SetReadyCheck { on: true })),
+        ("PlaylistShuffle", ClientMsg::command(13, Action::PlaylistShuffle)),
+        (
+            "SetWatched",
+            ClientMsg::command(14, Action::SetWatched { item_id: ItemId(3), watched: false }),
+        ),
+        ("SetRepeat", ClientMsg::command(15, Action::SetRepeat { repeat: Repeat::One })),
         (
             "SetCanControl",
-            ClientMsg::SetCanControl {
-                req_id: 10,
-                participant_id: ParticipantId(2),
-                allowed: true,
-            },
+            ClientMsg::command(
+                10,
+                Action::SetCanControl { participant_id: ParticipantId(2), allowed: true },
+            ),
         ),
-        ("Kick", ClientMsg::Kick { req_id: 11, participant_id: ParticipantId(2) }),
-        ("RotateInvite", ClientMsg::RotateInvite { req_id: 12 }),
-        ("RescanLibrary", ClientMsg::RescanLibrary { req_id: 13 }),
-        ("StartWithoutWaiting", ClientMsg::StartWithoutWaiting { req_id: 14 }),
+        ("Kick", ClientMsg::command(11, Action::Kick { participant_id: ParticipantId(2) })),
+        ("RotateInvite", ClientMsg::command(12, Action::RotateInvite)),
+        ("RescanLibrary", ClientMsg::command(13, Action::RescanLibrary)),
+        (
+            "SetWait",
+            ClientMsg::command(
+                15,
+                Action::SetWait { participant_id: ParticipantId(2), wait: false },
+            ),
+        ),
+        ("StartWithoutWaiting", ClientMsg::command(14, Action::StartWithoutWaiting)),
         (
             "AddMediaFolder",
-            ClientMsg::AddMediaFolder {
-                req_id: 15,
-                path: "/srv/series".into(),
-                name: Some("Series".into()),
-            },
+            ClientMsg::command(
+                15,
+                Action::AddMediaFolder { path: "/srv/series".into(), name: Some("Series".into()) },
+            ),
         ),
-        ("RemoveMediaFolder", ClientMsg::RemoveMediaFolder { req_id: 16, name: "Series".into() }),
+        (
+            "RemoveMediaFolder",
+            ClientMsg::command(16, Action::RemoveMediaFolder { name: "Series".into() }),
+        ),
     ]
 }
 
@@ -158,6 +198,26 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
         ),
         ("Pong", ServerMsg::Pong { client_time_ms: 123, server_time_ms: 42_000 }),
         ("Playback", ServerMsg::Playback(playback())),
+        (
+            "PlaybackPlaying",
+            ServerMsg::Playback(PlaybackState { stage: Stage::Playing, ..playback() }),
+        ),
+        (
+            "PlaybackPaused",
+            ServerMsg::Playback(PlaybackState { stage: Stage::Paused, ..playback() }),
+        ),
+        (
+            "PlaybackEmpty",
+            ServerMsg::Playback(PlaybackState {
+                run: RunId(6),
+                item_id: None,
+                stage: Stage::Empty,
+                position_ms: 0,
+                at_server_ms: 42_000,
+                speed: 1.0,
+                cause: None,
+            }),
+        ),
         ("Room", ServerMsg::Room(room())),
         ("Playlist", ServerMsg::Playlist { items: vec![item()] }),
         ("ItemChanged", ServerMsg::ItemChanged { item: item() }),
@@ -216,6 +276,20 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
             ServerMsg::Event(Event::Notice {
                 actor: Some(ParticipantId(1)),
                 action: NoticeAction::ReadyCheckChanged { on: true },
+            }),
+        ),
+        (
+            "EventNoticeWaitChanged",
+            ServerMsg::Event(Event::Notice {
+                actor: Some(ParticipantId(1)),
+                action: NoticeAction::WaitChanged { participant_id: ParticipantId(2), wait: false },
+            }),
+        ),
+        (
+            "EventNoticeKeepsDelaying",
+            ServerMsg::Event(Event::Notice {
+                actor: None,
+                action: NoticeAction::KeepsDelaying { participant_id: ParticipantId(2) },
             }),
         ),
         (
@@ -306,13 +380,7 @@ fn roundtrip_all() {
 #[test]
 fn seek_wire_format() {
     assert_eq!(
-        encode(&ClientMsg::Seek { req_id: 7, position_ms: 120000 }),
-        r#"{"type":"Seek","req_id":7,"position_ms":120000}"#
+        encode(&ClientMsg::command(7, Action::Seek { position_ms: 120000 })),
+        r#"{"type":"Command","req_id":7,"action":{"kind":"Seek","position_ms":120000}}"#
     );
-}
-
-#[test]
-fn req_id_accessor() {
-    assert_eq!(ClientMsg::Seek { req_id: 7, position_ms: 0 }.req_id(), Some(7));
-    assert_eq!(ClientMsg::Chat { text: "x".into() }.req_id(), None);
 }

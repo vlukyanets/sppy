@@ -75,7 +75,8 @@ Run each instance with its own home so they do not share config and cache:
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
    …"; B sees it too. A clicks it → both players return there, and A is offered no undo
    of the undo (B is: "A jumped to …"). After 30 s, or on another item, the line is gone.
-8. A: Host → *Only the host*; B pauses in mpv → it snaps back with "No permission…".
+8. A: Host → *Only the host*; B pauses in mpv, then seeks → both are taken back at once
+   with "Only those who control the room can do that"; A's player does not flinch.
    Switch to *Selected participants*, tick `ctrl` for B → B can pause again.
 9. B: switch to **Preload**, select another item → progress bar in Participants, then
    playback from the cache. Settings shows the cache size; **Clear cache** keeps playlist files.
@@ -159,6 +160,25 @@ Run each instance with its own home so they do not share config and cache:
     and joins again → B's row says "player closed"; A selects another item → it starts
     once A's player has loaded it (A ticks **I'm ready** if the check is on), without
     waiting for B.
+
+## Manual: going on without someone
+
+Once with mpv in both windows, once with VLC in B. A is the host, *Start* **on Ready** is on.
+
+1. A selects an item and ticks **I'm ready**, B does not → A's waiting line has **Start
+   without them** and **Don't wait for B**; B, in a room with *Only the host*, has neither.
+   **Start without them** → it plays; A selects the item again → the room waits for B again.
+2. A clicks **Don't wait for B** → it plays at once, the event log says "The room no longer
+   waits for B", and *not waited for* stands next to B in both windows. A selects another item
+   → it starts when A is ready.
+3. Cut B's connection for a few seconds → B comes back still *not waited for*.
+4. A: **⋯** next to B → tick *The room waits for them* → the mark is gone, and the next item
+   waits for B.
+5. *Start on Ready* off. Three times during one item, throttle B until the room waits for B
+   and let it go again (see step 12 of *the app*) → the third time A sees "B keeps delaying
+   the room. Go on without waiting for them?", B does not. **Keep waiting** closes it for this
+   item; on another item the counting starts anew.
+6. B leaves and joins again after **Don't wait** → the room waits for B.
 
 ## Manual: offset
 

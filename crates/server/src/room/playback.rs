@@ -1,11 +1,11 @@
 //! Playback commands: play, pause, seek, speed (spec §6.1).
 
 use sppy_proto::{
-    Cause, ErrorCode, FOLLOW_SLOWEST_MS, LagPolicy, MediaStatus, NoticeAction, ParticipantId,
+    Cause, ErrorCode, FOLLOW_SLOWEST_MS, LagPolicy, NoticeAction, ParticipantId, PlayerReport,
     ReqId, ServerMsg,
 };
 
-use super::{Effect, MAX_REPORTED_DURATION_MS, Room, Stage, StageEvent};
+use super::{Effect, MAX_REPORTED_DURATION_MS, Room, Stage, StageEvent, stage};
 
 const MIN_SPEED: f64 = 0.25;
 /// The room goes back by at most this much at a time for a participant behind...
@@ -68,7 +68,7 @@ impl Room {
 
     /// With [`LagPolicy::FollowSlowest`]: go back to the participant furthest behind, if
     /// they are more than [`FOLLOW_SLOWEST_MS`] behind. Only participants who are ready
-    /// and measured their drift count; buffering ones are the stall hold's business.
+    /// and measured their drift count; buffering ones are the stall wait's business.
     pub(super) fn follow_slowest(&mut self, now_ms: u64) -> Vec<Effect> {
         if self.lag_policy != LagPolicy::FollowSlowest
             || !(self.stage == Stage::Playing)
@@ -84,7 +84,7 @@ impl Room {
                 self.counts(e.participant_id)
                     && self
                         .member(e.participant_id)
-                        .is_some_and(|m| matches!(m.info.status, MediaStatus::Ready { .. }))
+                        .is_some_and(|m| m.info.status == PlayerReport::Ready)
             })
             .filter_map(|e| e.drift_ms.map(|d| (e.participant_id, d)))
             // An hour behind is no lag: a player that far off jumps, or buffers. Anyone
@@ -104,10 +104,12 @@ impl Room {
         // Forgets the drifts measured against the old position.
         self.playback_changed();
         self.cause = None;
-        vec![
+        let mut effects = vec![
             self.broadcast_playback(),
             Self::notice(None, NoticeAction::WentBackFor { participant_id: pid, back_ms }),
-        ]
+        ];
+        effects.extend(self.delayed_by(pid));
+        effects
     }
 
     /// Set `P` at `T = now`, clamped to the current item's known duration.
@@ -131,7 +133,7 @@ impl Room {
     pub(super) fn go(&mut self, now_ms: u64, ev: StageEvent) {
         self.position_ms = self.expected_position_ms(now_ms);
         self.at_server_ms = now_ms;
-        self.stage = std::mem::replace(&mut self.stage, Stage::Empty).next(ev);
+        self.stage = stage::next(std::mem::replace(&mut self.stage, Stage::Empty), ev);
     }
 
     pub(super) fn broadcast_playback(&self) -> Effect {
@@ -146,10 +148,12 @@ impl Room {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_set_hold(&mut self, hold: Option<sppy_proto::Hold>) {
+    pub(crate) fn test_set_wait(&mut self, wait: Option<(sppy_proto::WaitReason, ParticipantId)>) {
         let then_play = self.stage.wants_to_play();
-        self.stage = match hold {
-            Some(h) => Stage::Waiting { reason: h.reason, waiting_for: h.waiting_for, then_play },
+        self.stage = match wait {
+            Some((reason, pid)) => {
+                Stage::Waiting(sppy_proto::Wait { reason, waiting_for: vec![pid], then_play })
+            }
             None if then_play => Stage::Playing,
             None => Stage::Paused,
         };

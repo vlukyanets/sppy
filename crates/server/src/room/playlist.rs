@@ -1,8 +1,8 @@
 //! Playlist editing, item changes and the library catalog (spec §4.5).
 
 use sppy_proto::{
-    ErrorCode, FileId, Fingerprint, Item, ItemId, MediaStatus, NoticeAction, ParticipantId, Repeat,
-    ReqId, SkipReason, Source, Subtitle,
+    ErrorCode, FileId, Fingerprint, Item, ItemId, NoticeAction, ParticipantId, PlayerReport,
+    Repeat, ReqId, SkipReason, Source, Subtitle,
 };
 
 /// Fisher–Yates with a small generator (splitmix64): enough for a playlist, no dependency.
@@ -289,8 +289,8 @@ impl Room {
         // A closed player stays closed (and inactive) across item changes.
         for m in self.members.iter_mut() {
             m.info.ready = false;
-            if m.info.status != MediaStatus::PlayerClosed {
-                m.info.status = MediaStatus::Loading;
+            if m.info.status != PlayerReport::Closed {
+                m.info.status = PlayerReport::Loading;
             }
         }
         self.on_item_changed();
@@ -299,7 +299,11 @@ impl Room {
             None => StageEvent::Cleared,
         };
         self.go(now_ms, ev);
+        if next.is_some() && self.only_unwaited_watch() {
+            self.go(now_ms, StageEvent::WaitOver);
+        }
         self.item_id = next;
+        self.run.0 += 1;
         self.position_ms = 0;
         self.playback_changed();
         self.cause = None;

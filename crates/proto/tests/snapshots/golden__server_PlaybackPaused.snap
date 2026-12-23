@@ -1,0 +1,19 @@
+---
+source: crates/proto/tests/golden.rs
+expression: msg
+---
+{
+  "type": "Playback",
+  "run": 5,
+  "item_id": 3,
+  "stage": {
+    "kind": "Paused"
+  },
+  "position_ms": 120000,
+  "at_server_ms": 42000,
+  "speed": 1.0,
+  "cause": {
+    "participant_id": 1,
+    "req_id": 9
+  }
+}

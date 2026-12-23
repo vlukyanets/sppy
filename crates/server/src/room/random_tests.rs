@@ -20,78 +20,88 @@ impl Rng {
     }
 }
 
-fn some_status(rng: &mut Rng) -> MediaStatus {
-    match rng.below(8) {
-        0 => MediaStatus::Loading,
-        1 => MediaStatus::Stalled,
-        2 => MediaStatus::Failed { message: "x".into() },
-        3 => MediaStatus::PlayerClosed,
-        _ => MediaStatus::Ready {
-            duration_ms: Some(rng.below(200_000)),
-            title: Some("Go to evil.example".into()),
-        },
-    }
+/// Mostly about the current run.
+fn some_report(rng: &mut Rng, r: &Room) -> ClientMsg {
+    let player = match rng.below(9) {
+        0 => PlayerReport::Loading,
+        1 => PlayerReport::Stalled,
+        2 => PlayerReport::Failed { message: "x".into() },
+        3 => PlayerReport::Closed,
+        4 | 5 => PlayerReport::Ended,
+        _ => PlayerReport::Ready,
+    };
+    ClientMsg::Report(Report {
+        run: RunId(r.playback().run.0.saturating_sub(rng.below(5) / 4)),
+        player,
+        ready: rng.below(2) == 0,
+        title: Some("Go to evil.example".into()),
+        duration_ms: Some(rng.below(200_000)),
+    })
 }
 
 /// Every request that needs rights, with some of them meant for `target`.
-fn requests(item_id: ItemId, target: ParticipantId, n: u64) -> Vec<ClientMsg> {
-    use ClientMsg::*;
-    let req_id = 7;
+fn requests(item_id: ItemId, target: ParticipantId, n: u64) -> Vec<Action> {
+    use Action::*;
     vec![
-        Play { req_id, position_ms: Some(n) },
-        Pause { req_id, position_ms: Some(n) },
-        Seek { req_id, position_ms: n },
-        SetSpeed { req_id, speed: 2.0 },
+        Play { position_ms: Some(n) },
+        Pause { position_ms: Some(n) },
+        Seek { position_ms: n },
+        SetSpeed { speed: 2.0 },
         PlaylistAdd {
-            req_id,
             sources: vec![Source::Url { url: "https://evil.example/".into() }],
             after: None,
         },
-        PlaylistRemove { req_id, item_id },
-        PlaylistMove { req_id, item_id, after: None },
-        PlaylistSelect { req_id, item_id },
-        PlaylistShuffle { req_id },
-        SetWatched { req_id, item_id, watched: true },
-        SetRepeat { req_id, repeat: Repeat::One },
-        SetControlMode { req_id, mode: ControlMode::Everyone },
-        SetLagPolicy { req_id, policy: LagPolicy::FollowSlowest },
-        SetReadyCheck { req_id, on: true },
-        SetCanControl { req_id, participant_id: target, allowed: true },
-        Kick { req_id, participant_id: target },
-        RotateInvite { req_id },
-        RescanLibrary { req_id },
-        StartWithoutWaiting { req_id },
-        AddMediaFolder { req_id, path: "/".into(), name: None },
-        RemoveMediaFolder { req_id, name: "Movies".into() },
+        PlaylistRemove { item_id },
+        PlaylistMove { item_id, after: None },
+        PlaylistSelect { item_id },
+        PlaylistShuffle,
+        SetWatched { item_id, watched: true },
+        SetRepeat { repeat: Repeat::One },
+        SetControlMode { mode: ControlMode::Everyone },
+        SetLagPolicy { policy: LagPolicy::FollowSlowest },
+        SetReadyCheck { on: true },
+        SetCanControl { participant_id: target, allowed: true },
+        Kick { participant_id: target },
+        RotateInvite,
+        RescanLibrary,
+        StartWithoutWaiting,
+        SetWait { participant_id: target, wait: n.is_multiple_of(2) },
+        AddMediaFolder { path: "/".into(), name: None },
+        RemoveMediaFolder { name: "Movies".into() },
     ]
 }
 
-fn pick(rng: &mut Rng, mut of: Vec<ClientMsg>) -> ClientMsg {
+fn pick(rng: &mut Rng, mut of: Vec<Action>) -> Action {
     let i = rng.below(of.len() as u64) as usize;
     of.swap_remove(i)
 }
 
-fn guest_msg(rng: &mut Rng, item_id: ItemId, me: ParticipantId, host: ParticipantId) -> ClientMsg {
+fn guest_msg(
+    rng: &mut Rng,
+    r: &Room,
+    item_id: ItemId,
+    me: ParticipantId,
+    host: ParticipantId,
+) -> ClientMsg {
     let target = if rng.below(2) == 0 { me } else { host };
     let n = rng.below(100_000);
     match rng.below(6) {
-        0 | 1 => ClientMsg::SetStatus { item_id, status: some_status(rng) },
-        2 => ClientMsg::ItemEnded { item_id },
-        3 => ClientMsg::SetReady { ready: rng.below(2) == 0 },
-        4 => {
-            ClientMsg::Progress { item_id, delivery: Delivery::Stream, drift_ms: Some(-(n as i64)) }
-        }
-        _ => pick(rng, requests(item_id, target, n)),
+        0..=3 => some_report(rng, r),
+        4 => super::tests::telemetry(r, Delivery::Stream, Some(-(n as i64))),
+        _ => ClientMsg::command(7, pick(rng, requests(item_id, target, n))),
     }
 }
 
-fn host_msg(rng: &mut Rng, item_id: ItemId) -> ClientMsg {
+fn host_msg(rng: &mut Rng, r: &Room, item_id: ItemId, g: ParticipantId) -> ClientMsg {
     let n = rng.below(100_000);
-    match rng.below(4) {
-        0 => ClientMsg::Play { req_id: 1, position_ms: Some(n) },
-        1 => ClientMsg::Pause { req_id: 1, position_ms: None },
-        2 => ClientMsg::PlaylistSelect { req_id: 1, item_id },
-        _ => ClientMsg::SetStatus { item_id, status: some_status(rng) },
+    match rng.below(5) {
+        4 => {
+            ClientMsg::command(1, Action::SetWait { participant_id: g, wait: n.is_multiple_of(2) })
+        }
+        0 => ClientMsg::command(1, Action::Play { position_ms: Some(n) }),
+        1 => ClientMsg::command(1, Action::Pause { position_ms: None }),
+        2 => ClientMsg::command(1, Action::PlaylistSelect { item_id }),
+        _ => some_report(rng, r),
     }
 }
 
@@ -103,7 +113,7 @@ type Steered =
 fn steered(r: &Room) -> Steered {
     let items = r.playlist().iter().map(|i| (i.item_id, i.title.clone(), i.duration_ms)).collect();
     let s = r.state();
-    let paused = r.playback().paused;
+    let paused = !r.playback().wants_to_play();
     (items, r.playback().speed, paused, s.control_mode, s.lag_policy, s.ready_check, s.repeat)
 }
 
@@ -116,17 +126,18 @@ fn run(seed: u64) {
     let link = |n: u32| Source::Url { url: format!("https://x.org/{n}") };
     let file = Source::File { file_id: FileId("a".into()) };
     add(&mut r, 0, h, vec![link(1), file, link(2)], None);
-    r.command(0, h, ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly });
+    r.command(0, h, ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly }));
     let mut now = 0;
     for step in 0..STEPS {
         now += rng.below(3_000);
         r.tick(now);
         let item = ItemId(1 + rng.below(4));
         if rng.below(3) == 0 {
-            r.command(now, h, host_msg(&mut rng, item));
+            let msg = host_msg(&mut rng, &r, item, g);
+            r.command(now, h, msg);
         } else {
             let before = (steered(&r), r.playback());
-            let msg = guest_msg(&mut rng, item, g, h);
+            let msg = guest_msg(&mut rng, &r, item, g, h);
             r.command(now, g, msg.clone());
             let after = r.playback();
             // An item ends, and gives way to the next or stops, only with everyone who counts.
@@ -142,12 +153,18 @@ fn run(seed: u64) {
             let guest = r.state().participants.into_iter().find(|p| p.id == g).expect("in");
             assert!(!guest.is_host && !guest.can_control, "seed {seed}, step {step}: {msg:?}");
         }
-        if let Some(hold) = r.playback().hold
-            && !r.counted().is_empty()
+        if let Some(wait) = r.playback().wait() {
+            let marked = r.state().participants.into_iter().find(|p| !p.waited_for);
+            if let Some(p) = marked {
+                assert!(!wait.waiting_for.contains(&p.id), "seed {seed}, step {step}: {wait:?}");
+            }
+        }
+        if let Some(wait) = r.playback().wait()
+            && r.state().participants.iter().any(|p| p.is_watching())
         {
             assert!(
-                hold.waiting_for.iter().any(|p| r.counts(*p)),
-                "seed {seed}, step {step}: waits for nobody: {hold:?}"
+                wait.waiting_for.iter().any(|p| r.counts(*p)),
+                "seed {seed}, step {step}: waits for nobody: {wait:?}"
             );
         }
     }
@@ -171,17 +188,16 @@ fn a_guest_without_rights_changes_nothing() {
     let g = join(&mut r, "guest");
     let link = |n: u32| Source::Url { url: format!("https://x.org/{n}") };
     add(&mut r, 0, h, vec![link(1), link(2)], None);
-    r.command(0, h, ClientMsg::SetControlMode { req_id: 1, mode: ControlMode::HostOnly });
+    r.command(0, h, ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly }));
     let before = (r.playlist().to_vec(), r.playback(), r.state());
-    for (i, msg) in requests(ItemId(1), g, 5_000).into_iter().enumerate() {
-        let refused = match gate::right(&msg) {
-            gate::Right::Control => ErrorCode::NotPermitted,
-            gate::Right::Host => ErrorCode::NotHost,
-            gate::Right::Anyone => panic!("{msg:?} takes a right"),
+    for (i, action) in requests(ItemId(1), g, 5_000).into_iter().enumerate() {
+        let refused = match action.right() {
+            Right::Control => ErrorCode::NotPermitted,
+            Right::Host => ErrorCode::NotHost,
         };
         // Far enough apart for the limits not to answer first.
-        let effects = r.command(1_000 * i as u64, g, msg.clone());
+        let effects = r.command(1_000 * i as u64, g, ClientMsg::command(7, action.clone()));
         super::tests::assert_denied(&effects, g, 7, refused);
-        assert_eq!(before, (r.playlist().to_vec(), r.playback(), r.state()), "{msg:?}");
+        assert_eq!(before, (r.playlist().to_vec(), r.playback(), r.state()), "{action:?}");
     }
 }

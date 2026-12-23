@@ -241,6 +241,11 @@ impl<L: PlayerLauncher> Runner<L> {
                     let _ = c.tx.send(msg);
                 }
             }
+            Effect::Telemetry(telemetry) => {
+                if let Some(c) = &self.conn {
+                    c.telemetry.send_replace(telemetry);
+                }
+            }
             Effect::Connect { addr, auth, nickname } => {
                 self.relay = None;
                 let conn = spawn_connection_at(addr.clone(), auth, nickname, self.epoch);

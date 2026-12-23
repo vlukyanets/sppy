@@ -4,17 +4,19 @@ expression: msg
 ---
 {
   "type": "Playback",
+  "run": 5,
   "item_id": 3,
-  "position_ms": 120000,
-  "at_server_ms": 42000,
-  "paused": false,
-  "speed": 1.0,
-  "hold": {
+  "stage": {
+    "kind": "Waiting",
     "reason": "Stalled",
     "waiting_for": [
       2
-    ]
+    ],
+    "then_play": true
   },
+  "position_ms": 120000,
+  "at_server_ms": 42000,
+  "speed": 1.0,
   "cause": {
     "participant_id": 1,
     "req_id": 9

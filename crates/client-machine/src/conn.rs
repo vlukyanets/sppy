@@ -5,12 +5,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use sppy_common::link::{ServerAddress, parse_address};
 use sppy_proto::{
-    ChatMessage, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId, PlaybackState,
-    ProgressEntry, ReqId, RoomState, ServerMsg, Welcome,
+    Action, ChatMessage, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId,
+    PlaybackState, ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Welcome,
 };
 
 use crate::ClientMachine;
-use crate::api::{AuthToken, ConnState, ServerFolders, UiCommand, UiEvent};
+use crate::api::{AuthToken, ConnState, DelayHint, ServerFolders, UiCommand, UiEvent};
 use crate::io::{ConnInput, Effect};
 use crate::notice::{denied_text, nickname, osd_worthy, reject_text, render_notice};
 
@@ -52,6 +52,9 @@ pub(crate) struct Conn {
     pub invite_token: Option<String>,
     pub server_folders: Option<ServerFolders>,
     pub chat_history: Vec<ChatMessage>,
+    /// Whom the server says keep holding the room up, and in which run of an item. Asked
+    /// about one after the other.
+    pub keeps_delaying: Vec<(ParticipantId, RunId)>,
 }
 
 impl Conn {
@@ -76,10 +79,10 @@ impl ClientMachine {
         }
     }
 
-    pub(crate) fn request(&mut self, make: impl FnOnce(ReqId) -> ClientMsg) -> ReqId {
+    pub(crate) fn request(&mut self, action: Action) -> ReqId {
         self.conn.next_req += 1;
         let req = self.conn.next_req;
-        self.send(make(req));
+        self.send(ClientMsg::command(req, action));
         req
     }
 
@@ -87,66 +90,69 @@ impl ClientMachine {
     pub(crate) fn on_request_command(&mut self, cmd: UiCommand) {
         match cmd {
             UiCommand::Play => {
-                self.request(|req_id| ClientMsg::Play { req_id, position_ms: None });
+                self.request(Action::Play { position_ms: None });
             }
             UiCommand::Pause => {
-                self.request(|req_id| ClientMsg::Pause { req_id, position_ms: None });
+                self.request(Action::Pause { position_ms: None });
             }
             UiCommand::SetSpeed(speed) => {
-                self.request(|req_id| ClientMsg::SetSpeed { req_id, speed });
+                self.request(Action::SetSpeed { speed });
             }
             UiCommand::PlaylistAdd(sources) => {
-                self.request(|req_id| ClientMsg::PlaylistAdd { req_id, sources, after: None });
+                self.request(Action::PlaylistAdd { sources, after: None });
             }
             UiCommand::PlaylistRemove(item_id) => {
-                self.request(|req_id| ClientMsg::PlaylistRemove { req_id, item_id });
+                self.request(Action::PlaylistRemove { item_id });
             }
             UiCommand::PlaylistMove { item_id, after } => {
-                self.request(|req_id| ClientMsg::PlaylistMove { req_id, item_id, after });
+                self.request(Action::PlaylistMove { item_id, after });
             }
             UiCommand::PlaylistSelect(item_id) => {
-                self.request(|req_id| ClientMsg::PlaylistSelect { req_id, item_id });
+                self.request(Action::PlaylistSelect { item_id });
             }
             UiCommand::PlaylistShuffle => {
-                self.request(|req_id| ClientMsg::PlaylistShuffle { req_id });
+                self.request(Action::PlaylistShuffle);
             }
             UiCommand::SetWatched(item_id, watched) => {
-                self.request(|req_id| ClientMsg::SetWatched { req_id, item_id, watched });
+                self.request(Action::SetWatched { item_id, watched });
             }
             UiCommand::SetRepeat(repeat) => {
-                self.request(|req_id| ClientMsg::SetRepeat { req_id, repeat });
+                self.request(Action::SetRepeat { repeat });
             }
             UiCommand::Chat(text) => self.send(ClientMsg::Chat { text }),
             UiCommand::SetLagPolicy(policy) => {
-                self.request(|req_id| ClientMsg::SetLagPolicy { req_id, policy });
+                self.request(Action::SetLagPolicy { policy });
             }
             UiCommand::SetReadyCheck(on) => {
-                self.request(|req_id| ClientMsg::SetReadyCheck { req_id, on });
+                self.request(Action::SetReadyCheck { on });
             }
-            UiCommand::SetReady(ready) => self.send(ClientMsg::SetReady { ready }),
+            UiCommand::SetReady(ready) => self.reports.ready = ready,
             UiCommand::SetControlMode(mode) => {
-                self.request(|req_id| ClientMsg::SetControlMode { req_id, mode });
+                self.request(Action::SetControlMode { mode });
             }
             UiCommand::SetCanControl(participant_id, allowed) => {
-                self.request(|req_id| ClientMsg::SetCanControl { req_id, participant_id, allowed });
+                self.request(Action::SetCanControl { participant_id, allowed });
             }
             UiCommand::Kick(participant_id) => {
-                self.request(|req_id| ClientMsg::Kick { req_id, participant_id });
+                self.request(Action::Kick { participant_id });
             }
             UiCommand::RotateInvite => {
-                self.request(|req_id| ClientMsg::RotateInvite { req_id });
+                self.request(Action::RotateInvite);
             }
             UiCommand::AddServerFolder { path, name } => {
-                self.request(|req_id| ClientMsg::AddMediaFolder { req_id, path, name });
+                self.request(Action::AddMediaFolder { path, name });
             }
             UiCommand::RemoveServerFolder { name } => {
-                self.request(|req_id| ClientMsg::RemoveMediaFolder { req_id, name });
+                self.request(Action::RemoveMediaFolder { name });
             }
             UiCommand::RescanLibrary => {
-                self.request(|req_id| ClientMsg::RescanLibrary { req_id });
+                self.request(Action::RescanLibrary);
+            }
+            UiCommand::SetWait(participant_id, wait) => {
+                self.request(Action::SetWait { participant_id, wait });
             }
             UiCommand::StartWithoutWaiting => {
-                self.request(|req_id| ClientMsg::StartWithoutWaiting { req_id });
+                self.request(Action::StartWithoutWaiting);
             }
             _ => unreachable!("not a request: {cmd:?}"),
         }
@@ -199,6 +205,7 @@ impl ClientMachine {
         self.conn = Conn::default();
         self.epoch += 1;
         self.leave_server_media();
+        self.reports = Default::default();
         self.follow_forget_server();
     }
 
@@ -266,11 +273,40 @@ impl ClientMachine {
         c.playlist = welcome.playlist;
         c.playback = Some(welcome.playback);
         c.chat_history = welcome.chat_history;
+        // For a newcomer, participants and runs may be numbered anew: the server restarted.
+        if !resumed {
+            c.keeps_delaying.clear();
+        }
         // A resumed session has seen it already.
         if !resumed && let Some(motd) = welcome.motd {
             self.emit(UiEvent::Motd(motd));
         }
+        self.reports_on_joined(resumed);
         self.on_joined();
+    }
+
+    /// The hint about who keeps holding the room up, for as long as it is about this item
+    /// and there is something I can do about it.
+    pub(crate) fn delay_hint(&self) -> Option<DelayHint> {
+        let room = self
+            .conn
+            .room
+            .as_ref()
+            .filter(|r| self.conn.me.is_some_and(|me| r.allows(me, Right::Control)))?;
+        let run = self.conn.playback.as_ref()?.run;
+        let waited_for = |id| room.participants.iter().any(|p| p.id == id && p.waited_for);
+        let (participant_id, _) = *self
+            .conn
+            .keeps_delaying
+            .iter()
+            .find(|(id, during)| *during == run && waited_for(*id))?;
+        Some(DelayHint { participant_id, nickname: nickname(room, participant_id) })
+    }
+
+    pub(crate) fn dismiss_delay_hint(&mut self) {
+        if let Some(hint) = self.delay_hint() {
+            self.conn.keeps_delaying.retain(|(id, _)| *id != hint.participant_id);
+        }
     }
 
     fn on_server_msg(&mut self, msg: ServerMsg) {
@@ -280,13 +316,16 @@ impl ClientMachine {
                 self.on_playback_changed();
             }
             ServerMsg::Room(r) => {
+                // Waited for again later, they are not the talk of the room any more.
+                self.conn
+                    .keeps_delaying
+                    .retain(|(pid, _)| r.participants.iter().any(|p| p.id == *pid && p.waited_for));
                 if let Some(me) = self.conn.me
                     && let Some(p) = r.participants.iter().find(|p| p.id == me)
                 {
                     self.conn.is_host = p.is_host;
                 }
                 self.conn.room = Some(r);
-                self.on_room_changed();
             }
             ServerMsg::Playlist { items } => {
                 self.conn.playlist = items;
@@ -317,6 +356,13 @@ impl ClientMachine {
             ServerMsg::Event(Event::Notice { actor, action }) => {
                 if let sppy_proto::NoticeAction::Seeked { from_ms, to_ms } = action {
                     self.offer_undo(actor, from_ms, to_ms);
+                }
+                if let sppy_proto::NoticeAction::KeepsDelaying { participant_id } = action {
+                    let run = self.conn.playback.as_ref().map(|p| p.run);
+                    self.conn
+                        .keeps_delaying
+                        .retain(|(id, during)| Some(*during) == run && *id != participant_id);
+                    self.conn.keeps_delaying.extend(run.map(|run| (participant_id, run)));
                 }
                 let Some(room) = &self.conn.room else { return };
                 let name = actor.map(|a| nickname(room, a));

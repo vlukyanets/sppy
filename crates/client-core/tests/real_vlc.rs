@@ -90,7 +90,11 @@ async fn real_mpv_and_vlc_clients_stay_in_sync() {
     .await;
     a.commands.send(UiCommand::PlaylistAdd(vec![Source::File { file_id }])).unwrap();
     wait("ready", 10, || {
-        a.state.borrow().playback.as_ref().is_some_and(|p| p.item_id.is_some() && p.hold.is_none())
+        a.state
+            .borrow()
+            .playback
+            .as_ref()
+            .is_some_and(|p| p.item_id.is_some() && p.wait().is_none())
     })
     .await;
     a.commands.send(UiCommand::Play).unwrap();

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use sppy_client_machine::api::{DeliveryMode, UiCommand, UiEvent};
 use sppy_client_machine::io::{
-    DownloadInput, Effect, Input, Located, MachineSettings, Priority, Purpose,
+    ConnInput, DownloadInput, Effect, Input, Located, MachineSettings, Priority, Purpose,
 };
 use sppy_player_types::{Capabilities, PlayerEvent};
 use sppy_proto::*;
@@ -40,18 +40,8 @@ fn loaded() -> PlayerEvent {
     PlayerEvent::FileLoaded { duration_ms: Some(60_000), title: Some("t".into()) }
 }
 
-fn ready() -> MediaStatus {
-    MediaStatus::Ready { duration_ms: Some(60_000), title: Some("t".into()) }
-}
-
-fn ended(effects: &[Effect]) -> Vec<ItemId> {
-    sent(effects)
-        .into_iter()
-        .filter_map(|m| match m {
-            ClientMsg::ItemEnded { item_id } => Some(item_id),
-            _ => None,
-        })
-        .collect()
+fn ready() -> PlayerReport {
+    PlayerReport::Ready
 }
 
 #[test]
@@ -100,30 +90,121 @@ fn buffering_after_ready_is_stalled_and_ready_again_with_the_reserve() {
     let mut h = streamed();
     h.event(loaded());
     h.event(PlayerEvent::CacheAhead { ms: 15_000, eof: false });
-    assert_eq!(statuses(&h.event(PlayerEvent::Buffering(true))), [MediaStatus::Stalled]);
+    assert_eq!(statuses(&h.event(PlayerEvent::Buffering(true))), [PlayerReport::Stalled]);
     h.event(PlayerEvent::CacheAhead { ms: 0, eof: false });
     assert_eq!(statuses(&h.event(PlayerEvent::Buffering(false))), []);
     assert_eq!(statuses(&h.event(PlayerEvent::CacheAhead { ms: 10_000, eof: false })), [ready()]);
 }
 
-#[test]
-fn the_status_is_said_again_when_the_server_forgot_it() {
+/// [`streamed`], loaded and ready.
+fn watching() -> Harness {
     let mut h = streamed();
     h.event(loaded());
-    h.event(PlayerEvent::CacheAhead { ms: 15_000, eof: true });
-    // The server restarted the same item and set everyone to Loading.
-    let effects = h.msg(ServerMsg::Room(room()));
-    assert_eq!(statuses(&effects), [ready()]);
-    let mut r = room();
-    r.participants[0].status = ready();
-    assert_eq!(statuses(&h.msg(ServerMsg::Room(r))), []);
+    assert_eq!(statuses(&h.event(PlayerEvent::CacheAhead { ms: 15_000, eof: true })), [ready()]);
+    h
+}
+
+#[test]
+fn the_same_state_is_reported_once() {
+    let mut h = watching();
+    for _ in 0..100 {
+        assert_eq!(reports(&h.later(250).input(Input::Tick)), []);
+        assert_eq!(reports(&h.msg(ServerMsg::Room(room()))), []);
+    }
+}
+
+/// The run's number may be the same by chance: a restarted server counts from the start.
+#[test]
+fn a_new_connection_gets_a_report_even_with_the_same_run() {
+    for resumed in [true, false] {
+        let mut h = watching();
+        let welcome = welcome(vec![file_item(1, Some(fp(1)))], playback(Some(1), 0, 0, true));
+        let effects = h.conn(ConnInput::Connected { welcome, resumed });
+        assert_eq!(statuses(&effects), [ready()], "resumed: {resumed}");
+    }
+}
+
+/// While the connection is down nothing is said: it would be old by the time it is back.
+#[test]
+fn nothing_is_reported_into_a_lost_connection() {
+    let mut h = watching();
+    h.conn(ConnInput::Disconnected { reason: "reset".into() });
+    assert_eq!(reports(&h.event(PlayerEvent::Buffering(true))), []);
+    let welcome = welcome(vec![file_item(1, Some(fp(1)))], playback(Some(1), 0, 0, true));
+    let effects = h.conn(ConnInput::Connected { welcome, resumed: true });
+    assert_eq!(statuses(&effects), [PlayerReport::Stalled]);
+}
+
+fn again(run: u64) -> ServerMsg {
+    ServerMsg::Playback(PlaybackState { run: RunId(run), ..playback(Some(1), 0, 0, true) })
+}
+
+/// Selected again or repeated, the item is still open in the player: the room hears that,
+/// with neither the Ready nor the end of the time before.
+#[test]
+fn a_restart_of_the_same_item_is_reported_anew() {
+    let mut h = watching();
+    h.ui(UiCommand::SetReady(true));
+    h.event(PlayerEvent::TimePos(60_000));
+    h.event(PlayerEvent::Eof);
+    let told = reports(&h.msg(again(7)));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((told[0].run, &told[0].player, told[0].ready), (RunId(7), &ready(), false));
+    assert_eq!(reports(&h.msg(again(7))), []);
+}
+
+#[test]
+fn ready_is_reported_with_the_player() {
+    let mut h = watching();
+    let told = reports(&h.ui(UiCommand::SetReady(true)));
+    assert!(matches!(&told[..], [r] if r.ready && r.player == ready()), "{told:?}");
+    assert_eq!(reports(&h.ui(UiCommand::SetReady(true))), []);
+}
+
+/// Only those in control name a link for everyone; the player names a library file after
+/// its address, which nobody needs to see.
+#[test]
+fn given_control_the_title_is_reported() {
+    let mut h = Harness::new();
+    let mut guest = room();
+    guest.control_mode = ControlMode::Selected;
+    guest.participants[0].can_control = false;
+    let mut w = welcome(vec![url_item(1, "https://x.org/v", ME)], playback(Some(1), 0, 0, true));
+    w.room = guest.clone();
+    h.joined_with_player(w);
+    h.event(loaded());
+    let told = reports(&h.event(PlayerEvent::CacheAhead { ms: 15_000, eof: false }));
+    assert!(matches!(&told[..], [r] if r.title.is_none() && r.duration_ms.is_none()), "{told:?}");
+    guest.participants[0].can_control = true;
+    let told = reports(&h.msg(ServerMsg::Room(guest)));
+    assert!(
+        matches!(&told[..], [r] if r.title.as_deref() == Some("t") && r.duration_ms == Some(60_000)),
+        "{told:?}"
+    );
+    let mut h = streamed();
+    h.event(loaded());
+    let told = reports(&h.event(PlayerEvent::CacheAhead { ms: 15_000, eof: false }));
+    assert!(
+        matches!(&told[..], [r] if r.title.is_none() && r.duration_ms == Some(60_000)),
+        "a library file: {told:?}"
+    );
+}
+
+#[test]
+fn a_seek_back_takes_the_end_back() {
+    let mut h = watching();
+    h.event(PlayerEvent::TimePos(60_000));
+    assert_eq!(statuses(&h.event(PlayerEvent::Eof)), [PlayerReport::Ended]);
+    let at_the_end = h.event(PlayerEvent::Seeked { position_ms: 59_900 });
+    assert_eq!(statuses(&at_the_end), [], "still at the end");
+    assert_eq!(statuses(&h.event(PlayerEvent::Seeked { position_ms: 10_000 })), [ready()]);
 }
 
 #[test]
 fn the_end_of_the_file_ends_the_item() {
     let mut h = streamed();
     h.event(loaded());
-    assert_eq!(ended(&h.event(PlayerEvent::Eof)), [ItemId(1)]);
+    assert_eq!(statuses(&h.event(PlayerEvent::Eof)), [PlayerReport::Ended]);
 }
 
 #[test]
@@ -135,7 +216,7 @@ fn a_late_eof_of_the_previous_file_does_not_end_the_item() {
     h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
     found(&mut h, 2, Purpose::Current, cached());
     // The first file's end, reported after the second was asked for.
-    assert_eq!(ended(&h.event(PlayerEvent::Eof)), []);
+    assert_eq!(statuses(&h.event(PlayerEvent::Eof)), []);
 }
 
 #[test]
@@ -146,7 +227,7 @@ fn a_load_failure_fails_the_item() {
         emitted(&effects),
         [UiEvent::Error("The player could not open the media: 404".into())]
     );
-    assert_eq!(statuses(&effects), [MediaStatus::Failed { message: "404".into() }]);
+    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: "404".into() }]);
 }
 
 #[test]
@@ -234,16 +315,23 @@ fn the_delivery_mode_and_media_folders_can_change() {
     assert_eq!(h.snap().local.indexed_files, None, "being scanned");
 }
 
-/// The server keeps a report in its own words (a library file's title is not the player's
-/// to tell): that is no reason to say it again with every message about the room.
+/// A restarted server numbers its runs anew: the same number is another start.
 #[test]
-fn a_status_the_server_has_in_other_words_is_not_said_again() {
-    let mut h = streamed();
-    h.event(loaded());
-    h.event(PlayerEvent::CacheAhead { ms: 10_000, eof: false });
-    let mut r = room();
-    r.participants[0].status = MediaStatus::Ready { duration_ms: Some(60_000), title: None };
-    assert_eq!(statuses(&h.msg(ServerMsg::Room(r.clone()))), []);
-    r.participants[0].status = MediaStatus::Loading;
-    assert_eq!(statuses(&h.msg(ServerMsg::Room(r))), [ready()], "a status it lost");
+fn a_new_join_is_not_ready_even_in_a_run_of_the_same_number() {
+    for (resumed, still_ready) in [(true, true), (false, false)] {
+        let mut h = Harness::new();
+        let item = || vec![file_item(1, None)];
+        let mut room_waits = playback(Some(1), 0, 1_000, false);
+        room_waits.stage = Stage::Waiting(Wait {
+            reason: WaitReason::ItemStart,
+            waiting_for: vec![ME],
+            then_play: true,
+        });
+        h.connected(welcome(item(), room_waits.clone()));
+        assert!(reports(&h.ui(UiCommand::SetReady(true))).last().unwrap().ready);
+        h.conn(ConnInput::Disconnected { reason: "x".into() });
+        let effects =
+            h.conn(ConnInput::Connected { welcome: welcome(item(), room_waits), resumed });
+        assert_eq!(reports(&effects).last().map(|r| r.ready), Some(still_ready));
+    }
 }

@@ -69,7 +69,8 @@ async fn user_pause_in_player_propagates() {
     let band = sppy_sync::SyncParams::default().pause_band_ms as i64;
     eventually("both within the pause band of the room's pause", 5, || {
         let (ra, rb) = (a.remote(), b.remote());
-        let room = snap(&b.handle).playback.filter(|p| p.paused).map(|p| p.position_ms as i64);
+        let room =
+            snap(&b.handle).playback.filter(|p| !p.wants_to_play()).map(|p| p.position_ms as i64);
         trace(format!(
             "a pos={} paused={} | b pos={} paused={} | room {room:?}",
             ra.position_ms(),
@@ -136,7 +137,9 @@ async fn denied_user_pause_reverted() {
     b.remote().user_pause(true);
     eventually("b resumed", 3, || !b.remote().paused()).await;
     assert!(
-        b.remote().commands().contains(&FakeCmd::Osd("No permission to control playback".into()))
+        b.remote()
+            .commands()
+            .contains(&FakeCmd::Osd("Only those who control the room can do that".into()))
     );
     assert!(is_playing(&a));
     eventually("b in sync again", SYNC_SECS, || b.synced()).await;
@@ -159,7 +162,7 @@ async fn item_end_advances_both() {
     eventually("both on item 2", 8, || loaded_u2(&a) && loaded_u2(&b)).await;
     // Item 2 is short and may already have ended: check that it started (hold released).
     eventually("room started item 2", 5, || {
-        snap(&a.handle).playback.is_some_and(|p| p.item_id == Some(ItemId(2)) && p.hold.is_none())
+        snap(&a.handle).playback.is_some_and(|p| p.item_id == Some(ItemId(2)) && p.wait().is_none())
     })
     .await;
     server.shutdown().await;
@@ -184,7 +187,7 @@ async fn player_crash_restarts_once() {
     server.shutdown().await;
 }
 
-fn my_status(p: &Peer) -> Option<MediaStatus> {
+fn my_status(p: &Peer) -> Option<PlayerReport> {
     let s = snap(&p.handle);
     let me = s.me?;
     s.room?.participants.into_iter().find(|x| x.id == me).map(|x| x.status)
@@ -200,7 +203,7 @@ async fn second_crash_marks_closed() {
     eventually("relaunched", 3, || a.launcher.launches() == 2).await;
     a.remote().exit(None);
     eventually("closed", 3, || !snap(&a.handle).player_open).await;
-    eventually("server knows", 3, || my_status(&a) == Some(MediaStatus::PlayerClosed)).await;
+    eventually("server knows", 3, || my_status(&a) == Some(PlayerReport::Closed)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(a.launcher.launches(), 2);
     server.shutdown().await;
@@ -214,7 +217,7 @@ async fn clean_exit_marks_closed_and_open_player_relaunches() {
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
     b.remote().exit(Some(0));
-    eventually("b closed", 3, || my_status(&b) == Some(MediaStatus::PlayerClosed)).await;
+    eventually("b closed", 3, || my_status(&b) == Some(PlayerReport::Closed)).await;
     assert_eq!(b.launcher.launches(), 1);
     assert!(is_playing(&a), "room goes on without b");
     b.send(UiCommand::OpenPlayer);
@@ -231,7 +234,7 @@ async fn load_failure_reported_room_continues() {
     let b = guest(&server, "bob", FakeConfig::default()).await;
     add_and_play(&a, &["u1"]).await;
     b.remote().fail_load("yt-dlp failed");
-    eventually("failed status", 3, || matches!(my_status(&b), Some(MediaStatus::Failed { .. })))
+    eventually("failed status", 3, || matches!(my_status(&b), Some(PlayerReport::Failed { .. })))
         .await;
     assert!(is_playing(&a));
     eventually("a in sync", SYNC_SECS, || a.synced()).await;
@@ -271,7 +274,7 @@ async fn reselecting_the_current_item_does_not_wait_forever() {
     })
     .await;
     eventually("hold released again", 5, || {
-        snap(&a.handle).playback.is_some_and(|p| p.hold.is_none())
+        snap(&a.handle).playback.is_some_and(|p| p.wait().is_none())
     })
     .await;
     eventually("both playing in sync", SYNC_SECS, || a.synced() && b.synced()).await;

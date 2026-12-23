@@ -1,29 +1,38 @@
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ItemId, ParticipantId, ReqId, RoomId};
+use crate::action::Right;
+use crate::ids::{ItemId, ParticipantId, ReqId, RoomId, RunId};
 use crate::library::{Fingerprint, Subtitle};
 
 /// Server-authoritative playback state (spec §6.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackState {
+    pub run: RunId,
+    /// `None` only in [`Stage::Empty`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<ItemId>,
+    pub stage: Stage,
+    /// Where the item was at `at_server_ms`.
     pub position_ms: u64,
     pub at_server_ms: u64,
-    /// Human intent.
-    pub paused: bool,
     pub speed: f64,
-    /// System block (waiting for participants).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hold: Option<Hold>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Cause>,
 }
 
 impl PlaybackState {
-    /// The video plays only when nobody paused it and the server is not holding the room.
     pub fn is_playing(&self) -> bool {
-        !self.paused && self.hold.is_none()
+        self.stage == Stage::Playing
+    }
+
+    /// See [`Stage::wait`].
+    pub fn wait(&self) -> Option<&Wait> {
+        self.stage.wait()
+    }
+
+    /// See [`Stage::wants_to_play`].
+    pub fn wants_to_play(&self) -> bool {
+        self.stage.wants_to_play()
     }
 
     /// Position the room should be at, at server time `now_server_ms`.
@@ -36,22 +45,56 @@ impl PlaybackState {
     }
 }
 
+/// What the room is doing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hold {
-    pub reason: HoldReason,
+#[serde(tag = "kind")]
+pub enum Stage {
+    /// No current item.
+    Empty,
+    /// The item stands still until those waited for are there.
+    Waiting(Wait),
+    Playing,
+    Paused,
+}
+
+impl Stage {
+    pub fn wait(&self) -> Option<&Wait> {
+        match self {
+            Stage::Waiting(wait) => Some(wait),
+            Stage::Empty | Stage::Playing | Stage::Paused => None,
+        }
+    }
+
+    /// Whether the item plays, or will once the wait is over.
+    pub fn wants_to_play(&self) -> bool {
+        match self {
+            Stage::Playing => true,
+            Stage::Waiting(wait) => wait.then_play,
+            Stage::Empty | Stage::Paused => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub reason: WaitReason,
     pub waiting_for: Vec<ParticipantId>,
+    /// Whether the item plays after the wait, or stays paused.
+    pub then_play: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HoldReason {
+pub enum WaitReason {
+    /// The item has not played yet.
     ItemStart,
+    /// Someone has been buffering for too long.
     Stalled,
 }
 
-impl HoldReason {
-    /// Whether this hold waits for Ready (when [`ready_needed`]), not only for the players.
+impl WaitReason {
+    /// Whether this wait is also for Ready (when [`ready_needed`]), not only for the players.
     pub fn wants_ready(self) -> bool {
-        self == HoldReason::ItemStart
+        self == WaitReason::ItemStart
     }
 }
 
@@ -90,18 +133,38 @@ pub struct Participant {
     pub is_host: bool,
     pub can_control: bool,
     pub connected: bool,
-    pub status: MediaStatus,
+    pub status: PlayerReport,
     /// Pressed Ready for the current item; matters with [`RoomState::ready_check`].
     #[serde(default)]
     pub ready: bool,
+    /// False: whoever controls the room told it to go on without them ([`Action::SetWait`]).
+    ///
+    /// [`Action::SetWait`]: crate::Action::SetWait
+    pub waited_for: bool,
 }
 
 impl Participant {
-    /// Connected, with a player that has the item or is getting it: holds wait only for
-    /// such participants. One rule for the server and the app.
+    /// Connected, with a player that has the item or is getting it, and the room was not told
+    /// to go on without them: it waits only for such participants. One rule for the server
+    /// and the app.
     pub fn takes_part(&self) -> bool {
-        self.connected
-            && !matches!(self.status, MediaStatus::PlayerClosed | MediaStatus::Failed { .. })
+        self.waited_for && self.is_watching()
+    }
+
+    /// Connected, with a player that has the item or is getting it, waited for or not.
+    pub fn is_watching(&self) -> bool {
+        self.connected && !matches!(self.status, PlayerReport::Closed | PlayerReport::Failed { .. })
+    }
+
+    /// Whether they have the right, with the room in this mode. One rule for the server
+    /// and the app.
+    pub fn may(&self, right: Right, mode: ControlMode) -> bool {
+        self.is_host
+            || match (right, mode) {
+                (Right::Host, _) | (Right::Control, ControlMode::HostOnly) => false,
+                (Right::Control, ControlMode::Everyone) => true,
+                (Right::Control, ControlMode::Selected) => self.can_control,
+            }
     }
 }
 
@@ -112,13 +175,18 @@ pub fn ready_needed<'a>(
     ready_check: bool,
     participants: impl IntoIterator<Item = &'a Participant>,
 ) -> bool {
-    ready_check && participants.into_iter().filter(|p| p.connected).count() > 1
+    ready_check && participants.into_iter().filter(|p| p.connected && p.waited_for).count() > 1
 }
 
 impl RoomState {
     /// See [`ready_needed`].
     pub fn ready_needed(&self) -> bool {
         ready_needed(self.ready_check, &self.participants)
+    }
+
+    /// See [`Participant::may`]; nobody unknown may anything.
+    pub fn allows(&self, pid: ParticipantId, right: Right) -> bool {
+        self.participants.iter().any(|p| p.id == pid && p.may(right, self.control_mode))
     }
 }
 
@@ -178,22 +246,44 @@ pub enum Source {
     Url { url: String },
 }
 
-/// A participant's state for the current item.
+/// What a participant's player is doing with the current item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
-pub enum MediaStatus {
+pub enum PlayerReport {
     Loading,
-    Ready {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        duration_ms: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        title: Option<String>,
-    },
+    Ready,
+    /// It ran out of data while playing.
     Stalled,
+    /// It stands at the end of the item.
+    Ended,
     Failed {
         message: String,
     },
-    PlayerClosed,
+    /// There is no player.
+    Closed,
+}
+
+impl PlayerReport {
+    /// Whether the player has the item and can show where the room is.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, PlayerReport::Ready | PlayerReport::Ended)
+    }
+}
+
+/// All a client tells about itself, for one start of an item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// The start it is about: the server drops a report about another one.
+    pub run: RunId,
+    pub player: PlayerReport,
+    /// Its user pressed Ready; matters with [`RoomState::ready_check`].
+    pub ready: bool,
+    /// What the player calls the item and how long it finds it. Only from those who may
+    /// control the room, who can name an item for everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// How a participant gets the current item.
@@ -203,6 +293,22 @@ pub enum Delivery {
     Download { bytes: u64, total: u64 },
     Stream,
     Local,
+}
+
+/// How the current item arrives at a client and how far from the room it plays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Telemetry {
+    /// The start it is about: the server drops one about another.
+    pub run: RunId,
+    pub delivery: Delivery,
+    /// The download failed, so the item is streamed instead. Said outright: the pings may
+    /// miss that there ever was a download.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub download_failed: bool,
+    /// Player position minus the room position, in ms, measured since the room last
+    /// started, stopped or jumped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

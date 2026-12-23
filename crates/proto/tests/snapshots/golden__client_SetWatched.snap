@@ -3,8 +3,11 @@ source: crates/proto/tests/golden.rs
 expression: msg
 ---
 {
-  "type": "SetWatched",
+  "type": "Command",
   "req_id": 14,
-  "item_id": 3,
-  "watched": false
+  "action": {
+    "kind": "SetWatched",
+    "item_id": 3,
+    "watched": false
+  }
 }

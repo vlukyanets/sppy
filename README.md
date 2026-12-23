@@ -255,9 +255,10 @@ Built-in limits keep one participant from spoiling the room for the others:
 - the title and length of a link are taken only from the players of those who may control
   the room: until one of them has opened it, the link shows as its address;
 - chat allows a burst of 10 messages, then one a second;
-- playlist changes and Ready allow a burst of 20, then about three a second ("Too many
-  changes at once");
-- play, pause, seek and speed changes allow a burst of 10, then five a second, since each
+- playlist changes and *Don't wait* allow a burst of 20, then about three a second ("Too
+  many changes at once"); so do the reports a player makes of itself and Ready, of which
+  the last one always counts, only a little later;
+- play, pause, seek, speed changes and *Start without them* allow a burst of 10, then five a second, since each
   one moves every player in the room (a seek key held down in the player sends the room
   its latest position four times a second);
 - a participant may come back after a lost connection 10 times at once, then every two
@@ -469,6 +470,164 @@ room there is nobody to wait for: the item starts once it has loaded. Whoever jo
 comes back while an item waits to start is waited for too; someone whose player is closed
 or cannot start is not. Ready is only about the start: once the item plays, pausing and
 resuming wait for nobody.
+
+The room waits as long as it takes: sppy sets no deadline and removes nobody by itself.
+Whoever controls the room decides when it has waited enough, in the yellow waiting line:
+
+- **Start without them** — go on now; the next time the room waits for everyone again.
+- **Don't wait for …** — go on without this person from now on. They stay, watch, chat and
+  catch up by themselves, but no start, buffering or end of an item waits for them. The list
+  says *not waited for* next to their name; tick *The room waits for them* in the **⋯** menu
+  there to take it back. It lasts through a lost connection; whoever leaves and joins again
+  is waited for again. The host is always waited for.
+
+When someone has held the room up three times during an item, sppy asks those in control
+whether to go on without them. It counts a pause for their buffering, going back for them
+(*Room waits*) and a start that waited for them alone longer than `stall_hold_secs`.
+
+## How it works
+
+What the server says goes. A client asks for things and tells how its own player is doing;
+it never changes the room by itself, and nothing it says about others counts.
+
+### Who may do what
+
+```mermaid
+flowchart LR
+    H([Host]) -->|and all of| C([In control])
+    H --> H1[Decide who controls the room]
+    H --> H2[Remove someone, change the invite link]
+    H --> H3[Share the server's folders]
+    H --> H4[Set the ready check and what happens if someone lags]
+    C -->|and all of| G([Guest])
+    C --> C1[Play, pause, seek, change speed]
+    C --> C2[Edit the playlist]
+    C --> C3[Start without someone, stop waiting for someone]
+    G --> G1[Watch together]
+    G --> G2[Chat]
+    G --> G3[Press Ready]
+```
+
+Every request passes the same gate before anything acts on it:
+
+```mermaid
+flowchart LR
+    M[Request] --> P{Readable?}
+    P -->|no| X[Connection closed]
+    P -->|yes| L{Within the limits?}
+    L -->|no| D[Refused]
+    L -->|yes| R{Has the right?}
+    R -->|no| D
+    R -->|yes| V{Values make sense?}
+    V -->|no| D
+    V -->|yes| S[The room changes]
+    S --> A[Everyone is told]
+```
+
+A refused client is sent the room as it is and puts its player back. A guest who pauses in
+their own player without control does not even get that far: their sppy puts the player back
+at once and says why.
+
+### The room
+
+```mermaid
+stateDiagram-v2
+    [*] --> Empty
+    [*] --> Paused: server restarted with a saved item
+    Empty --> Waiting: item chosen
+    Waiting --> Playing: nobody left to wait for
+    Waiting --> Paused: the same, but paused meanwhile
+    Waiting --> Waiting: another item chosen
+    Playing --> Paused: pause or last item ended
+    Paused --> Playing: play
+    Playing --> Waiting: someone buffers too long
+    Playing --> Waiting: item ended or another chosen
+    Paused --> Waiting: item ended or another chosen
+```
+
+- When the current item is removed and none comes after it, the room is `Empty` again,
+  whatever it was doing.
+- The room waits only for those who are connected, have a player open that can show the item,
+  and are not marked *not waited for*. A wait is over when each of them is ready, or when
+  someone in control presses **Start without them**.
+- Play and pause during a wait decide what comes after it. Seeking and changing the speed
+  never change the state.
+- Every start of an item has a new number, its *run*. Reports about another run are ignored.
+
+### A participant's player
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Preparing: the room has an item and the player is open
+    Preparing --> Opening: file or link found
+    Opening --> Following: the player opened it
+    Preparing --> Unable: link refused or not allowed
+    Opening --> Unable: the player could not open it
+    Opening --> Preparing: another item or my own file
+    Following --> Preparing: another item or my own file
+    Unable --> Preparing: another item or my own file
+```
+
+Without an item, or once the player is gone, it is `Idle` again from any state.
+
+*Preparing* covers looking for a local copy, asking about a link, fetching subtitles and
+downloading. What the room is told follows from the state, and is sent only when it changes:
+*loading* until the player has opened the item and has enough of it, then *ready*,
+*stalled* or *ended*; *failed* when unable; *closed* without a player.
+
+### An item starts
+
+```mermaid
+sequenceDiagram
+    participant G as Guest
+    participant S as Server
+    participant C as Someone in control
+    C->>S: Command: choose an item
+    S-->>G: Waiting, run 7
+    S-->>C: Waiting, run 7
+    C->>S: Report, run 7: ready, length
+    G->>S: Report, run 7: ready
+    S-->>G: Playing
+    S-->>C: Playing
+```
+
+### A guest keeps holding the room up
+
+```mermaid
+sequenceDiagram
+    participant G as Guest
+    participant S as Server
+    participant C as Someone in control
+    loop twice
+        G->>S: Report: stalled
+        Note over S: longer than stall_hold_secs
+        S-->>C: Waiting for the guest
+        G->>S: Report: ready
+        S-->>C: Playing
+    end
+    G->>S: Report: stalled
+    Note over S: longer than stall_hold_secs
+    S-->>C: Waiting for the guest
+    S-->>C: The guest keeps delaying the room
+    C->>S: Command: don't wait for the guest
+    S-->>C: Playing
+    G->>S: Report: stalled
+    Note over S,C: The room plays on
+```
+
+### A connection is lost
+
+```mermaid
+sequenceDiagram
+    participant G as Guest
+    participant S as Server
+    G--xS: connection lost
+    Note over S: does not wait for the guest, keeps their place for resume_grace_secs (60 s)
+    G->>S: Hello with the session token
+    S-->>G: Welcome: the whole room and a new token
+    G->>S: Report: how my player is doing now
+```
 
 ## Delivery modes
 

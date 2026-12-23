@@ -3,7 +3,10 @@ source: crates/proto/tests/golden.rs
 expression: msg
 ---
 {
-  "type": "Play",
+  "type": "Command",
   "req_id": 1,
-  "position_ms": 1000
+  "action": {
+    "kind": "Play",
+    "position_ms": 1000
+  }
 }

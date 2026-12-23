@@ -1,0 +1,14 @@
+---
+source: crates/proto/tests/golden.rs
+expression: msg
+---
+{
+  "type": "Playback",
+  "run": 6,
+  "stage": {
+    "kind": "Empty"
+  },
+  "position_ms": 0,
+  "at_server_ms": 42000,
+  "speed": 1.0
+}

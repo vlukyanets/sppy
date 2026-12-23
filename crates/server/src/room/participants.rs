@@ -1,10 +1,10 @@
 //! Joining, resuming, disconnecting and leaving.
 
-use sppy_proto::{ErrorCode, MediaStatus, NoticeAction, Participant, ParticipantId, ServerMsg};
+use sppy_proto::{ErrorCode, NoticeAction, Participant, ParticipantId, PlayerReport, ServerMsg};
 
 use super::{
     CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, Member, PLAYBACK_BURST,
-    PLAYBACK_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS, Room,
+    PLAYBACK_REFILL_MS, REPORT_BURST, REPORT_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS, Room,
 };
 use crate::rate::TokenBucket;
 
@@ -49,7 +49,7 @@ impl Room {
         self.next_participant_id += 1;
         // Joining while an item plays, they missed its start: ready. Joining while it
         // waits to start, they are asked like everyone.
-        let starting = self.stage.is_starting();
+        let starting = super::stage::is_starting(&self.stage);
         let ready = self.item_id.is_some() && !starting;
         self.members.push(Member {
             info: Participant {
@@ -57,8 +57,9 @@ impl Room {
                 nickname: nick,
                 is_host: req.role == JoinRole::Host,
                 can_control: false,
+                waited_for: true,
                 connected: true,
-                status: MediaStatus::Loading,
+                status: PlayerReport::Loading,
                 ready,
             },
             session_token: req.session_token,
@@ -67,10 +68,16 @@ impl Room {
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
             playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
+            report_rate: TokenBucket::new(now_ms, REPORT_BURST, REPORT_REFILL_MS),
+            pending_report: None,
+            ended_at: None,
             protocol_errors: Vec::new(),
             lengthened: None,
             fell_back: None,
             resume_rate: TokenBucket::new(now_ms, RESUME_BURST, RESUME_REFILL_MS),
+            delays: 0,
+            counted_stall: None,
+            delays_told: false,
         });
         let waited_for = self.join_item_start(pid);
         let mut effects =
@@ -116,11 +123,18 @@ impl Room {
         m.info.connected = true;
         m.disconnected_at = None;
         let pid = m.info.id;
+        // Still stalled, they report nothing new.
+        if m.info.status == PlayerReport::Stalled {
+            self.stalled_since.insert(pid, now_ms);
+        }
         let waited_for = self.counts(pid) && self.join_item_start(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
             effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback())));
+        }
+        if self.only_unwaited_watch() {
+            effects.extend(self.reevaluate_wait(now_ms));
         }
         Ok(Joined { participant_id: pid, effects })
     }
@@ -141,8 +155,13 @@ impl Room {
         m.info.connected = false;
         m.disconnected_at = Some(now_ms);
         self.stalled_since.remove(&pid);
+        // Measured against a position the room will have left by the time they are back.
+        if let Some(entry) = self.progress.get_mut(&pid) {
+            entry.drift_ms = None;
+            self.progress_dirty = true;
+        }
         let mut effects = vec![self.broadcast_room()];
-        effects.extend(self.reevaluate_hold(now_ms));
+        effects.extend(self.reevaluate_wait(now_ms));
         effects
     }
 
@@ -152,7 +171,7 @@ impl Room {
             // The notice goes first so clients still know the nickname when rendering it.
             let mut effects =
                 vec![Self::notice(Some(pid), NoticeAction::Left), self.broadcast_room()];
-            effects.extend(self.reevaluate_hold(now_ms));
+            effects.extend(self.reevaluate_wait(now_ms));
             effects
         } else {
             Vec::new()

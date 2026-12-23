@@ -30,11 +30,13 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
         TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
             .await;
     let invite = server.invite_token();
-    host.send(ClientMsg::PlaylistAdd {
-        req_id: 1,
-        sources: vec![Source::Url { url: "https://example.org/movie.mkv".into() }],
-        after: None,
-    })
+    host.send(ClientMsg::command(
+        1,
+        Action::PlaylistAdd {
+            sources: vec![Source::Url { url: "https://example.org/movie.mkv".into() }],
+            after: None,
+        },
+    ))
     .await;
     host.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items.len() == 1)).await;
 
@@ -61,42 +63,58 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
     assert!(matches!(imp.recv().await, ServerMsg::Welcome(_)));
     // ...and whatever it sends cannot break the room.
     let nasty = vec![
-        ClientMsg::Seek { req_id: 1, position_ms: u64::MAX },
-        ClientMsg::Play { req_id: 2, position_ms: Some(u64::MAX) },
-        ClientMsg::Pause { req_id: 3, position_ms: Some(u64::MAX) },
-        ClientMsg::SetSpeed { req_id: 4, speed: 1e300 },
-        ClientMsg::SetSpeed { req_id: 5, speed: -1.0 },
-        ClientMsg::SetSpeed { req_id: 6, speed: 0.0 },
-        ClientMsg::PlaylistAdd {
-            req_id: 7,
-            sources: vec![
-                Source::File { file_id: FileId("../../etc/passwd".into()) },
-                Source::Url { url: "javascript:alert(1)".into() },
-            ],
-            after: Some(ItemId(u64::MAX)),
+        ClientMsg::command(1, Action::Seek { position_ms: u64::MAX }),
+        ClientMsg::command(2, Action::Play { position_ms: Some(u64::MAX) }),
+        ClientMsg::command(3, Action::Pause { position_ms: Some(u64::MAX) }),
+        ClientMsg::command(4, Action::SetSpeed { speed: 1e300 }),
+        ClientMsg::command(5, Action::SetSpeed { speed: -1.0 }),
+        ClientMsg::command(6, Action::SetSpeed { speed: 0.0 }),
+        ClientMsg::command(
+            7,
+            Action::PlaylistAdd {
+                sources: vec![
+                    Source::File { file_id: FileId("../../etc/passwd".into()) },
+                    Source::Url { url: "javascript:alert(1)".into() },
+                ],
+                after: Some(ItemId(u64::MAX)),
+            },
+        ),
+        ClientMsg::command(
+            8,
+            Action::PlaylistMove { item_id: ItemId(u64::MAX), after: Some(ItemId(0)) },
+        ),
+        ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(u64::MAX) }),
+        ClientMsg::command(10, Action::PlaylistRemove { item_id: ItemId(u64::MAX) }),
+        ClientMsg::Report(Report {
+            run: RunId(1),
+            player: PlayerReport::Ready,
+            ready: true,
+            title: Some("x".repeat(100_000)),
+            duration_ms: Some(u64::MAX),
+        }),
+        ClientMsg::Ping {
+            client_time_ms: u64::MAX,
+            telemetry: Some(Telemetry {
+                run: RunId(1),
+                delivery: Delivery::Download { bytes: u64::MAX, total: 0 },
+                download_failed: true,
+                drift_ms: Some(i64::MIN),
+            }),
         },
-        ClientMsg::PlaylistMove { req_id: 8, item_id: ItemId(u64::MAX), after: Some(ItemId(0)) },
-        ClientMsg::PlaylistSelect { req_id: 9, item_id: ItemId(u64::MAX) },
-        ClientMsg::PlaylistRemove { req_id: 10, item_id: ItemId(u64::MAX) },
-        ClientMsg::SetStatus {
-            item_id: ItemId(u64::MAX),
-            status: MediaStatus::Ready { duration_ms: Some(u64::MAX), title: None },
-        },
-        ClientMsg::Progress {
-            item_id: ItemId(1),
-            delivery: Delivery::Download { bytes: u64::MAX, total: 0 },
-            drift_ms: Some(i64::MIN),
-        },
-        ClientMsg::ItemEnded { item_id: ItemId(u64::MAX) },
+        report(RunId(u64::MAX), PlayerReport::Ended),
         ClientMsg::Chat { text: "x".repeat(100_000) },
-        ClientMsg::SetControlMode { req_id: 11, mode: ControlMode::HostOnly },
-        ClientMsg::Kick { req_id: 12, participant_id: ParticipantId(1) },
-        ClientMsg::SetCanControl { req_id: 13, participant_id: ParticipantId(1), allowed: false },
-        ClientMsg::RotateInvite { req_id: 14 },
-        ClientMsg::RescanLibrary { req_id: 15 },
-        ClientMsg::StartWithoutWaiting { req_id: 16 },
-        ClientMsg::AddMediaFolder { req_id: 17, path: "/".into(), name: None },
-        ClientMsg::RemoveMediaFolder { req_id: 18, name: "x".into() },
+        ClientMsg::command(11, Action::SetControlMode { mode: ControlMode::HostOnly }),
+        ClientMsg::command(12, Action::Kick { participant_id: ParticipantId(1) }),
+        ClientMsg::command(
+            13,
+            Action::SetCanControl { participant_id: ParticipantId(1), allowed: false },
+        ),
+        ClientMsg::command(14, Action::RotateInvite),
+        ClientMsg::command(15, Action::RescanLibrary),
+        ClientMsg::command(16, Action::StartWithoutWaiting),
+        ClientMsg::command(19, Action::SetWait { participant_id: ParticipantId(1), wait: false }),
+        ClientMsg::command(17, Action::AddMediaFolder { path: "/".into(), name: None }),
+        ClientMsg::command(18, Action::RemoveMediaFolder { name: "x".into() }),
         ClientMsg::Hello {
             protocol: PROTOCOL_VERSION,
             auth: Auth::Host { token: "guess".into() },
@@ -117,9 +135,9 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
     assert!(rest.contains(&ServerMsg::Closing { reason: CloseReason::ProtocolError }));
 
     // The host is still in charge and the room still works.
-    host.send(ClientMsg::Ping { client_time_ms: 7 }).await;
+    host.send(ClientMsg::ping(7)).await;
     host.recv_until(|m| matches!(m, ServerMsg::Pong { client_time_ms: 7, .. })).await;
-    host.send(ClientMsg::SetSpeed { req_id: 100, speed: 1.5 }).await;
+    host.send(ClientMsg::command(100, Action::SetSpeed { speed: 1.5 })).await;
     host.recv_until(|m| matches!(m, ServerMsg::Playback(p) if p.speed == 1.5)).await;
     let (_late, welcome) =
         TestClient::join(server.local_addr, Auth::Invite { token: invite }, "late").await;

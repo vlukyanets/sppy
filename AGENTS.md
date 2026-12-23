@@ -53,11 +53,17 @@ A quick Windows check for crates without TLS:
   Shared code goes to `sppy-common`.
 - The room (`crates/server/src/room`) is a pure state machine: no I/O, time is passed in,
   effects are returned. Keep it that way; I/O lives in the hub and HTTP layers.
+  Its state is one `Stage`, changed only by `stage::next`; whom it reckons with is decided
+  only by `Participant::takes_part`, and what a request takes only by `Action::right`.
 - The client machine (`crates/client-machine`) is pure in the same way: no I/O, no clock,
   no locks; its `clippy.toml` forbids them. Client decisions go there, with a scripted test
   in `crates/client-machine/tests`. `client-core` only runs the I/O and feeds the results
   back as inputs; its loop never waits for a player, the disk or the network (the player
   runs in a task of its own, and a command it does not answer in 5 s counts as a crash).
+  The current item is in one `Phase`; what the room is told (`Report`) is worked out from
+  the state after every input, never sent by hand.
+- The diagrams in README (*How it works*) show both machines: change them together with
+  `Stage`, `Phase` or `Action::right`.
 - `sppy-sync` is pure as well. Sync tuning lives in `SyncParams`.
 - The server is authoritative over playback. Clients report status and correct
   themselves; they never trust each other.
