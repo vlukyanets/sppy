@@ -130,7 +130,7 @@ fn run(seed: u64) {
             r.command(now, g, msg.clone());
             let after = r.playback();
             // An item ends, and gives way to the next or stops, only with everyone who counts.
-            let over = !r.ended.is_empty() && r.counted().iter().all(|p| r.ended.contains(p));
+            let over = r.everyone_ended(now);
             if before.1.item_id == after.item_id && !over {
                 assert_eq!(before.0, steered(&r), "seed {seed}, step {step}: {msg:?}");
                 assert_eq!(

@@ -15,9 +15,6 @@ pub(super) const GO_BACK_EVERY_MS: u64 = 5_000;
 /// A reported lag beyond this is not believed.
 const MAX_PLAUSIBLE_LAG_MS: i64 = 60_000;
 const MAX_SPEED: f64 = 4.0;
-/// A pause or play says where its player is, a little off the room: less than this back is
-/// no jump, and a player at its end would not report the end again after it.
-const NO_JUMP_MS: u64 = 1_000;
 
 pub(super) enum PlaybackCmd {
     Play(Option<u64>),
@@ -64,10 +61,6 @@ impl Room {
                 NoticeAction::SpeedChanged { speed }
             }
         };
-        // Back before the end, whoever had reached it has it ahead of them again.
-        if self.position_ms.saturating_add(NO_JUMP_MS) < current {
-            self.ended.clear();
-        }
         self.playback_changed();
         self.cause = Some(Cause { participant_id: pid, req_id });
         vec![self.broadcast_playback(), Self::notice(Some(pid), action), Effect::Persist]
@@ -127,7 +120,7 @@ impl Room {
     /// How far the current item reaches: its known duration; without one a day (the
     /// longest length the room believes), or as far as the room has really played (a
     /// stream may run longer).
-    fn position_limit(&self, now_ms: u64) -> u64 {
+    pub(super) fn position_limit(&self, now_ms: u64) -> u64 {
         match self.current_item().and_then(|i| i.duration_ms) {
             Some(duration) => duration,
             None => MAX_REPORTED_DURATION_MS.max(self.expected_position_ms(now_ms)),

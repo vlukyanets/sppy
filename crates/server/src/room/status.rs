@@ -259,7 +259,7 @@ impl Room {
         if self.stage.is_waiting() || self.expected_position_ms(now_ms) < min_played {
             return Vec::new();
         }
-        self.ended.insert(pid);
+        self.ended.insert(pid, self.expected_position_ms(now_ms));
         self.check_item_end(now_ms)
     }
 
@@ -273,9 +273,7 @@ impl Room {
         let over = match self.server_duration() {
             Some(d) => self.stage == Stage::Playing && expected >= d,
             None => {
-                let counted = self.counted();
-                let everyone =
-                    !self.ended.is_empty() && counted.iter().all(|p| self.ended.contains(p));
+                let everyone = self.everyone_ended(now_ms);
                 // A player that never reports its end does not hold the room forever.
                 let late = item.duration_ms.is_some_and(|d| {
                     self.stage == Stage::Playing && expected >= d.saturating_add(LATE_END_MS)
@@ -284,6 +282,16 @@ impl Room {
             }
         };
         if over { self.finish_item(now_ms) } else { Vec::new() }
+    }
+
+    /// Whether everyone who counts has reached the end, and the room is as far as they were.
+    pub(super) fn everyone_ended(&self, now_ms: u64) -> bool {
+        let counted = self.counted();
+        // The room runs past the end until the last one is there; a pause puts it back.
+        let limit = self.position_limit(now_ms);
+        let there = self.expected_position_ms(now_ms);
+        !self.ended.is_empty()
+            && counted.iter().all(|p| self.ended.get(p).is_some_and(|at| there >= (*at).min(limit)))
     }
 
     /// The item was played to its end: it is watched, and what comes next depends on the

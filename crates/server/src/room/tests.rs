@@ -1670,6 +1670,65 @@ mod item_end {
         assert_eq!(r.playback().item_id, Some(ItemId(2)), "both reached the end");
     }
 
+    /// Who has reached the end stands there and does not report it again, whatever the
+    /// others do a little past it.
+    #[test]
+    fn a_change_just_past_the_end_does_not_take_the_end_back() {
+        for msg in [
+            ClientMsg::Pause { req_id: 2, position_ms: None },
+            ClientMsg::Play { req_id: 2, position_ms: None },
+            ClientMsg::SetSpeed { req_id: 2, speed: 1.25 },
+        ] {
+            let (mut r, h, g) = library_room(None);
+            status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(60_000), title: None });
+            r.command(61_000, g, ClientMsg::ItemEnded { item_id: ItemId(1) });
+            r.command(62_000, h, msg.clone());
+            r.command(62_500, h, ClientMsg::Play { req_id: 3, position_ms: None });
+            r.command(63_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "{msg:?}");
+        }
+    }
+
+    /// Nor after a jump too short for their player to follow.
+    #[test]
+    fn a_short_jump_back_does_not_take_the_end_back() {
+        let (mut r, h, g) = library_room(None);
+        r.command(60_000, g, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        r.command(60_100, h, ClientMsg::Seek { req_id: 2, position_ms: 58_900 });
+        r.tick(60_250);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "the host still watches");
+        r.command(61_500, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        assert_eq!(r.playback().item_id, Some(ItemId(2)), "both reached the end");
+    }
+
+    /// Watching again from the start, the ends of the first time do not end it early, also
+    /// when whoever had not reached the end leaves.
+    #[test]
+    fn the_ends_of_the_first_time_do_not_cut_the_second() {
+        let (mut r, h, g) = library_room(None);
+        r.command(60_000, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        r.command(60_100, h, ClientMsg::Seek { req_id: 2, position_ms: 0 });
+        r.leave(61_000, g);
+        r.tick(110_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "50 s in");
+        r.command(120_100, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+    }
+
+    #[test]
+    fn a_very_short_link_can_be_watched_again() {
+        let mut r = room();
+        let h = host(&mut r);
+        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+        r.command(0, h, ClientMsg::Play { req_id: 1, position_ms: None });
+        status(&mut r, 0, h, 1, MediaStatus::Ready { duration_ms: Some(900), title: None });
+        r.command(900, h, ClientMsg::ItemEnded { item_id: ItemId(1) });
+        assert!(r.playback().paused, "over");
+        r.command(5_000, h, ClientMsg::Play { req_id: 2, position_ms: Some(0) });
+        r.tick(5_250);
+        assert!(r.playback().is_playing());
+    }
+
     #[test]
     fn the_files_own_duration_is_sent_and_beats_reports() {
         let (mut r, _, g) = library_room(Some(90_000));

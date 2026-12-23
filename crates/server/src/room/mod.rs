@@ -148,8 +148,10 @@ pub struct Room {
     progress: HashMap<ParticipantId, ProgressEntry>,
     progress_dirty: bool,
     last_progress_ms: Option<u64>,
-    /// Who reported the end of the current item (counts only without a server duration).
-    ended: std::collections::HashSet<ParticipantId>,
+    /// Who reported the end of the current item (counts only without a server duration)
+    /// and where the room was then. Played again from earlier, the item is not over before
+    /// it gets there.
+    ended: HashMap<ParticipantId, u64>,
     /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
     room_dirty: bool,
     /// Items players' reports changed: each goes out with the next tick, once.
