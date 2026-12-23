@@ -143,7 +143,7 @@ impl ClientMachine {
             | UiCommand::RescanLibrary
             | UiCommand::SetWait(..)
             | UiCommand::StartWithoutWaiting => self.on_request_command(cmd),
-            UiCommand::DismissDelayHint => self.conn.keeps_delaying = None,
+            UiCommand::DismissDelayHint => self.dismiss_delay_hint(),
             UiCommand::OpenPlayer => self.open_player(),
             UiCommand::RestartPlayer => self.restart_player(),
             UiCommand::ChooseLocalFile { item_id, path } => self.choose_local_file(item_id, path),

@@ -297,3 +297,41 @@ fn the_delay_hint_goes_away() {
     h.msg(ServerMsg::Room(RoomState { control_mode: ControlMode::HostOnly, ..room() }));
     assert_eq!(h.snap().delay_hint, None, "nothing I could do");
 }
+
+fn keeps_delaying(h: &mut Harness, participant_id: ParticipantId) {
+    h.msg(ServerMsg::Event(Event::Notice {
+        actor: None,
+        action: NoticeAction::KeepsDelaying { participant_id },
+    }));
+}
+
+/// After a restart of the server, ids and runs start anew: the same ones mean others.
+#[test]
+fn a_new_join_forgets_the_delay_hint() {
+    let mut h = Harness::new();
+    let item = || vec![file_item(1, None)];
+    h.connected(welcome(item(), playback(Some(1), 0, 1_000, false)));
+    keeps_delaying(&mut h, OTHER);
+    for (resumed, shown) in [(true, true), (false, false)] {
+        h.conn(ConnInput::Disconnected { reason: "x".into() });
+        let welcome = welcome(item(), playback(Some(1), 0, 1_000, false));
+        h.conn(ConnInput::Connected { welcome, resumed });
+        assert_eq!(h.snap().delay_hint.is_some(), shown, "resumed: {resumed}");
+    }
+}
+
+#[test]
+fn delay_hints_come_one_after_the_other() {
+    let mut h = Harness::new();
+    let mut w = welcome(vec![file_item(1, None)], playback(Some(1), 0, 1_000, false));
+    let third = ParticipantId(77);
+    w.room.participants.push(participant(third, "carol", false));
+    h.connected(w);
+    keeps_delaying(&mut h, OTHER);
+    keeps_delaying(&mut h, third);
+    for name in ["bob", "carol"] {
+        assert_eq!(h.snap().delay_hint.map(|d| d.nickname), Some(name.into()));
+        h.ui(UiCommand::DismissDelayHint);
+    }
+    assert_eq!(h.snap().delay_hint, None);
+}

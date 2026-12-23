@@ -52,8 +52,9 @@ pub(crate) struct Conn {
     pub invite_token: Option<String>,
     pub server_folders: Option<ServerFolders>,
     pub chat_history: Vec<ChatMessage>,
-    /// Who the server says keeps holding the room up, and in which run of an item.
-    pub keeps_delaying: Option<(ParticipantId, RunId)>,
+    /// Whom the server says keep holding the room up, and in which run of an item. Asked
+    /// about one after the other.
+    pub keeps_delaying: Vec<(ParticipantId, RunId)>,
 }
 
 impl Conn {
@@ -272,6 +273,10 @@ impl ClientMachine {
         c.playlist = welcome.playlist;
         c.playback = Some(welcome.playback);
         c.chat_history = welcome.chat_history;
+        // For a newcomer, participants and runs may be numbered anew: the server restarted.
+        if !resumed {
+            c.keeps_delaying.clear();
+        }
         // A resumed session has seen it already.
         if !resumed && let Some(motd) = welcome.motd {
             self.emit(UiEvent::Motd(motd));
@@ -283,12 +288,25 @@ impl ClientMachine {
     /// The hint about who keeps holding the room up, for as long as it is about this item
     /// and there is something I can do about it.
     pub(crate) fn delay_hint(&self) -> Option<DelayHint> {
-        let (participant_id, run) = self.conn.keeps_delaying?;
-        let room = self.conn.room.as_ref()?;
-        let same_item = self.conn.playback.as_ref().is_some_and(|p| p.run == run);
-        let them = room.participants.iter().find(|p| p.id == participant_id)?;
-        (same_item && them.waited_for && room.allows(self.conn.me?, Right::Control))
-            .then(|| DelayHint { participant_id, nickname: nickname(room, participant_id) })
+        let room = self
+            .conn
+            .room
+            .as_ref()
+            .filter(|r| self.conn.me.is_some_and(|me| r.allows(me, Right::Control)))?;
+        let run = self.conn.playback.as_ref()?.run;
+        let waited_for = |id| room.participants.iter().any(|p| p.id == id && p.waited_for);
+        let (participant_id, _) = *self
+            .conn
+            .keeps_delaying
+            .iter()
+            .find(|(id, during)| *during == run && waited_for(*id))?;
+        Some(DelayHint { participant_id, nickname: nickname(room, participant_id) })
+    }
+
+    pub(crate) fn dismiss_delay_hint(&mut self) {
+        if let Some(hint) = self.delay_hint() {
+            self.conn.keeps_delaying.retain(|(id, _)| *id != hint.participant_id);
+        }
     }
 
     fn on_server_msg(&mut self, msg: ServerMsg) {
@@ -299,11 +317,9 @@ impl ClientMachine {
             }
             ServerMsg::Room(r) => {
                 // Waited for again later, they are not the talk of the room any more.
-                if let Some((pid, _)) = self.conn.keeps_delaying
-                    && !r.participants.iter().any(|p| p.id == pid && p.waited_for)
-                {
-                    self.conn.keeps_delaying = None;
-                }
+                self.conn
+                    .keeps_delaying
+                    .retain(|(pid, _)| r.participants.iter().any(|p| p.id == *pid && p.waited_for));
                 if let Some(me) = self.conn.me
                     && let Some(p) = r.participants.iter().find(|p| p.id == me)
                 {
@@ -343,7 +359,10 @@ impl ClientMachine {
                 }
                 if let sppy_proto::NoticeAction::KeepsDelaying { participant_id } = action {
                     let run = self.conn.playback.as_ref().map(|p| p.run);
-                    self.conn.keeps_delaying = run.map(|run| (participant_id, run));
+                    self.conn
+                        .keeps_delaying
+                        .retain(|(id, during)| Some(*during) == run && *id != participant_id);
+                    self.conn.keeps_delaying.extend(run.map(|run| (participant_id, run)));
                 }
                 let Some(room) = &self.conn.room else { return };
                 let name = actor.map(|a| nickname(room, a));
