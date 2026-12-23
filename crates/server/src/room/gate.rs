@@ -40,8 +40,9 @@ impl Room {
             | PlaylistSelect { .. }
             | PlaylistShuffle
             | SetWatched { .. }
-            | SetRepeat { .. } => m.change_rate.try_take(now_ms),
-            Play { .. } | Pause { .. } | Seek { .. } | SetSpeed { .. } => {
+            | SetRepeat { .. }
+            | SetWait { .. } => m.change_rate.try_take(now_ms),
+            Play { .. } | Pause { .. } | Seek { .. } | SetSpeed { .. } | StartWithoutWaiting => {
                 m.playback_rate.try_take(now_ms)
             }
             // The connection's own limit on messages covers what only hosts may do.
@@ -50,7 +51,6 @@ impl Room {
             | SetReadyCheck { .. }
             | SetCanControl { .. }
             | Kick { .. }
-            | StartWithoutWaiting
             | RotateInvite
             | RescanLibrary
             | AddMediaFolder { .. }

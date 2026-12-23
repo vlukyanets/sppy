@@ -21,6 +21,7 @@ fn room() -> RoomState {
             nickname: "alice".into(),
             is_host: true,
             can_control: true,
+            waited_for: true,
             connected: true,
             status: PlayerReport::Ready,
             ready: true,
@@ -152,6 +153,13 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
         ("Kick", ClientMsg::command(11, Action::Kick { participant_id: ParticipantId(2) })),
         ("RotateInvite", ClientMsg::command(12, Action::RotateInvite)),
         ("RescanLibrary", ClientMsg::command(13, Action::RescanLibrary)),
+        (
+            "SetWait",
+            ClientMsg::command(
+                15,
+                Action::SetWait { participant_id: ParticipantId(2), wait: false },
+            ),
+        ),
         ("StartWithoutWaiting", ClientMsg::command(14, Action::StartWithoutWaiting)),
         (
             "AddMediaFolder",
@@ -268,6 +276,20 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
             ServerMsg::Event(Event::Notice {
                 actor: Some(ParticipantId(1)),
                 action: NoticeAction::ReadyCheckChanged { on: true },
+            }),
+        ),
+        (
+            "EventNoticeWaitChanged",
+            ServerMsg::Event(Event::Notice {
+                actor: Some(ParticipantId(1)),
+                action: NoticeAction::WaitChanged { participant_id: ParticipantId(2), wait: false },
+            }),
+        ),
+        (
+            "EventNoticeKeepsDelaying",
+            ServerMsg::Event(Event::Notice {
+                actor: None,
+                action: NoticeAction::KeepsDelaying { participant_id: ParticipantId(2) },
             }),
         ),
         (

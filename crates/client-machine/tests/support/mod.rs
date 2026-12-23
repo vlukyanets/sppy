@@ -108,6 +108,7 @@ pub fn participant(id: ParticipantId, nickname: &str, is_host: bool) -> Particip
         nickname: nickname.into(),
         is_host,
         can_control: true,
+        waited_for: true,
         connected: true,
         status: PlayerReport::Loading,
         ready: false,

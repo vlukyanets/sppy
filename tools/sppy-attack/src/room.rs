@@ -248,7 +248,6 @@ pub async fn privilege(t: &Target) -> Result<Report> {
         ("who controls", Action::SetControlMode { mode: ControlMode::Everyone }),
         ("the lag policy", Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
         ("the Ready check", Action::SetReadyCheck { on: true }),
-        ("start without waiting", Action::StartWithoutWaiting),
         ("rescan the library", Action::RescanLibrary),
         ("share /", Action::AddMediaFolder { path: "/".into(), name: None }),
         ("unshare a folder", Action::RemoveMediaFolder { name: "Movies".into() }),
@@ -749,6 +748,179 @@ pub async fn seek_storm(t: &Target) -> Result<Report> {
         r.weak(format!(
             "one guest moved everyone's player {moved} times in a few seconds (with control for everyone)"
         ));
+    }
+    Ok(r)
+}
+
+/// A guest whose player "stalls" again and again: the room waits, until told not to.
+pub async fn delays(t: &Target) -> Result<Report> {
+    let mut r = Report::new("delays", "a guest stalling until the room is told not to wait");
+    let (mut boss, welcome) = t.join("delays-boss").await?;
+    let hold = u64::from(welcome.room.settings.stall_hold_secs);
+    let (mut slow, slow_welcome) = t.join("delays-slow").await?;
+    let slow_id = slow_welcome.participant_id;
+    let (item, run) = match current_link(&mut boss, &unique_link("delays")).await {
+        Ok(started) if hold > 0 && hold <= 15 => started,
+        other => {
+            if let Ok((item, _)) = other {
+                remove(&mut boss, item).await;
+                r.info(format!("stall_hold_secs is {hold}: nothing to try, or too long to wait"));
+            } else if let Err(e) = other {
+                r.info(format!("could not set the stage: {e}"));
+            }
+            leave(boss).await;
+            leave(slow).await;
+            return Ok(r);
+        }
+    };
+    let ready = player(run, PlayerReport::Ready, false);
+    send(&mut boss, &ready).await?;
+    send(&mut slow, &ready).await?;
+    let plays =
+        |m: &ServerMsg| matches!(m, ServerMsg::Playback(p) if p.run == run && p.is_playing());
+    let started = until(&mut boss, plays).await.is_some();
+    // Stalls for `secs` while both stay connected; what the one in control saw.
+    async fn stall(
+        boss: &mut net::Ws,
+        slow: &mut net::Ws,
+        run: RunId,
+        secs: u64,
+    ) -> Result<Vec<ServerMsg>> {
+        let mut seen = Vec::new();
+        send(slow, &player(run, PlayerReport::Stalled, false)).await?;
+        for _ in 0..secs {
+            send(boss, &ClientMsg::ping(0)).await?;
+            send(slow, &ClientMsg::ping(0)).await?;
+            let (more, _) = tokio::join!(
+                collect(boss, Duration::from_secs(1)),
+                collect(slow, Duration::from_secs(1))
+            );
+            seen.extend(more);
+        }
+        Ok(seen)
+    }
+    let waits = |seen: &[ServerMsg]| {
+        seen.iter().any(|m| matches!(m, ServerMsg::Playback(p) if p.wait().is_some()))
+    };
+    let waited = waits(&stall(&mut boss, &mut slow, run, hold + 2).await?);
+    let go_on = Action::SetWait { participant_id: slow_id, wait: false };
+    send(&mut boss, &ClientMsg::command(904, go_on)).await?;
+    let went_on =
+        until(&mut boss, |m| plays(m) || matches!(m, ServerMsg::Denied { req_id: 904, .. }))
+            .await
+            .is_some_and(|m| plays(&m));
+    send(&mut slow, &ready).await?;
+    let held_again = waits(&stall(&mut boss, &mut slow, run, hold + 5).await?);
+    r.line(format!(
+        "played: {started}; waited for the stall: {waited}; told not to wait, it went on: {went_on}; \
+         held again by the next stall: {held_again}"
+    ));
+    remove(&mut boss, item).await;
+    leave(boss).await;
+    leave(slow).await;
+    if !started || !waited {
+        r.info("the room did not wait in the first place: nothing was tried");
+    } else if went_on && !held_again {
+        r.ok("the room waits until told not to, and then nobody holds it up");
+    } else {
+        r.weak("a guest holds the room up even after it was told not to wait");
+    }
+    Ok(r)
+}
+
+/// Reports about a start that is over: they must not start, end or skip the one after it.
+pub async fn old_run(t: &Target) -> Result<Report> {
+    let mut r = Report::new("old-run", "reports about an earlier start of the item");
+    let (mut ws, _) = t.join("old-run").await?;
+    let (mut other, _) = t.join("old-run-2").await?;
+    let (item, old) = match current_link(&mut ws, &unique_link("old-run")).await {
+        Ok(started) => started,
+        Err(e) => {
+            r.info(format!("could not set the stage: {e}"));
+            leave(ws).await;
+            leave(other).await;
+            return Ok(r);
+        }
+    };
+    let new = select(&mut ws, item).await?;
+    let _ = collect(&mut other, Duration::from_millis(500)).await;
+    let failed = PlayerReport::Failed { message: "x".into() };
+    for run in [old, RunId(new.0 + 1), RunId(u64::MAX)] {
+        for said in [PlayerReport::Ready, PlayerReport::Ended, failed.clone()] {
+            send(&mut ws, &player(run, said.clone(), true)).await?;
+            send(&mut other, &player(run, said, true)).await?;
+        }
+    }
+    let seen = collect(&mut other, Duration::from_secs(1)).await;
+    let changed = seen.iter().filter(|m| matches!(m, ServerMsg::Playback(_))).count();
+    let shown = seen.iter().filter(|m| matches!(m, ServerMsg::Room(_))).count();
+    // The same about this start is taken: the room was listening.
+    for ws in [&mut ws, &mut other] {
+        send(ws, &player(new, PlayerReport::Ready, true)).await?;
+    }
+    let starts = until(&mut other, |m| matches!(m, ServerMsg::Playback(p) if p.is_playing()));
+    let started = starts.await.is_some();
+    r.line(format!(
+        "18 reports about other starts changed the playback {changed} times and the room {shown} \
+         times; the right one starts the item: {started}"
+    ));
+    remove(&mut ws, item).await;
+    leave(ws).await;
+    leave(other).await;
+    if !started {
+        r.info("the item never started: someone else is in the room?");
+    } else if changed + shown == 0 {
+        r.ok("reports about another start change nothing");
+    } else {
+        r.weak("a report about another start changed the room");
+    }
+    Ok(r)
+}
+
+/// A player that changes its mind all the time: how often do the others hear of it?
+pub async fn report_flood(t: &Target) -> Result<Report> {
+    let mut r = Report::new("report-flood", "a guest's player reporting something new nonstop");
+    let (mut ws, _) = t.join("reporter").await?;
+    let (mut watcher, _) = t.join("reporter-watch").await?;
+    let (item, run) = match current_link(&mut ws, &unique_link("reports")).await {
+        Ok(started) => started,
+        Err(e) => {
+            r.info(format!("could not set the stage: {e}"));
+            leave(ws).await;
+            leave(watcher).await;
+            return Ok(r);
+        }
+    };
+    let _ = collect(&mut watcher, Duration::from_millis(500)).await;
+    let start = Instant::now();
+    let watch = tokio::spawn(async move {
+        let seen = collect(&mut watcher, Duration::from_secs(6)).await;
+        (watcher, seen)
+    });
+    // As many as the connection may send without being dropped for it.
+    let mut sent = 0;
+    while start.elapsed() < Duration::from_secs(5) {
+        let said = if sent % 2 == 0 { PlayerReport::Stalled } else { PlayerReport::Loading };
+        send(&mut ws, &player(run, said, sent % 3 == 0)).await?;
+        sent += 1;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let (watcher, seen) = watch.await?;
+    let rooms = seen.iter().filter(|m| matches!(m, ServerMsg::Room(_))).count();
+    let bytes: usize = seen.iter().map(|m| sppy_proto::encode(m).len()).sum();
+    r.line(format!(
+        "{sent} reports in 5 s: the observer got the room {rooms} times ({bytes} bytes in all)"
+    ));
+    let alive = still_open(&mut ws).await;
+    remove(&mut ws, item).await;
+    leave(ws).await;
+    leave(watcher).await;
+    if !alive || rooms == 0 {
+        r.info("the reporter was dropped or nothing it said was taken: nothing was tried");
+    } else if rooms <= 4 * 6 {
+        r.ok("at most four updates a second, however many reports");
+    } else {
+        r.weak(format!("the room went out {rooms} times in 6 s"));
     }
     Ok(r)
 }

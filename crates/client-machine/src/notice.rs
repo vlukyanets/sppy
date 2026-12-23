@@ -44,6 +44,7 @@ pub fn osd_worthy(action: &NoticeAction, actor_is_me: bool) -> bool {
         | NoticeAction::WaitEnded
         | NoticeAction::ItemSkipped { .. }
         | NoticeAction::WentBackFor { .. }
+        | NoticeAction::KeepsDelaying { .. }
         | NoticeAction::Kicked { .. } => true,
         NoticeAction::PlaylistAdded { .. }
         | NoticeAction::PlaylistRemoved { .. }
@@ -56,6 +57,7 @@ pub fn osd_worthy(action: &NoticeAction, actor_is_me: bool) -> bool {
         | NoticeAction::LagPolicyChanged { .. }
         | NoticeAction::ReadyCheckChanged { .. }
         | NoticeAction::CanControlChanged { .. }
+        | NoticeAction::WaitChanged { .. }
         | NoticeAction::DeliveryFellBack { .. } => false,
     }
 }
@@ -169,6 +171,17 @@ pub fn render_notice(
             } else {
                 format!("{n} can no longer control playback")
             }
+        }
+        NoticeAction::WaitChanged { participant_id, wait } => {
+            let n = nickname(room, *participant_id);
+            if *wait {
+                format!("The room waits for {n} again")
+            } else {
+                format!("The room no longer waits for {n}")
+            }
+        }
+        NoticeAction::KeepsDelaying { participant_id } => {
+            format!("{} keeps delaying the room", nickname(room, *participant_id))
         }
         NoticeAction::WaitStarted { wait } => {
             let names: Vec<String> = wait.waiting_for.iter().map(|p| nickname(room, *p)).collect();
@@ -449,6 +462,7 @@ mod tests {
             nickname: nick.into(),
             is_host: false,
             can_control: false,
+            waited_for: true,
             connected: true,
             status: PlayerReport::Loading,
             ready: false,
@@ -589,6 +603,7 @@ mod v2_tests {
             nickname: nick.into(),
             is_host: false,
             can_control: false,
+            waited_for: true,
             connected: true,
             status,
             ready: false,

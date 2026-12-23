@@ -104,10 +104,12 @@ impl Room {
         // Forgets the drifts measured against the old position.
         self.playback_changed();
         self.cause = None;
-        vec![
+        let mut effects = vec![
             self.broadcast_playback(),
             Self::notice(None, NoticeAction::WentBackFor { participant_id: pid, back_ms }),
-        ]
+        ];
+        effects.extend(self.delayed_by(pid));
+        effects
     }
 
     /// Set `P` at `T = now`, clamped to the current item's known duration.

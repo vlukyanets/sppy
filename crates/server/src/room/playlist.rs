@@ -299,6 +299,9 @@ impl Room {
             None => StageEvent::Cleared,
         };
         self.go(now_ms, ev);
+        if next.is_some() && self.only_unwaited_watch() {
+            self.go(now_ms, StageEvent::WaitOver);
+        }
         self.item_id = next;
         self.run.0 += 1;
         self.position_ms = 0;

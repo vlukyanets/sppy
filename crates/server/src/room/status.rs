@@ -2,11 +2,12 @@
 
 use sppy_common::text::one_line;
 use sppy_proto::{
-    ChatMessage, Delivery, Event, NoticeAction, ParticipantId, PlayerReport, ProgressEntry, Repeat,
-    Report, ReqId, ServerMsg, SkipReason, Source, Stage, Telemetry, Wait, WaitReason,
+    ChatMessage, Delivery, ErrorCode, Event, NoticeAction, ParticipantId, PlayerReport,
+    ProgressEntry, Repeat, Report, ReqId, ServerMsg, SkipReason, Source, Stage, Telemetry, Wait,
+    WaitReason,
 };
 
-use super::stage::is_starting;
+use super::stage::{is_starting, without};
 use super::{Effect, MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS, Room, StageEvent};
 
 const CHAT_HISTORY: usize = 50;
@@ -68,16 +69,9 @@ impl Room {
         }
         if player_changed
             && let PlayerReport::Failed { .. } = player
-            && let Some(item_id) = self.item_id
-            && self.all_failed_on_url()
+            && let Some(skipped) = self.skip_if_all_failed(now_ms)
         {
-            let next = self.item_after(item_id);
-            effects.push(Self::notice(
-                None,
-                NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed },
-            ));
-            effects.extend(self.change_item(now_ms, next));
-            effects.push(Effect::Persist);
+            effects.extend(skipped);
             return effects;
         }
         let ready_changed = self.set_ready(pid, ready);
@@ -185,18 +179,23 @@ impl Room {
                 .is_some_and(|m| std::mem::replace(&mut m.info.ready, ready) != ready)
     }
 
-    /// End the wait once everyone it waits for is ready or inactive.
-    pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
+    /// Whom the current wait is really for: they count and are not ready.
+    pub(super) fn holding_up(&self) -> Vec<ParticipantId> {
         let Some(wait) = self.stage.wait() else { return Vec::new() };
         let wants_ready = wait.reason.wants_ready()
             && sppy_proto::ready_needed(self.ready_check, self.members.iter().map(|m| &m.info));
-        let still_waiting = wait.waiting_for.iter().any(|pid| {
+        let holds = |pid: &ParticipantId| {
             self.member(*pid).is_some_and(|m| {
                 self.counts(m.info.id)
                     && (!m.info.status.is_ready() || (wants_ready && !m.info.ready))
             })
-        });
-        if still_waiting {
+        };
+        wait.waiting_for.iter().copied().filter(holds).collect()
+    }
+
+    /// End the wait once everyone it waits for is ready or inactive.
+    pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
+        if self.stage.wait().is_none() || !self.holding_up().is_empty() {
             return Vec::new();
         }
         self.go(now_ms, StageEvent::WaitOver);
@@ -205,7 +204,7 @@ impl Room {
         vec![self.broadcast_playback(), Self::notice(None, NoticeAction::WaitEnded)]
     }
 
-    /// Host override: end the current wait even though someone is not ready.
+    /// End the current wait even though someone is not ready.
     pub(super) fn start_without_waiting(
         &mut self,
         now_ms: u64,
@@ -222,6 +221,51 @@ impl Room {
         self.playback_changed();
         self.cause = Some(sppy_proto::Cause { participant_id: pid, req_id });
         vec![self.broadcast_playback(), Self::notice(Some(pid), NoticeAction::WaitEnded)]
+    }
+
+    /// Whether the room reckons with `target` from now on. Without them it goes on at once.
+    pub(super) fn set_wait(
+        &mut self,
+        now_ms: u64,
+        pid: ParticipantId,
+        req_id: ReqId,
+        target: ParticipantId,
+        wait: bool,
+    ) -> Vec<Effect> {
+        let Some(m) = self.member_mut(target).filter(|m| !m.info.is_host) else {
+            return self.denied(pid, req_id, ErrorCode::InvalidRequest);
+        };
+        m.info.waited_for = wait;
+        let mut effects = vec![
+            self.broadcast_room(),
+            Self::notice(Some(pid), NoticeAction::WaitChanged { participant_id: target, wait }),
+        ];
+        if wait {
+            if self.counts(target) && self.join_item_start(target) {
+                effects.push(self.broadcast_playback());
+            }
+            return effects;
+        }
+        // It may have been their player that kept a broken link from being skipped.
+        if let Some(skipped) = self.skip_if_all_failed(now_ms) {
+            effects.extend(skipped);
+            return effects;
+        }
+        let Some(wait) = self.stage.wait() else { return effects };
+        let (listed, for_someone) =
+            (wait.waiting_for.contains(&target), !wait.waiting_for.is_empty());
+        without(&mut self.stage, target);
+        // Also when it was not for them: the others may need no Ready any more.
+        let over = if for_someone || self.only_unwaited_watch() {
+            self.reevaluate_wait(now_ms)
+        } else {
+            Vec::new()
+        };
+        if listed && over.is_empty() {
+            effects.push(self.broadcast_playback());
+        }
+        effects.extend(over);
+        effects
     }
 
     /// Start a `Stalled` wait for participants stalled for at least `stall_hold_secs`.
@@ -242,12 +286,22 @@ impl Room {
         stalled.sort();
         let position = self.expected_position_ms(now_ms);
         self.rebase(now_ms, position);
-        self.go(now_ms, StageEvent::Stalled(stalled));
+        self.go(now_ms, StageEvent::Stalled(stalled.clone()));
         self.playback_changed();
         self.cause = None;
         let mut effects = vec![self.broadcast_playback()];
         if let Some(wait) = self.stage.wait() {
             effects.push(Self::notice(None, NoticeAction::WaitStarted { wait: wait.clone() }));
+        }
+        for pid in stalled {
+            let since = self.stalled_since.get(&pid).copied();
+            // Marked and waited for again, they hold the room up with the same stall.
+            let fresh = self
+                .member_mut(pid)
+                .is_some_and(|m| std::mem::replace(&mut m.counted_stall, since) != since);
+            if fresh {
+                effects.extend(self.delayed_by(pid));
+            }
         }
         effects
     }
@@ -286,9 +340,9 @@ impl Room {
             let at = self.member(*pid).and_then(|m| m.ended_at);
             at.is_some_and(|at| there >= at.min(limit))
         };
-        there >= min_played
-            && self.members.iter().any(|m| m.ended_at.is_some())
-            && self.counted().iter().all(ended)
+        // With nobody to reckon with, only the clock says that an item is over.
+        let counted = self.counted();
+        there >= min_played && !counted.is_empty() && counted.iter().all(ended)
     }
 
     /// The item was played to its end: it is watched, and what comes next depends on the
@@ -379,6 +433,17 @@ impl Room {
         vec![Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(msg)) }]
     }
 
+    /// Go on to the next item if nobody the room reckons with can open this link.
+    fn skip_if_all_failed(&mut self, now_ms: u64) -> Option<Vec<Effect>> {
+        let item_id = self.item_id.filter(|_| self.all_failed_on_url())?;
+        let next = self.item_after(item_id);
+        let skipped = NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed };
+        let mut effects = vec![Self::notice(None, skipped)];
+        effects.extend(self.change_item(now_ms, next));
+        effects.push(Effect::Persist);
+        Some(effects)
+    }
+
     /// Every active participant failed on the current URL item.
     fn all_failed_on_url(&self) -> bool {
         if !matches!(self.current_item().map(|i| &i.source), Some(Source::Url { .. })) {
@@ -387,7 +452,8 @@ impl Room {
         let mut connected = self
             .members
             .iter()
-            .filter(|m| m.info.connected && m.info.status != PlayerReport::Closed)
+            .filter(|m| m.info.connected && m.info.waited_for)
+            .filter(|m| m.info.status != PlayerReport::Closed)
             .peekable();
         connected.peek().is_some()
             && connected.all(|m| matches!(m.info.status, PlayerReport::Failed { .. }))

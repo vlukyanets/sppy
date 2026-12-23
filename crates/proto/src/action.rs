@@ -67,8 +67,14 @@ pub enum Action {
     },
     RotateInvite,
     RescanLibrary,
-    /// Host: end the current wait even though some participants are not ready.
+    /// End the current wait even though some participants are not ready.
     StartWithoutWaiting,
+    /// Whether the room waits for this participant; it always does for a host. Holds until
+    /// changed back or until they leave.
+    SetWait {
+        participant_id: ParticipantId,
+        wait: bool,
+    },
     /// Host: share one more folder of the server's machine (`path` as seen by the server).
     /// Without a name, the folder's own name is used.
     AddMediaFolder {
@@ -106,14 +112,15 @@ impl Action {
             | PlaylistSelect { .. }
             | PlaylistShuffle
             | SetWatched { .. }
-            | SetRepeat { .. } => Right::Control,
+            | SetRepeat { .. }
+            | StartWithoutWaiting
+            | SetWait { .. } => Right::Control,
 
             SetControlMode { .. }
             | SetLagPolicy { .. }
             | SetReadyCheck { .. }
             | SetCanControl { .. }
             | Kick { .. }
-            | StartWithoutWaiting
             | RotateInvite
             | RescanLibrary
             | AddMediaFolder { .. }

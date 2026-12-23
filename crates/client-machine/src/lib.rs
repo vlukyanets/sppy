@@ -109,6 +109,7 @@ impl ClientMachine {
             server_offset_ms: c.clock_offset,
             player_position_ms: self.loaded_media().map(|m| m.position(now_ms)),
             undo_seek: self.follow.undo.clone(),
+            delay_hint: self.delay_hint(),
         }
     }
 
@@ -140,7 +141,9 @@ impl ClientMachine {
             | UiCommand::AddServerFolder { .. }
             | UiCommand::RemoveServerFolder { .. }
             | UiCommand::RescanLibrary
+            | UiCommand::SetWait(..)
             | UiCommand::StartWithoutWaiting => self.on_request_command(cmd),
+            UiCommand::DismissDelayHint => self.dismiss_delay_hint(),
             UiCommand::OpenPlayer => self.open_player(),
             UiCommand::RestartPlayer => self.restart_player(),
             UiCommand::ChooseLocalFile { item_id, path } => self.choose_local_file(item_id, path),

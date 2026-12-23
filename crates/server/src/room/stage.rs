@@ -52,6 +52,13 @@ pub(super) fn next(stage: Stage, ev: StageEvent) -> Stage {
     }
 }
 
+/// The same stage, no longer waiting for `pid`.
+pub(super) fn without(stage: &mut Stage, pid: ParticipantId) {
+    if let Stage::Waiting(wait) = stage {
+        wait.waiting_for.retain(|p| *p != pid);
+    }
+}
+
 /// Whether the item waits to start, and has not played yet.
 pub(super) fn is_starting(stage: &Stage) -> bool {
     stage.wait().is_some_and(|w| w.reason == WaitReason::ItemStart)

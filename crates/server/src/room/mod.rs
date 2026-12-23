@@ -1,5 +1,6 @@
 //! Pure room state machine (spec §4.9). No I/O: time is passed in, effects are returned.
 
+mod delays;
 mod gate;
 mod participants;
 mod permissions;
@@ -128,6 +129,12 @@ struct Member {
     /// item, however often its reports go back and forth).
     fell_back: Option<ItemId>,
     resume_rate: TokenBucket,
+    /// How often they held the room up during the current item.
+    delays: u32,
+    /// Since when the stall last counted among them went on: one stall is one delay.
+    counted_stall: Option<u64>,
+    /// Someone in control was told of them during the current item.
+    delays_told: bool,
 }
 
 /// The whole pure state of the single room.
@@ -161,6 +168,8 @@ pub struct Room {
     stalled_since: HashMap<ParticipantId, u64>,
     progress: HashMap<ParticipantId, ProgressEntry>,
     progress_dirty: bool,
+    /// See [`Room::check_slow_start`].
+    last_one: Option<delays::LastOne>,
     last_progress_ms: Option<u64>,
     /// Statuses or Ready changed: the room goes to everyone with the next tick, once.
     room_dirty: bool,
@@ -195,6 +204,7 @@ impl Room {
             stalled_since: HashMap::new(),
             progress: HashMap::new(),
             progress_dirty: false,
+            last_one: None,
             last_progress_ms: None,
             room_dirty: false,
             items_dirty: Vec::new(),
@@ -269,6 +279,7 @@ impl Room {
             effects.extend(self.broadcast_item(id));
         }
         effects.extend(self.expire_disconnected(now_ms));
+        effects.extend(self.check_slow_start(now_ms));
         effects.extend(self.check_stalls(now_ms));
         effects.extend(self.follow_slowest(now_ms));
         effects.extend(self.flush_progress(now_ms));
@@ -350,6 +361,9 @@ impl Room {
             }
             Action::SetRepeat { repeat } => self.set_repeat(pid, repeat),
             Action::StartWithoutWaiting => self.start_without_waiting(now_ms, pid, req_id),
+            Action::SetWait { participant_id, wait } => {
+                self.set_wait(now_ms, pid, req_id, participant_id, wait)
+            }
             Action::SetControlMode { mode } => self.set_control_mode(pid, mode),
             Action::SetLagPolicy { policy } => self.set_lag_policy(pid, policy),
             Action::SetReadyCheck { on } => self.set_ready_check(now_ms, pid, on),
@@ -376,7 +390,7 @@ impl Room {
         ]
     }
 
-    /// Participants who can block the room: connected, player open, not failed.
+    /// Participants who can block the room: see [`sppy_proto::Participant::takes_part`].
     fn counted(&self) -> Vec<ParticipantId> {
         self.members.iter().map(|m| m.info.id).filter(|pid| self.counts(*pid)).collect()
     }
@@ -385,6 +399,12 @@ impl Room {
     /// waits for, whom it goes back for, who must have reached the end.
     fn counts(&self, pid: ParticipantId) -> bool {
         self.member(pid).is_some_and(|m| m.info.takes_part())
+    }
+
+    /// Whether an item is watched, but only by those the room was told not to wait for: then
+    /// nothing holds it up. With every player closed it does wait, for one to open.
+    fn only_unwaited_watch(&self) -> bool {
+        self.counted().is_empty() && self.members.iter().any(|m| m.info.is_watching())
     }
 
     /// Every change of the playback state goes through here. Drift measured against the old
@@ -399,6 +419,7 @@ impl Room {
     /// Hook for per-item state that must reset on item change (extended later).
     fn on_item_changed(&mut self) {
         self.stalled_since.clear();
+        self.forget_delays();
         self.progress.clear();
         self.progress_dirty = false;
         for m in &mut self.members {

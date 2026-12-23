@@ -137,12 +137,22 @@ pub struct Participant {
     /// Pressed Ready for the current item; matters with [`RoomState::ready_check`].
     #[serde(default)]
     pub ready: bool,
+    /// False: whoever controls the room told it to go on without them ([`Action::SetWait`]).
+    ///
+    /// [`Action::SetWait`]: crate::Action::SetWait
+    pub waited_for: bool,
 }
 
 impl Participant {
-    /// Connected, with a player that has the item or is getting it: the room waits only for
-    /// such participants. One rule for the server and the app.
+    /// Connected, with a player that has the item or is getting it, and the room was not told
+    /// to go on without them: it waits only for such participants. One rule for the server
+    /// and the app.
     pub fn takes_part(&self) -> bool {
+        self.waited_for && self.is_watching()
+    }
+
+    /// Connected, with a player that has the item or is getting it, waited for or not.
+    pub fn is_watching(&self) -> bool {
         self.connected && !matches!(self.status, PlayerReport::Closed | PlayerReport::Failed { .. })
     }
 
@@ -165,7 +175,7 @@ pub fn ready_needed<'a>(
     ready_check: bool,
     participants: impl IntoIterator<Item = &'a Participant>,
 ) -> bool {
-    ready_check && participants.into_iter().filter(|p| p.connected).count() > 1
+    ready_check && participants.into_iter().filter(|p| p.connected && p.waited_for).count() > 1
 }
 
 impl RoomState {
