@@ -5,7 +5,7 @@ use sppy_proto::{
     SkipReason,
 };
 
-pub const NO_PERMISSION: &str = "No permission to control playback";
+pub const NO_PERMISSION: &str = "Only those who control the room can do that";
 
 /// `h:mm:ss` or `m:ss`.
 pub fn fmt_time(ms: u64) -> String {

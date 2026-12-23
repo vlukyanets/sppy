@@ -137,7 +137,9 @@ async fn denied_user_pause_reverted() {
     b.remote().user_pause(true);
     eventually("b resumed", 3, || !b.remote().paused()).await;
     assert!(
-        b.remote().commands().contains(&FakeCmd::Osd("No permission to control playback".into()))
+        b.remote()
+            .commands()
+            .contains(&FakeCmd::Osd("Only those who control the room can do that".into()))
     );
     assert!(is_playing(&a));
     eventually("b in sync again", SYNC_SECS, || b.synced()).await;

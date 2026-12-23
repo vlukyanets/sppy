@@ -122,7 +122,8 @@ fn a_denied_request_is_shown() {
     h.connected(empty_welcome());
     let effects = h.msg(ServerMsg::Denied { req_id: 1, code: ErrorCode::NotPermitted });
     assert!(
-        emitted(&effects).contains(&UiEvent::Error("No permission to control playback".into()))
+        emitted(&effects)
+            .contains(&UiEvent::Error("Only those who control the room can do that".into()))
     );
 }
 

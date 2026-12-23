@@ -2,16 +2,16 @@
 //! pause), taking the user's own actions to it, and the undo of someone's jump.
 
 use sppy_player_types::{PlayerCmd, PlayerEvent};
-use sppy_proto::{Action, LagPolicy, ParticipantId, ReqId};
+use sppy_proto::{Action, LagPolicy, ParticipantId, ReqId, Right};
 use sppy_sync::{
     CatchUp, Classified, Correction, DriftController, EchoFilter, Observed, PendingOp, RawEvent,
     SyncParams, Target, UserAction,
 };
 
 use crate::ClientMachine;
-use crate::api::UndoSeek;
+use crate::api::{UiEvent, UndoSeek};
 use crate::item::Media;
-use crate::notice::{nickname, waiting_line};
+use crate::notice::{NO_PERMISSION, nickname, waiting_line};
 
 const ECHO_TIMEOUT_MS: u64 = 1000;
 /// After a user action, leave the player alone until the server answers (or this long).
@@ -25,6 +25,8 @@ const UNDO_WINDOW_MS: u64 = 30_000;
 /// A seek key held down moves the player many times a second: the room gets the latest of
 /// those seeks at most this often, as the server refuses more than a few a second.
 const SEEK_EVERY_MS: u64 = 250;
+/// Why the player was taken back is said at most this often.
+const SAY_WHY_EVERY_MS: u64 = 2000;
 
 #[derive(Debug)]
 pub(crate) struct Follow {
@@ -36,6 +38,8 @@ pub(crate) struct Follow {
     last_seek_ms: Option<u64>,
     /// A seek that came sooner than that: sent on a later tick, unless replaced.
     held_seek: Option<u64>,
+    /// When I was last told that I do not control the room ([`SAY_WHY_EVERY_MS`]).
+    said_why_ms: Option<u64>,
     pub undo: Option<UndoSeek>,
     /// When the jump in `undo` happened.
     undo_since: u64,
@@ -51,6 +55,7 @@ impl Follow {
             awaiting: None,
             last_seek_ms: None,
             held_seek: None,
+            said_why_ms: None,
             undo: None,
             undo_since: 0,
             undoing: None,
@@ -194,6 +199,12 @@ impl ClientMachine {
 
     /// The user played, paused or jumped in the player: the room does it for everyone.
     fn user_action(&mut self, action: UserAction) {
+        // The server would refuse it, a round trip later: back to where the room is now.
+        if !self.controls_room() {
+            self.say_why_not();
+            self.follow_room();
+            return;
+        }
         // The room's timeline, not my shifted one.
         let offset = self.settings.offset_ms;
         let room = |p| sppy_sync::room_position(p, offset);
@@ -219,6 +230,22 @@ impl ClientMachine {
         if let Some(req) = req {
             self.follow.awaiting = Some((req, self.now + AWAIT_REPLY_MS));
         }
+    }
+
+    fn controls_room(&self) -> bool {
+        let (Some(me), Some(room)) = (self.conn.me, &self.conn.room) else { return false };
+        room.allows(me, Right::Control)
+    }
+
+    fn say_why_not(&mut self) {
+        let now = self.now;
+        if self.follow.said_why_ms.is_some_and(|t| now.saturating_sub(t) < SAY_WHY_EVERY_MS) {
+            return;
+        }
+        self.follow.said_why_ms = Some(now);
+        self.osd(NO_PERMISSION);
+        // Not every player can show it.
+        self.emit(UiEvent::Error(NO_PERMISSION.into()));
     }
 
     /// Asks the room to seek, unless it was asked less than [`SEEK_EVERY_MS`] ago: then the
@@ -299,6 +326,10 @@ impl ClientMachine {
     pub(crate) fn follow_on_tick(&mut self) {
         self.expire_undo();
         let now = self.now;
+        // The right may be gone by now.
+        if !self.controls_room() {
+            self.follow.held_seek = None;
+        }
         if let Some(position_ms) = self.follow.held_seek
             && let Some(req) = self.seek_room(position_ms)
         {

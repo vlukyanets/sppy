@@ -2,7 +2,7 @@
 
 mod support;
 
-use sppy_client_machine::api::{UiCommand, UndoSeek};
+use sppy_client_machine::api::{UiCommand, UiEvent, UndoSeek};
 use sppy_client_machine::io::{
     ConnInput, Effect, Input, Located, MachineSettings, PlayerInput, Purpose,
 };
@@ -381,4 +381,70 @@ fn the_player_follows_the_room_at_once_not_on_the_next_tick() {
     h.later(10);
     let effects = h.msg(ServerMsg::Playback(playback(Some(1), 1_510, h.now, true)));
     assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
+}
+
+const NOT_MINE: &str = "Only those who control the room can do that";
+
+/// In step with a room only its host (not me) controls.
+fn in_step_without_control() -> Harness {
+    let mut h = in_step();
+    h.msg(ServerMsg::Room(RoomState { control_mode: ControlMode::HostOnly, ..room() }));
+    report(&mut h, 2_500, 0);
+    h
+}
+
+fn says_why(effects: &[Effect]) -> bool {
+    player_cmds(effects)
+        .iter()
+        .any(|c| matches!(c, PlayerCmd::Osd { text, .. } if text == NOT_MINE))
+}
+
+#[test]
+fn without_control_my_pause_is_taken_back_at_once() {
+    let mut h = in_step_without_control();
+    let effects = h.event(PlayerEvent::Pause(true));
+    assert_eq!(room_requests(&effects), []);
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Play), "{effects:?}");
+    assert!(says_why(&effects));
+    assert!(
+        emitted(&effects).contains(&UiEvent::Error(NOT_MINE.into())),
+        "not every player shows text"
+    );
+}
+
+#[test]
+fn without_control_my_seek_is_taken_back_at_once() {
+    let mut h = in_step_without_control();
+    let here = h.now - 1_000;
+    let effects = h.event(PlayerEvent::Seeked { position_ms: here + 60_000 });
+    assert_eq!(room_requests(&effects), []);
+    assert!(matches!(seeks(&effects)[..], [to] if to.abs_diff(here) < 1_000), "{effects:?}");
+    assert!(says_why(&effects));
+    // A seek key held down: said once, not on each step.
+    h.event(PlayerEvent::Seeked { position_ms: here });
+    let again = h.later(30).event(PlayerEvent::Seeked { position_ms: here + 70_000 });
+    assert!(!says_why(&again));
+}
+
+#[test]
+fn without_control_my_play_is_taken_back_at_once() {
+    let mut h = in_step_without_control();
+    let now = h.now;
+    h.msg(ServerMsg::Playback(playback(Some(1), now - 1_000, now, true)));
+    h.event(PlayerEvent::Pause(true));
+    let effects = h.later(2_500).event(PlayerEvent::Pause(false));
+    assert_eq!(room_requests(&effects), []);
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
+    assert!(says_why(&effects));
+}
+
+/// Control was taken from me while a held seek waited its turn.
+#[test]
+fn a_held_seek_is_dropped_with_the_right_to_it() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    h.event(PlayerEvent::Seeked { position_ms: 60_000 });
+    h.later(50).event(PlayerEvent::Seeked { position_ms: 70_000 });
+    h.msg(ServerMsg::Room(RoomState { control_mode: ControlMode::HostOnly, ..room() }));
+    assert_eq!(room_requests(&h.later(500).input(Input::Tick)), []);
 }
