@@ -75,7 +75,8 @@ Run each instance with its own home so they do not share config and cache:
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
    …"; B sees it too. A clicks it → both players return there, and A is offered no undo
    of the undo (B is: "A jumped to …"). After 30 s, or on another item, the line is gone.
-8. A: Host → *Only the host*; B pauses in mpv → it snaps back with "No permission…".
+8. A: Host → *Only the host*; B pauses in mpv, then seeks → both are taken back at once
+   with "Only those who control the room can do that"; A's player does not flinch.
    Switch to *Selected participants*, tick `ctrl` for B → B can pause again.
 9. B: switch to **Preload**, select another item → progress bar in Participants, then
    playback from the cache. Settings shows the cache size; **Clear cache** keeps playlist files.
