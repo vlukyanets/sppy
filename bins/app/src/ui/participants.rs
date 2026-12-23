@@ -73,6 +73,8 @@ pub fn ready_pill(waits_for_ready: bool, ready: bool) -> Option<(&'static str, e
 
 /// Kept free for the menu at the end of a row, whatever the name.
 const MENU_WIDTH: f32 = 40.0;
+/// And for the "control" pill before it.
+const CONTROL_WIDTH: f32 = 56.0;
 
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let Some(room) = &snap.room else { return };
@@ -97,10 +99,12 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     }
                     // A host is always waited for and cannot be removed.
                     let menu = snap.can_control() && !p.is_host && Some(p.id) != snap.me;
+                    let control =
+                        !p.is_host && p.can_control && room.control_mode == ControlMode::Selected;
                     ui.scope(|ui| {
-                        if menu {
-                            ui.set_max_width(ui.available_width() - MENU_WIDTH);
-                        }
+                        let menu = if menu { MENU_WIDTH } else { 0.0 };
+                        let control = if control { CONTROL_WIDTH } else { 0.0 };
+                        ui.set_max_width(ui.available_width() - menu - control);
                         ui.add(egui::Label::new(name).truncate());
                     });
                     if Some(p.id) == snap.me {
@@ -108,7 +112,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     }
                     if p.is_host {
                         theme::pill(ui, "host", theme::ACCENT);
-                    } else if p.can_control && room.control_mode == ControlMode::Selected {
+                    } else if control {
                         theme::pill(ui, "control", theme::ACCENT);
                     }
                     if menu {
@@ -503,6 +507,57 @@ mod tests {
             assert!(name.right() <= menu.left(), "{name:?} runs under {menu:?}");
             for (label, rect) in buttons {
                 assert!(rect.right() <= 640.0 && rect.left() >= 0.0, "{label:?} at {rect:?}");
+            }
+        }
+
+        /// Someone loads the item between the press and the release: the next one's button
+        /// takes the place of theirs, and must not take the click.
+        #[test]
+        fn a_click_is_for_whom_it_was_pressed_on() {
+            let both = || {
+                let mut s = waiting("ann");
+                s.room.as_mut().unwrap().participants[2].status = PlayerReport::Loading;
+                s
+            };
+            let mut app = shown(both());
+            let button = app.harness.get_by_role_and_label(Role::Button, "Don't wait for bob");
+            let pos = button.rect().center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            app.harness.event(egui::Event::PointerMoved(pos));
+            app.harness.event(button(true));
+            app.harness.step();
+            app.ends.state.send(waiting("ann")).unwrap();
+            app.harness.step();
+            app.harness.step();
+            app.harness.event(button(false));
+            app.harness.run();
+            let sent = app.sent();
+            assert!(!sent.contains(&UiCommand::SetWait(ParticipantId(4), false)), "{sent:?}");
+        }
+
+        #[test]
+        fn a_long_name_leaves_room_for_the_control_pill() {
+            for size in [egui::vec2(640.0, 420.0), egui::vec2(1100.0, 700.0)] {
+                let mut snap = waiting(LONG);
+                snap.is_host = true;
+                let room = snap.room.as_mut().unwrap();
+                room.control_mode = ControlMode::Selected;
+                room.participants[1].is_host = true;
+                room.participants[3].can_control = true;
+                let mut app = crate::testing::app(crate::testing::config());
+                app.harness.set_size(size);
+                app.ends.state.send(snap).unwrap();
+                app.harness.run();
+                let pill = app.harness.get_by_label("control").rect();
+                let menus: Vec<_> = app.harness.get_all_by_label("⋯").map(|n| n.rect()).collect();
+                let menu = menus[menus.len() - 1];
+                assert!((menu.right() - menus[0].right()).abs() < 1.0, "the menu is pushed aside");
+                assert!(pill.right() <= menu.left(), "{size:?}: {pill:?} under {menu:?}");
             }
         }
     }

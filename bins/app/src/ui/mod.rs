@@ -136,16 +136,22 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 {
                     app.send(UiCommand::StartWithoutWaiting);
                 }
-                for p in participants::may_go_on_without(room, wait, snap.me) {
-                    let text = format!("Don't wait for {}", p.nickname);
-                    let button = ui
-                        .add(egui::Button::new(text).truncate())
-                        .on_hover_text("Until you tick \"The room waits for them\" in their menu");
-                    if button.clicked() {
-                        app.send(UiCommand::SetWait(p.id, false));
-                    }
-                }
             });
+            if !snap.can_control() {
+                return;
+            }
+            // A line and an id for each: when someone drops out of the list, the button that
+            // moves under the pointer must not take the click meant for theirs.
+            for p in participants::may_go_on_without(room, wait, snap.me) {
+                let text = format!("Don't wait for {}", p.nickname);
+                let button = ui
+                    .push_id(p.id, |ui| ui.add(egui::Button::new(text).truncate()))
+                    .inner
+                    .on_hover_text("Until you tick \"The room waits for them\" in their menu");
+                if button.clicked() {
+                    app.send(UiCommand::SetWait(p.id, false));
+                }
+            }
         });
     }
     if let Some(hint) = &snap.delay_hint {
@@ -154,13 +160,15 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 "{} keeps delaying the room. Go on without waiting for them?",
                 hint.nickname
             ));
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Don't wait").clicked() {
-                    app.send(UiCommand::SetWait(hint.participant_id, false));
-                }
-                if ui.button("Keep waiting").clicked() {
-                    app.send(UiCommand::DismissDelayHint);
-                }
+            ui.push_id(hint.participant_id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Don't wait").clicked() {
+                        app.send(UiCommand::SetWait(hint.participant_id, false));
+                    }
+                    if ui.button("Keep waiting").clicked() {
+                        app.send(UiCommand::DismissDelayHint);
+                    }
+                })
             });
         });
     }
