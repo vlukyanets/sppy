@@ -443,7 +443,9 @@ pub async fn titles(t: &Target) -> Result<Report> {
         "51 reports of a growing length: the others got the item {} times ({bytes} bytes)",
         changes.len()
     ));
-    if changes.len() > 2 {
+    // At most one for each tick the first burst spans, and one for the last report, which the
+    // server keeps for when its limit allows it.
+    if changes.len() > 5 {
         weak.push("each report of a longer length reaches everyone");
     }
     if let Some(last) = changes.last() {
@@ -608,7 +610,10 @@ pub async fn big_playlist(t: &Target) -> Result<Report> {
     let start = Instant::now();
     let (mut moves, mut limited, mut bytes, mut stuck_gone) = (0, 0, 0usize, None);
     let mut req = 1000;
-    while start.elapsed() < Duration::from_secs(40) && stuck_gone.is_none() {
+    // Until the non-reader is let go, and long enough to go through the moves allowed at once.
+    let enough =
+        |limited: usize, gone: bool| gone && (limited > 0 || start.elapsed().as_secs() >= 10);
+    while start.elapsed() < Duration::from_secs(40) && !enough(limited, stuck_gone.is_some()) {
         // These two read; without pings the server would take them for gone.
         send(&mut filler, &ClientMsg::Ping { client_time_ms: 0 }).await?;
         send(&mut watcher, &ClientMsg::Ping { client_time_ms: 0 }).await?;
@@ -635,6 +640,7 @@ pub async fn big_playlist(t: &Target) -> Result<Report> {
         for m in collect(&mut watcher, Duration::from_millis(250)).await {
             bytes += sppy_proto::encode(&m).len();
             if let ServerMsg::Room(room) = &m
+                && stuck_gone.is_none()
                 && room.participants.iter().any(|p| p.id == stuck_id && !p.connected)
             {
                 stuck_gone = Some(start.elapsed());
