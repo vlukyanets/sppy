@@ -74,7 +74,7 @@ async fn ping_pong() {
     let (mut c, _) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    c.send(ClientMsg::Ping { client_time_ms: 777 }).await;
+    c.send(ClientMsg::ping(777)).await;
     let ServerMsg::Pong { client_time_ms, .. } =
         c.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await
     else {
@@ -183,7 +183,7 @@ async fn the_old_token_works_until_the_client_speaks_with_the_new_one() {
     drop(lost);
     let (mut back, again) = TestClient::join(addr, old.clone(), "g").await;
     assert_eq!(again.participant_id, w.participant_id);
-    back.send(ClientMsg::Ping { client_time_ms: 1 }).await;
+    back.send(ClientMsg::ping(1)).await;
     back.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await;
     drop(back);
     let (_c, first) = TestClient::hello(addr, old, "g").await;
@@ -212,7 +212,7 @@ async fn first_frame_must_be_hello() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     let mut c = TestClient::connect_raw(server.local_addr).await;
-    c.send(ClientMsg::Ping { client_time_ms: 1 }).await;
+    c.send(ClientMsg::ping(1)).await;
     let rest = c.recv_until_closed().await;
     assert_eq!(rest, vec![ServerMsg::Closing { reason: CloseReason::ProtocolError }]);
     server.shutdown().await;
@@ -236,7 +236,7 @@ async fn ping_timeout_marks_disconnected() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
         assert!(tokio::time::Instant::now() < deadline, "silent client never marked disconnected");
-        obs.send(ClientMsg::Ping { client_time_ms: 0 }).await;
+        obs.send(ClientMsg::ping(0)).await;
         if let ServerMsg::Room(r) = obs.recv().await
             && r.participants.iter().any(|p| p.id == sw.participant_id && !p.connected)
         {

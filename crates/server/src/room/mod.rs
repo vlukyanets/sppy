@@ -297,9 +297,7 @@ impl Room {
                 Err(code) => self.denied(pid, req_id, code),
             },
             ClientMsg::Report(report) => self.report(now_ms, pid, report),
-            ClientMsg::Progress { item_id, delivery, drift_ms } => {
-                self.progress(pid, item_id, delivery, drift_ms)
-            }
+            ClientMsg::Ping { telemetry: Some(telemetry), .. } => self.telemetry(pid, telemetry),
             // Over the limit, chat is dropped: the app shows only what the room has.
             ClientMsg::Chat { text } => {
                 if self.member_mut(pid).is_some_and(|m| m.chat_rate.try_take(now_ms)) {

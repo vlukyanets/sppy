@@ -361,6 +361,10 @@ fn check(h: &Harness, w: &mut World, input: &Input, effects: &[Effect]) -> Resul
                     return Err(format!("said twice: {report:?}"));
                 }
             }
+            // ... and so is what the pings tell.
+            Effect::Telemetry(Some(t)) if snap.playback.as_ref().map(|p| p.run) != Some(t.run) => {
+                return Err(format!("{t:?} in another run"));
+            }
             _ => {}
         }
         // (e) nothing goes to the relay of an earlier connection.

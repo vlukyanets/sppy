@@ -95,7 +95,7 @@ async fn a_client_that_stops_reading_is_disconnected() {
     // It keeps pinging, so only the full socket can tell that it is gone.
     let stuck = tokio::spawn(async move {
         loop {
-            stuck.send(ClientMsg::Ping { client_time_ms: 0 }).await;
+            stuck.send(ClientMsg::ping(0)).await;
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     });
@@ -290,7 +290,7 @@ async fn strangers_from_many_addresses_cannot_keep_members_out() {
     for _ in 0..200 {
         strangers.push(tcp_from(server.local_addr, 20).await);
     }
-    member.send(ClientMsg::Ping { client_time_ms: 5 }).await;
+    member.send(ClientMsg::ping(5)).await;
     member.recv_until(|m| matches!(m, ServerMsg::Pong { client_time_ms: 5, .. })).await;
     server.shutdown().await;
 }

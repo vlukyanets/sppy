@@ -209,7 +209,7 @@ async fn treat(
     println!("[{peer}] script done; answering pings with a clock past 2^63 ms");
     while let Some(Ok(m)) = ws.next().await {
         if let Message::Text(t) = m
-            && let Ok(ClientMsg::Ping { client_time_ms }) = decode_client(t.as_str())
+            && let Ok(ClientMsg::Ping { client_time_ms, .. }) = decode_client(t.as_str())
         {
             let pong = ServerMsg::Pong { client_time_ms, server_time_ms: FAR_MS };
             if ws.send(Message::text(encode(&pong))).await.is_err() {

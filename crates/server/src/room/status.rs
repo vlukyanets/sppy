@@ -2,8 +2,8 @@
 
 use sppy_common::text::one_line;
 use sppy_proto::{
-    ChatMessage, Delivery, Event, ItemId, NoticeAction, ParticipantId, PlayerReport, ProgressEntry,
-    Repeat, Report, ReqId, ServerMsg, SkipReason, Source, Stage, Wait, WaitReason,
+    ChatMessage, Delivery, Event, NoticeAction, ParticipantId, PlayerReport, ProgressEntry, Repeat,
+    Report, ReqId, ServerMsg, SkipReason, Source, Stage, Telemetry, Wait, WaitReason,
 };
 
 use super::stage::is_starting;
@@ -322,20 +322,14 @@ impl Room {
         effects
     }
 
-    pub(super) fn progress(
-        &mut self,
-        pid: ParticipantId,
-        item_id: ItemId,
-        delivery: Delivery,
-        drift_ms: Option<i64>,
-    ) -> Vec<Effect> {
-        if self.item_id != Some(item_id) || self.member(pid).is_none() {
+    /// How the item arrives at `pid`. About an earlier start it says nothing of this one.
+    pub(super) fn telemetry(&mut self, pid: ParticipantId, telemetry: Telemetry) -> Vec<Effect> {
+        let Telemetry { run, delivery, download_failed, drift_ms } = telemetry;
+        let Some(item_id) = self.item_id.filter(|_| run == self.run) else { return Vec::new() };
+        if self.member(pid).is_none() {
             return Vec::new();
         }
-        let fell_back = matches!(
-            self.progress.get(&pid),
-            Some(ProgressEntry { delivery: Delivery::Download { .. }, item_id: prev, .. }) if prev == &item_id
-        ) && delivery == Delivery::Stream;
+        let fell_back = download_failed && delivery == Delivery::Stream;
         self.progress
             .insert(pid, ProgressEntry { participant_id: pid, item_id, delivery, drift_ms });
         self.progress_dirty = true;

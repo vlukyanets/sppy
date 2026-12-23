@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::net::{self, Target, drain, leave, recv, send, send_raw, still_open};
 use crate::report::Report;
-use crate::room::{current_link, player, remove, select, unique_link};
+use crate::room::{arrives, current_link, player, remove, select, unique_link};
 
 /// Many TCP connections that send nothing: does the server still answer others?
 pub async fn conn_flood(t: &Target, count: usize) -> Result<Report> {
@@ -472,17 +472,11 @@ pub async fn lag(t: &Target, host: Option<&Target>) -> Result<Report> {
         r.info("could not get the item playing");
         return Ok(r);
     }
-    let claim = |drift_ms| ClientMsg::Progress {
-        item_id: item,
-        delivery: sppy_proto::Delivery::Stream,
-        drift_ms: Some(drift_ms),
-    };
+    let claim = |drift_ms| arrives(run, sppy_proto::Delivery::Stream, drift_ms);
     // Each claim over about 6 s; what the room did meanwhile.
     async fn claims(ws: &mut net::Ws, msg: &ClientMsg) -> Result<u64> {
         for _ in 0..6 {
             send(ws, msg).await?;
-            // The server drops a client that stops pinging.
-            send(ws, &ClientMsg::Ping { client_time_ms: 0 }).await?;
             tokio::time::sleep(Duration::from_millis(1000)).await;
         }
         let mut back = 0;

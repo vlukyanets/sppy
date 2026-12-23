@@ -69,7 +69,7 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
                 nickname: "alice".into(),
             },
         ),
-        ("Ping", ClientMsg::Ping { client_time_ms: 123 }),
+        ("Ping", ClientMsg::ping(123)),
         ("Bye", ClientMsg::Bye),
         ("Play", ClientMsg::command(1, Action::Play { position_ms: Some(1000) })),
         ("Pause", ClientMsg::command(2, Action::Pause { position_ms: None })),
@@ -115,11 +115,15 @@ fn client_samples() -> Vec<(&'static str, ClientMsg)> {
             }),
         ),
         (
-            "Progress",
-            ClientMsg::Progress {
-                item_id: ItemId(3),
-                delivery: Delivery::Download { bytes: 10, total: 100 },
-                drift_ms: None,
+            "PingTelemetry",
+            ClientMsg::Ping {
+                client_time_ms: 123,
+                telemetry: Some(Telemetry {
+                    run: RunId(5),
+                    delivery: Delivery::Download { bytes: 10, total: 100 },
+                    download_failed: false,
+                    drift_ms: Some(-40),
+                }),
             },
         ),
         ("Chat", ClientMsg::Chat { text: "hi".into() }),

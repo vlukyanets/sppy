@@ -200,6 +200,17 @@ pub fn empty_welcome() -> Welcome {
     welcome(Vec::new(), playback(None, 0, 0, true))
 }
 
+/// What the pings are given to tell, in order; `None` where something is taken back.
+pub fn telemetry(effects: &[Effect]) -> Vec<Option<Telemetry>> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Telemetry(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn sent(effects: &[Effect]) -> Vec<ClientMsg> {
     effects
         .iter()

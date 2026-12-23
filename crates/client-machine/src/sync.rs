@@ -2,7 +2,7 @@
 //! pause), taking the user's own actions to it, and the undo of someone's jump.
 
 use sppy_player_types::{PlayerCmd, PlayerEvent};
-use sppy_proto::{Action, ClientMsg, LagPolicy, ParticipantId, ReqId};
+use sppy_proto::{Action, LagPolicy, ParticipantId, ReqId};
 use sppy_sync::{
     CatchUp, Classified, Correction, DriftController, EchoFilter, Observed, PendingOp, RawEvent,
     SyncParams, Target, UserAction,
@@ -327,7 +327,7 @@ impl ClientMachine {
             return;
         }
         let observed = Observed { position_ms: m.position(now), paused: m.paused, speed: m.speed };
-        let (delivery, last_report) = (m.delivery.clone(), m.last_drift_report_ms);
+        let measured_at = m.drift_at_ms;
         let Some(target) = self.target() else { return };
         let catch_up = self.catch_up();
         self.follow.controller.set_catch_up(catch_up);
@@ -337,14 +337,11 @@ impl ClientMachine {
         // A player left alone is no measure for the room.
         if catch_up != CatchUp::Off
             && target.playing
-            && now.saturating_sub(last_report) >= DRIFT_REPORT_MS
-            && let Some(item_id) = self.loaded_item()
+            && now.saturating_sub(measured_at) >= DRIFT_REPORT_MS
+            && let Some(m) = self.media_mut()
         {
-            if let Some(m) = self.media_mut() {
-                m.last_drift_report_ms = now;
-            }
-            let drift_ms = Some(sppy_sync::difference_ms(observed.position_ms, target.position_ms));
-            self.send(ClientMsg::Progress { item_id, delivery, drift_ms });
+            m.drift_at_ms = now;
+            m.drift_ms = Some(sppy_sync::difference_ms(observed.position_ms, target.position_ms));
         }
         for c in self.follow.controller.update(now, &target, &observed) {
             self.apply_correction(c);
@@ -355,6 +352,10 @@ impl ClientMachine {
         let (op, cmd) = match c {
             Correction::SetSpeed(speed) => (PendingOp::Speed(speed), PlayerCmd::SetSpeed(speed)),
             Correction::Seek { position_ms } => {
+                // It is on its way: what was measured is over before a ping could tell it.
+                if let Some(m) = self.media_mut() {
+                    m.drift_ms = None;
+                }
                 (PendingOp::Seek { target_ms: position_ms }, PlayerCmd::Seek(position_ms))
             }
             Correction::Pause => (PendingOp::Pause(true), PlayerCmd::Pause),

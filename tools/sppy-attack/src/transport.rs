@@ -390,7 +390,7 @@ pub async fn hub_stall(t: &Target, seconds: u64) -> Result<Report> {
     let mut during = Vec::new();
     let mut n = 3;
     while start.elapsed() < Duration::from_secs(seconds) {
-        let _ = send(&mut member, &ClientMsg::Ping { client_time_ms: 0 }).await;
+        let _ = send(&mut member, &ClientMsg::ping(0)).await;
         match echo(&mut member, n).await {
             Some(d) => during.push(d),
             None => break,

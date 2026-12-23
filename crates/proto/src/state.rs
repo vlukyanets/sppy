@@ -285,6 +285,22 @@ pub enum Delivery {
     Local,
 }
 
+/// How the current item arrives at a client and how far from the room it plays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Telemetry {
+    /// The start it is about: the server drops one about another.
+    pub run: RunId,
+    pub delivery: Delivery,
+    /// The download failed, so the item is streamed instead. Said outright: the pings may
+    /// miss that there ever was a download.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub download_failed: bool,
+    /// Player position minus the room position, in ms, measured since the room last
+    /// started, stopped or jumped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgressEntry {
     pub participant_id: ParticipantId,

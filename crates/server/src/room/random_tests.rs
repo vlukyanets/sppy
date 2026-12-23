@@ -86,9 +86,7 @@ fn guest_msg(
     let n = rng.below(100_000);
     match rng.below(6) {
         0..=3 => some_report(rng, r),
-        4 => {
-            ClientMsg::Progress { item_id, delivery: Delivery::Stream, drift_ms: Some(-(n as i64)) }
-        }
+        4 => super::tests::telemetry(r, Delivery::Stream, Some(-(n as i64))),
         _ => ClientMsg::command(7, pick(rng, requests(item_id, target, n))),
     }
 }

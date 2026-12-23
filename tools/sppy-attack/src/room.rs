@@ -44,6 +44,13 @@ pub fn player(run: RunId, player: PlayerReport, ready: bool) -> ClientMsg {
     ClientMsg::Report(sppy_proto::Report { run, player, ready, title: None, duration_ms: None })
 }
 
+/// A ping that says how the item of `run` arrives and how far from the room it plays.
+pub fn arrives(run: RunId, delivery: Delivery, drift_ms: i64) -> ClientMsg {
+    let telemetry =
+        sppy_proto::Telemetry { run, delivery, download_failed: true, drift_ms: Some(drift_ms) };
+    ClientMsg::Ping { client_time_ms: 0, telemetry: Some(telemetry) }
+}
+
 /// A link of our own in the playlist, made current: its item and this start of it, or why
 /// not.
 pub async fn current_link(ws: &mut net::Ws, url: &str) -> Result<(ItemId, RunId)> {
@@ -329,14 +336,10 @@ pub async fn values(t: &Target) -> Result<Report> {
             duration_ms: Some(u64::MAX),
         }),
         player(RunId(u64::MAX), PlayerReport::Stalled, true),
-        ClientMsg::Progress { item_id: item, delivery: Delivery::Stream, drift_ms: Some(i64::MIN) },
-        ClientMsg::Progress {
-            item_id: item,
-            delivery: Delivery::Download { bytes: u64::MAX, total: 0 },
-            drift_ms: Some(i64::MAX),
-        },
+        arrives(run, Delivery::Stream, i64::MIN),
+        arrives(run, Delivery::Download { bytes: u64::MAX, total: 0 }, i64::MAX),
         player(RunId(u64::MAX), PlayerReport::Ended, false),
-        ClientMsg::Ping { client_time_ms: u64::MAX },
+        ClientMsg::ping(u64::MAX),
     ];
     let count = cases.len();
     for msg in &cases {
@@ -596,7 +599,7 @@ pub async fn big_playlist(t: &Target) -> Result<Report> {
     // The stuck one only pings from now on; the watcher reads everything.
     let pinger = tokio::spawn(async move {
         loop {
-            if send(&mut stuck, &ClientMsg::Ping { client_time_ms: 0 }).await.is_err() {
+            if send(&mut stuck, &ClientMsg::ping(0)).await.is_err() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -615,8 +618,8 @@ pub async fn big_playlist(t: &Target) -> Result<Report> {
         |limited: usize, gone: bool| gone && (limited > 0 || start.elapsed().as_secs() >= 10);
     while start.elapsed() < Duration::from_secs(40) && !enough(limited, stuck_gone.is_some()) {
         // These two read; without pings the server would take them for gone.
-        send(&mut filler, &ClientMsg::Ping { client_time_ms: 0 }).await?;
-        send(&mut watcher, &ClientMsg::Ping { client_time_ms: 0 }).await?;
+        send(&mut filler, &ClientMsg::ping(0)).await?;
+        send(&mut watcher, &ClientMsg::ping(0)).await?;
         // Several at once, faster than anyone drags items.
         for _ in 0..5 {
             req += 1;

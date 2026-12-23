@@ -57,13 +57,7 @@ fn cancels(effects: &[Effect]) -> Vec<FileId> {
 }
 
 fn progress(effects: &[Effect]) -> Vec<Delivery> {
-    sent(effects)
-        .into_iter()
-        .filter_map(|m| match m {
-            ClientMsg::Progress { delivery, .. } => Some(delivery),
-            _ => None,
-        })
-        .collect()
+    telemetry(effects).into_iter().flatten().map(|t| t.delivery).collect()
 }
 
 fn found(h: &mut Harness, id: u64, located: Located) -> Vec<Effect> {

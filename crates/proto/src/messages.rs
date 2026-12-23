@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
-use crate::ids::{ItemId, ParticipantId, ReqId};
+use crate::ids::{ParticipantId, ReqId};
 use crate::library::{FolderAdding, LibraryNode, MediaFolder};
 use crate::notice::NoticeAction;
-use crate::state::{ChatMessage, Delivery, Item, PlaybackState, ProgressEntry, Report, RoomState};
+use crate::state::{ChatMessage, Item, PlaybackState, ProgressEntry, Report, RoomState, Telemetry};
 
 /// How a client authenticates in `Hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,21 +24,17 @@ pub enum ClientMsg {
         auth: Auth,
         nickname: String,
     },
+    /// Asks for the time, and tells how the item arrives if there is news of it since the
+    /// last ping.
     Ping {
         client_time_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        telemetry: Option<Telemetry>,
     },
     Bye,
     /// What my player is doing and whether I am ready, whenever that changes. The last one
     /// counts: the server may apply it a little later, but never drops it for one before it.
     Report(Report),
-    /// At most once per second: how the item arrives and, while playing, the drift.
-    Progress {
-        item_id: ItemId,
-        delivery: Delivery,
-        /// Player position minus the room position, in ms.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        drift_ms: Option<i64>,
-    },
     Chat {
         text: String,
     },
@@ -52,6 +48,11 @@ pub enum ClientMsg {
 impl ClientMsg {
     pub fn command(req_id: ReqId, action: Action) -> ClientMsg {
         ClientMsg::Command { req_id, action }
+    }
+
+    /// A ping with no news of the item.
+    pub fn ping(client_time_ms: u64) -> ClientMsg {
+        ClientMsg::Ping { client_time_ms, telemetry: None }
     }
 }
 

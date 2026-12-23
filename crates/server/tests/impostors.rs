@@ -92,10 +92,14 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
             title: Some("x".repeat(100_000)),
             duration_ms: Some(u64::MAX),
         }),
-        ClientMsg::Progress {
-            item_id: ItemId(1),
-            delivery: Delivery::Download { bytes: u64::MAX, total: 0 },
-            drift_ms: Some(i64::MIN),
+        ClientMsg::Ping {
+            client_time_ms: u64::MAX,
+            telemetry: Some(Telemetry {
+                run: RunId(1),
+                delivery: Delivery::Download { bytes: u64::MAX, total: 0 },
+                download_failed: true,
+                drift_ms: Some(i64::MIN),
+            }),
         },
         report(RunId(u64::MAX), PlayerReport::Ended),
         ClientMsg::Chat { text: "x".repeat(100_000) },
@@ -130,7 +134,7 @@ async fn other_versions_and_impostors_do_not_affect_the_room() {
     assert!(rest.contains(&ServerMsg::Closing { reason: CloseReason::ProtocolError }));
 
     // The host is still in charge and the room still works.
-    host.send(ClientMsg::Ping { client_time_ms: 7 }).await;
+    host.send(ClientMsg::ping(7)).await;
     host.recv_until(|m| matches!(m, ServerMsg::Pong { client_time_ms: 7, .. })).await;
     host.send(ClientMsg::command(100, Action::SetSpeed { speed: 1.5 })).await;
     host.recv_until(|m| matches!(m, ServerMsg::Playback(p) if p.speed == 1.5)).await;

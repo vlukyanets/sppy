@@ -3,7 +3,9 @@
 mod support;
 
 use sppy_client_machine::api::{UiCommand, UndoSeek};
-use sppy_client_machine::io::{Effect, Input, Located, MachineSettings, PlayerInput, Purpose};
+use sppy_client_machine::io::{
+    ConnInput, Effect, Input, Located, MachineSettings, PlayerInput, Purpose,
+};
 use sppy_player_types::{PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use sppy_sync::CatchUp;
@@ -222,20 +224,40 @@ fn an_unanswered_request_stops_holding_the_player_after_two_seconds() {
     assert!(player_cmds(&h.later(200).input(Input::Tick)).contains(&PlayerCmd::Play));
 }
 
+fn drifts(effects: &[Effect]) -> Vec<i64> {
+    telemetry(effects).into_iter().flatten().filter_map(|t| t.drift_ms).collect()
+}
+
 #[test]
 fn drift_is_reported_at_most_once_a_second() {
     let mut h = in_step();
-    let drifts = |effects: &[Effect]| {
-        sent(effects)
-            .iter()
-            .filter(|m| matches!(m, ClientMsg::Progress { drift_ms: Some(_), .. }))
-            .count()
-    };
     let mut n = 0;
-    for _ in 0..8 {
-        n += drifts(&report(&mut h, 250, 0));
+    for i in 0..8 {
+        n += drifts(&report(&mut h, 250, i)).len();
     }
     assert_eq!(n, 2);
+}
+
+/// The server would take it for a lag behind the new position and take the room back.
+#[test]
+fn a_drift_measured_before_a_jump_is_not_told_after_it() {
+    let mut h = in_step();
+    assert_eq!(drifts(&report(&mut h, 1_500, 40)).len(), 1);
+    let jump = h.msg(ServerMsg::Playback(playback(Some(1), 30_000, h.now, false)));
+    let told = telemetry(&jump);
+    assert_eq!(told.len(), 1, "{jump:?}");
+    assert_eq!(told[0].as_ref().map(|t| t.drift_ms), Some(None));
+}
+
+#[test]
+fn a_new_connection_is_told_how_the_item_arrives() {
+    let mut h = in_step();
+    h.conn(ConnInput::Disconnected { reason: "x".into() });
+    assert_eq!(telemetry(&report(&mut h, 1_500, 0)), [], "nobody to tell");
+    let back = welcome(vec![file_item(1, Some(fp(1)))], playback(Some(1), 0, 1_000, false));
+    let effects = h.conn(ConnInput::Connected { welcome: back, resumed: true });
+    let told: Vec<_> = telemetry(&effects).into_iter().flatten().map(|t| t.delivery).collect();
+    assert_eq!(told, [Delivery::Local]);
 }
 
 #[test]

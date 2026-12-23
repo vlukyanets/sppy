@@ -1,11 +1,13 @@
 //! What the room is told about my player. It is worked out from the state after every
 //! input and sent when it differs from the last one sent: nothing else has to remember to
-//! tell the room anything.
+//! tell the room anything. How the item arrives travels with the pings instead: it changes
+//! all the time, and only its last value matters.
 
-use sppy_proto::{ClientMsg, PlayerReport, Report, Right, RunId, Source};
+use sppy_proto::{ClientMsg, Delivery, PlayerReport, Report, Right, RunId, Source, Telemetry};
 
 use crate::ClientMachine;
 use crate::api::ConnState;
+use crate::io::Effect;
 use crate::item::{Media, Phase, Reserve};
 use crate::player::PlayerState;
 
@@ -17,6 +19,8 @@ pub(crate) struct Reports {
     pub ready: bool,
     /// The last one sent on this connection.
     last: Option<Report>,
+    /// What the pings were last given to tell.
+    last_telemetry: Option<Telemetry>,
 }
 
 impl Media {
@@ -41,8 +45,13 @@ impl ClientMachine {
         self.reports_on_playback();
     }
 
-    /// In a new run nobody is ready, and nobody has reached the end.
+    /// In a new run nobody is ready, and nobody has reached the end. In any case the room
+    /// forgot the drifts it knew: measured against the position before, they mean nothing.
     pub(crate) fn reports_on_playback(&mut self) {
+        self.reports.last_telemetry = None;
+        if let Some(m) = self.media_mut() {
+            m.drift_ms = None;
+        }
         let run = self.conn.playback.as_ref().map(|p| p.run);
         if self.reports.run == run {
             return;
@@ -90,11 +99,32 @@ impl ClientMachine {
         Some(report)
     }
 
+    /// How the current item arrives; `None` until that is known.
+    fn telemetry(&self) -> Option<Telemetry> {
+        let playback = self.conn.playback.as_ref()?;
+        let current = self.items.current.as_ref().filter(|c| Some(c.id) == playback.item_id)?;
+        let (delivery, drift_ms) = match &current.phase {
+            Phase::Downloading { bytes, total } => {
+                (Delivery::Download { bytes: *bytes, total: *total }, None)
+            }
+            Phase::Loading(m) | Phase::Loaded(m) => (m.delivery.clone(), m.drift_ms),
+            _ => return None,
+        };
+        let download_failed =
+            delivery == Delivery::Stream && self.items.stream_fallback.contains(&current.id);
+        Some(Telemetry { run: playback.run, delivery, download_failed, drift_ms })
+    }
+
     /// After every input: tell the room, if there is anything new to tell.
     pub(crate) fn flush_report(&mut self) {
         // What is said while the connection is down would be about the past once it is back.
         if self.conn.state != ConnState::Connected {
             return;
+        }
+        let telemetry = self.telemetry();
+        if self.reports.last_telemetry != telemetry {
+            self.reports.last_telemetry = telemetry.clone();
+            self.out.push(Effect::Telemetry(telemetry));
         }
         let Some(report) = self.report() else { return };
         if self.reports.last.as_ref() != Some(&report) {

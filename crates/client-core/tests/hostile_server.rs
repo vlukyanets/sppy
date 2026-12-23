@@ -43,7 +43,7 @@ async fn session(mut ws: WebSocket, fake: Fake) {
     }
     while let Some(Ok(m)) = ws.recv().await {
         if let Message::Text(t) = m
-            && let Ok(ClientMsg::Ping { client_time_ms }) = decode_client(t.as_str())
+            && let Ok(ClientMsg::Ping { client_time_ms, .. }) = decode_client(t.as_str())
         {
             fake.pings.fetch_add(1, Ordering::SeqCst);
             let server_time_ms = fake.pong_ms.load(Ordering::SeqCst);

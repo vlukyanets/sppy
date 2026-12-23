@@ -33,6 +33,21 @@ pub(super) fn participant(room: &Room, pid: ParticipantId) -> Option<Participant
     room.state().participants.into_iter().find(|p| p.id == pid)
 }
 
+/// A ping that tells how the item of the current run arrives.
+pub(super) fn telemetry(r: &Room, delivery: Delivery, drift_ms: Option<i64>) -> ClientMsg {
+    let run = r.playback().run;
+    let telemetry = Some(Telemetry { run, delivery, download_failed: false, drift_ms });
+    ClientMsg::Ping { client_time_ms: 0, telemetry }
+}
+
+/// The same, streamed because the download failed.
+fn fell_back(r: &Room) -> ClientMsg {
+    let run = r.playback().run;
+    let telemetry =
+        Telemetry { run, delivery: Delivery::Stream, download_failed: true, drift_ms: None };
+    ClientMsg::Ping { client_time_ms: 0, telemetry: Some(telemetry) }
+}
+
 mod participants {
     use super::*;
 
@@ -1376,20 +1391,8 @@ mod status {
     #[test]
     fn progress_batched_once_per_second() {
         let (mut r, h, g) = playing_room();
-        r.command(
-            100,
-            h,
-            ClientMsg::Progress { item_id: ItemId(1), delivery: Delivery::Stream, drift_ms: None },
-        );
-        r.command(
-            200,
-            g,
-            ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Download { bytes: 1, total: 10 },
-                drift_ms: None,
-            },
-        );
+        r.command(100, h, telemetry(&r, Delivery::Stream, None));
+        r.command(200, g, telemetry(&r, Delivery::Download { bytes: 1, total: 10 }, None));
         let batch = |effects: &[Effect]| {
             effects.iter().find_map(|e| match e {
                 Effect::Broadcast { msg: ServerMsg::ProgressBatch { entries } } => {
@@ -1400,37 +1403,30 @@ mod status {
         };
         let first = batch(&r.tick(1000)).expect("first batch");
         assert_eq!(first.len(), 2);
-        r.command(
-            1100,
-            g,
-            ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Download { bytes: 5, total: 10 },
-                drift_ms: None,
-            },
-        );
+        r.command(1100, g, telemetry(&r, Delivery::Download { bytes: 5, total: 10 }, None));
         assert!(batch(&r.tick(1500)).is_none(), "not within 1 s");
         assert!(batch(&r.tick(2000)).is_some());
         assert!(batch(&r.tick(3500)).is_none(), "nothing dirty");
     }
 
     #[test]
+    fn telemetry_of_another_run_is_dropped() {
+        let (mut r, h, g) = playing_room();
+        let late = telemetry(&r, Delivery::Stream, Some(-20_000));
+        r.command(100, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(1) }));
+        r.command(200, g, late);
+        let told = r
+            .tick(2_000)
+            .into_iter()
+            .any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::ProgressBatch { .. } }));
+        assert!(!told, "it was about the start before this one");
+    }
+
+    #[test]
     fn delivery_fallback_notice() {
         let (mut r, _, g) = playing_room();
-        r.command(
-            0,
-            g,
-            ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Download { bytes: 1, total: 10 },
-                drift_ms: None,
-            },
-        );
-        let effects = r.command(
-            0,
-            g,
-            ClientMsg::Progress { item_id: ItemId(1), delivery: Delivery::Stream, drift_ms: None },
-        );
+        // No ping told of the download itself: it failed too soon.
+        let effects = r.command(0, g, fell_back(&r));
         assert!(
             has_notice(&effects, |a| *a == NoticeAction::DeliveryFellBack { participant_id: g })
         );
@@ -1683,15 +1679,7 @@ mod v2 {
     #[test]
     fn progress_carries_drift() {
         let (mut r, h, _) = waiting_room();
-        r.command(
-            0,
-            h,
-            ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Local,
-                drift_ms: Some(-42),
-            },
-        );
+        r.command(0, h, telemetry(&r, Delivery::Local, Some(-42)));
         let effects = r.tick(2_000);
         let entries = effects
             .iter()
@@ -1727,11 +1715,7 @@ mod v2 {
         for change in changes {
             let (mut r, h, _) = waiting_room();
             r.command(0, h, ClientMsg::command(2, Action::StartWithoutWaiting));
-            let drift = ClientMsg::Progress {
-                item_id: ItemId(1),
-                delivery: Delivery::Local,
-                drift_ms: Some(169),
-            };
+            let drift = telemetry(&r, Delivery::Local, Some(169));
             r.command(0, h, drift);
             assert_eq!(progress_batch(&r.tick(2_000)).unwrap()[0].drift_ms, Some(169));
             r.command(3_000, h, change());
@@ -2127,11 +2111,7 @@ mod lag_policy {
     }
 
     fn drift(r: &mut Room, now: u64, pid: ParticipantId, ms: i64) {
-        let msg = ClientMsg::Progress {
-            item_id: ItemId(1),
-            delivery: Delivery::Stream,
-            drift_ms: Some(ms),
-        };
+        let msg = telemetry(r, Delivery::Stream, Some(ms));
         r.command(now, pid, msg);
     }
 
@@ -2962,8 +2942,8 @@ mod one_against_all {
         let (mut r, _, g) = both_play_a_link();
         let mut told = 0;
         for now in 0..50 {
-            for delivery in [Delivery::Download { bytes: 0, total: 1 }, Delivery::Stream] {
-                let msg = ClientMsg::Progress { item_id: ItemId(1), delivery, drift_ms: None };
+            let download = telemetry(&r, Delivery::Download { bytes: 0, total: 1 }, None);
+            for msg in [download, fell_back(&r)] {
                 told += r.command(now, g, msg).len();
             }
         }

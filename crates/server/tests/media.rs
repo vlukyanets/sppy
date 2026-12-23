@@ -329,7 +329,7 @@ async fn a_comeback_does_not_end_a_download_under_way() {
     let back = Auth::Resume { session_token: w.session_token.clone() };
     let (mut new, _) = TestClient::join(server.local_addr, back, "g").await;
     // Speaking with the new token ends the old one.
-    new.send(ClientMsg::Ping { client_time_ms: 0 }).await;
+    new.send(ClientMsg::ping(0)).await;
     new.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await;
     let refused = https().get(&url).bearer_auth(&w.session_token).send().await.unwrap();
     assert_eq!(refused.status(), 401);
