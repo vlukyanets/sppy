@@ -122,6 +122,11 @@ impl ClientMachine {
         self.follow.held_seek = None;
     }
 
+    /// A seek held back was one in the run before.
+    pub(crate) fn follow_on_new_run(&mut self) {
+        self.follow.held_seek = None;
+    }
+
     /// Before an event that starts, stops or changes how the player moves, take its
     /// position as it is: before the item's own handling of the event.
     pub(crate) fn follow_before_event(&mut self, ev: &PlayerEvent) {

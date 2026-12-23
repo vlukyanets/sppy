@@ -59,6 +59,7 @@ impl ClientMachine {
         }
         self.reports.run = run;
         self.reports.ready = false;
+        self.follow_on_new_run();
         if let Some(m) = self.media_mut() {
             m.ended_before = true;
         }

@@ -82,7 +82,16 @@ impl ClientMachine {
     pub(crate) fn request(&mut self, action: Action) -> ReqId {
         self.conn.next_req += 1;
         let req = self.conn.next_req;
-        self.send(ClientMsg::command(req, action));
+        // A position is one in the item as it plays now: should another start before the
+        // server reads this, it must not be taken there.
+        let has_position = matches!(
+            action,
+            Action::Seek { .. }
+                | Action::Play { position_ms: Some(_) }
+                | Action::Pause { position_ms: Some(_) }
+        );
+        let run = self.conn.playback.as_ref().map(|p| p.run).filter(|_| has_position);
+        self.send(ClientMsg::Command { req_id: req, run, action });
         req
     }
 

@@ -1,0 +1,13 @@
+---
+source: crates/proto/tests/golden.rs
+expression: msg
+---
+{
+  "type": "Command",
+  "req_id": 2,
+  "run": 5,
+  "action": {
+    "kind": "Pause",
+    "position_ms": 1000
+  }
+}

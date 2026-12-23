@@ -253,6 +253,7 @@ pub fn denied_text(code: &sppy_proto::ErrorCode) -> String {
     match code {
         ErrorCode::NotPermitted => NO_PERMISSION.to_owned(),
         ErrorCode::NotHost => "Only the host can do that".to_owned(),
+        ErrorCode::RunOver => "Another item started in the meantime. Try again".to_owned(),
         ErrorCode::MediaFolder { problem } => folder_problem_text(*problem).to_owned(),
         ErrorCode::TooManyRequests => "Too many changes at once: wait a moment".to_owned(),
         ErrorCode::PlaylistFull { max_items } => {
@@ -321,6 +322,14 @@ mod tests {
             assert!(text.contains(&format!("this app v{PROTOCOL_VERSION}")), "{text}");
             assert!(text.ends_with('.'), "a sentence: {text}");
         }
+    }
+
+    #[test]
+    fn a_request_about_the_item_before_says_what_to_do() {
+        assert_eq!(
+            denied_text(&ErrorCode::RunOver),
+            "Another item started in the meantime. Try again"
+        );
     }
 
     #[test]

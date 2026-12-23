@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
-use crate::ids::{ParticipantId, ReqId};
+use crate::ids::{ParticipantId, ReqId, RunId};
 use crate::library::{FolderAdding, LibraryNode, MediaFolder};
 use crate::notice::NoticeAction;
 use crate::state::{ChatMessage, Item, PlaybackState, ProgressEntry, Report, RoomState, Telemetry};
@@ -41,13 +41,22 @@ pub enum ClientMsg {
     /// A request the server answers: with the change it makes, or with `Denied`.
     Command {
         req_id: ReqId,
+        /// The start of an item it is about, if it is about one: a position in the item
+        /// before means nothing in the next. The server refuses it once that run is over.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<RunId>,
         action: Action,
     },
 }
 
 impl ClientMsg {
     pub fn command(req_id: ReqId, action: Action) -> ClientMsg {
-        ClientMsg::Command { req_id, action }
+        ClientMsg::Command { req_id, run: None, action }
+    }
+
+    /// A command that means something only while `run` lasts.
+    pub fn command_in(run: RunId, req_id: ReqId, action: Action) -> ClientMsg {
+        ClientMsg::Command { req_id, run: Some(run), action }
     }
 
     /// A ping with no news of the item.
@@ -83,6 +92,8 @@ pub enum ErrorCode {
     },
     /// Too many changes in a short time: try again in a moment.
     TooManyRequests,
+    /// The command was about a start of an item that is over.
+    RunOver,
     /// A media folder change was refused.
     MediaFolder {
         problem: MediaFolderProblem,

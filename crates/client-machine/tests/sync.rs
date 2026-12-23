@@ -129,7 +129,7 @@ fn a_user_pause_goes_to_the_room_with_the_room_position() {
     let effects = h.event(PlayerEvent::Pause(true));
     assert_eq!(
         room_requests(&effects),
-        [ClientMsg::command(1, Action::Pause { position_ms: Some(7_000) })]
+        [ClientMsg::command_in(RunId(1), 1, Action::Pause { position_ms: Some(7_000) })]
     );
 }
 
@@ -149,7 +149,7 @@ fn a_seek_by_the_user_goes_to_the_room() {
     let effects = h.event(PlayerEvent::Seeked { position_ms: 60_000 });
     assert_eq!(
         room_requests(&effects),
-        [ClientMsg::command(1, Action::Seek { position_ms: 60_000 })]
+        [ClientMsg::command_in(RunId(1), 1, Action::Seek { position_ms: 60_000 })]
     );
 }
 
@@ -160,9 +160,9 @@ fn a_held_seek_key_reaches_the_room_four_times_a_second() {
     asked.extend(room_requests(&h.ui(UiCommand::Seek(10_000))));
     asked.extend(room_requests(&h.later(50).ui(UiCommand::Seek(11_000))));
     asked.extend(room_requests(&h.later(50).ui(UiCommand::Seek(12_000))));
-    assert_eq!(asked, [ClientMsg::command(1, Action::Seek { position_ms: 10_000 })]);
+    assert_eq!(asked, [ClientMsg::command_in(RunId(1), 1, Action::Seek { position_ms: 10_000 })]);
     let later = room_requests(&h.later(200).input(Input::Tick));
-    assert_eq!(later, [ClientMsg::command(2, Action::Seek { position_ms: 12_000 })]);
+    assert_eq!(later, [ClientMsg::command_in(RunId(1), 2, Action::Seek { position_ms: 12_000 })]);
 }
 
 #[test]
@@ -180,13 +180,13 @@ fn resuming_does_not_jump_ahead_by_the_pause() {
     let pause = h.event(PlayerEvent::Pause(true));
     assert_eq!(
         room_requests(&pause),
-        [ClientMsg::command(1, Action::Pause { position_ms: Some(4_000) })]
+        [ClientMsg::command_in(RunId(1), 1, Action::Pause { position_ms: Some(4_000) })]
     );
     h.later(10_000);
     let play = h.event(PlayerEvent::Pause(false));
     assert_eq!(
         room_requests(&play),
-        [ClientMsg::command(2, Action::Play { position_ms: Some(4_000) })]
+        [ClientMsg::command_in(RunId(1), 2, Action::Play { position_ms: Some(4_000) })]
     );
 }
 
@@ -285,7 +285,7 @@ fn my_own_undo_is_not_offered_back() {
     let effects = h.ui(UiCommand::UndoSeek);
     assert_eq!(
         room_requests(&effects),
-        [ClientMsg::command(1, Action::Seek { position_ms: 5_000 })]
+        [ClientMsg::command_in(RunId(1), 1, Action::Seek { position_ms: 5_000 })]
     );
     h.msg(ServerMsg::Event(Event::Notice {
         actor: Some(ME),
@@ -675,4 +675,26 @@ fn a_player_still_at_the_end_has_not_ended_in_a_run_that_starts_over() {
     effects.extend(h.later(250).input(Input::Tick));
     effects.extend(h.event(PlayerEvent::Seeked { position_ms: 0 }));
     assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+/// The same item starts again before a held seek had its turn: it was about the start before.
+#[test]
+fn a_held_seek_is_dropped_when_the_item_starts_again() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    h.event(PlayerEvent::Seeked { position_ms: 60_000 });
+    h.later(50).event(PlayerEvent::Seeked { position_ms: 70_000 });
+    let again = PlaybackState { run: RunId(9), ..playback(Some(1), 0, h.now, false) };
+    h.msg(ServerMsg::Playback(again));
+    assert_eq!(room_requests(&h.later(500).input(Input::Tick)), []);
+}
+
+/// Pause in the window has no position: it is as good for the next item.
+#[test]
+fn only_a_request_with_a_position_is_about_a_run() {
+    let mut h = in_step();
+    let pause = ClientMsg::command(1, Action::Pause { position_ms: None });
+    assert_eq!(room_requests(&h.ui(UiCommand::Pause)), [pause]);
+    let seek = ClientMsg::command_in(RunId(1), 2, Action::Seek { position_ms: 5_000 });
+    assert_eq!(room_requests(&h.ui(UiCommand::Seek(5_000))), [seek]);
 }
