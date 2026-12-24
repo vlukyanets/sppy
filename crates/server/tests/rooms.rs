@@ -312,8 +312,10 @@ async fn a_room_added_while_the_server_runs_can_play_the_library() {
     };
     let server = start_server(dir.path(), config).await;
     let file_id = server.file_id(media.path(), std::path::Path::new("Movie.mkv"));
-    // Nor may a scan still under way bring it later.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // Once the scan is over it brings nothing any more.
+    let main = Auth::Invite { token: server.invite_token() };
+    let (mut c, _) = TestClient::join(server.local_addr, main, "main").await;
+    c.recv_until(|m| matches!(m, ServerMsg::Library { roots } if roots.iter().any(|r| format!("{r:?}").contains("Movie.mkv")))).await;
     let late = rooms::add(dir.path(), "late").unwrap();
     let (mut c, _) = TestClient::join(server.local_addr, host(&late), "ann").await;
     let sources = vec![Source::File { file_id }];
