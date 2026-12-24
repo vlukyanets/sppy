@@ -30,8 +30,8 @@ const SAY_WHY_EVERY_MS: u64 = 2000;
 /// A player this far past the end of its copy shows that it is not the end: a live stream
 /// grows after it was opened.
 const PAST_THE_END_MS: u64 = 1000;
-/// Once it and the room are this far past it, the room is no longer told that length: it
-/// would take the item for over (10 s past it).
+/// Once the room is this far past it, and my player past it as well, the room is no longer
+/// told that length: it would take the item for over (10 s past it).
 const NO_LENGTH_MS: u64 = 5000;
 
 #[derive(Debug)]
@@ -393,7 +393,10 @@ impl ClientMachine {
         }
         let room_ms = pb.expected_position_ms(now_server);
         if let Some(m) = self.media_mut()
-            && m.duration_ms.is_some_and(|d| m.pos_ms.min(room_ms) >= d + NO_LENGTH_MS)
+            && m.duration_ms.is_some_and(|d| {
+                room_ms >= d.saturating_add(NO_LENGTH_MS)
+                    && m.pos_ms > d.saturating_add(PAST_THE_END_MS)
+            })
         {
             m.duration_ms = None;
         }

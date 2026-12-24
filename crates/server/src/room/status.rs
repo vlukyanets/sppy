@@ -68,7 +68,8 @@ impl Room {
             effects.extend(self.set_player(now_ms, pid, player.clone()));
         }
         if player.is_ready() {
-            self.tell_of_item(now_ms, pid, title, duration_ms);
+            let plays = player == PlayerReport::Ready;
+            self.tell_of_item(now_ms, pid, plays, title, duration_ms);
         }
         if player_changed
             && let PlayerReport::Failed { .. } = player
@@ -118,11 +119,13 @@ impl Room {
     }
 
     /// What `pid`'s player calls the current item, and how long it finds it: `None` if it
-    /// does not know, or has played on past the length it told before.
+    /// does not know, or has played on past the length it told before. `plays`: it is not
+    /// at the end.
     fn tell_of_item(
         &mut self,
         now_ms: u64,
         pid: ParticipantId,
+        plays: bool,
         title: Option<String>,
         duration_ms: Option<u64>,
     ) {
@@ -147,6 +150,7 @@ impl Room {
         // was then. A player no longer tells a length it has played past; one it finds
         // when the room is past that already is no length either.
         let endless = !server_knows
+            && plays
             && duration_ms.is_none()
             && item
                 .duration_ms

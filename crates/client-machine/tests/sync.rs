@@ -693,6 +693,20 @@ fn a_length_my_player_plays_past_is_no_longer_told() {
     assert_eq!(reports(&effects).last().map(|r| r.duration_ms), Some(None), "after 610 s of 600");
 }
 
+/// The room goes on to the next item 10 s past the length it knows.
+#[test]
+fn a_length_my_player_plays_past_is_withdrawn_in_time_behind_the_room_too() {
+    let mut h = loaded(MachineSettings { offset_ms: -6_000, ..settings() });
+    let mut effects = Vec::new();
+    for i in 0..1_216 {
+        if i == 13 {
+            h.event(PlayerEvent::Pause(false));
+        }
+        effects.extend(report(&mut h, 500, 6_000));
+    }
+    assert_eq!(reports(&effects).last().map(|r| r.duration_ms), Some(None), "after 608 s of 600");
+}
+
 /// A player may stand at the end of a copy that is a little longer than it says, or be
 /// ahead of the room.
 #[test]

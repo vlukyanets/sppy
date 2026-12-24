@@ -1259,6 +1259,16 @@ mod status {
         assert_ne!(at_after_a_minute(&mut r, 20_000), first);
     }
 
+    /// Whoever is at the end does not play on: the length may well be right.
+    #[test]
+    fn a_player_that_ended_and_knows_no_length_does_not_take_it_away() {
+        let (mut r, _, g) = window_of_30_s();
+        let first = r.playback().item_id;
+        status(&mut r, 33_000, g, 1, PlayerReport::Ended);
+        assert_eq!(r.playlist()[0].duration_ms, Some(30_000));
+        assert_ne!(at_after_a_minute(&mut r, 33_000), first);
+    }
+
     #[test]
     fn a_guest_without_control_does_not_take_an_items_length_away() {
         let (mut r, h, g) = window_of_30_s();
