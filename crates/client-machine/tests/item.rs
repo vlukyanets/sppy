@@ -10,7 +10,7 @@ use sppy_client_machine::io::{
     ConnInput, DownloadInput, Effect, Input, LocateRequest, Located, PlayerInput, Priority, Purpose,
 };
 use sppy_client_machine::media::{companion_url, file_url, subtitle_url};
-use sppy_player_types::{MediaSource, PlayerCmd};
+use sppy_player_types::{MediaSource, PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use support::*;
 
@@ -526,6 +526,64 @@ fn a_resume_keeps_a_running_download() {
         [PlayerReport::Loading],
         "the new participant learns where I am"
     );
+}
+
+const FAILED: &str = "VLC could not open the media";
+
+fn failure() -> PlayerEvent {
+    PlayerEvent::LoadFailed { message: FAILED.into() }
+}
+
+/// Streams the room's item, already open; then the server goes away.
+fn stream_cut_off() -> Harness {
+    let mut h = streaming();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    assert_eq!(loads(&found(&mut h, 1, Located::default())).len(), 1);
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    h.later(5_000).conn(ConnInput::Disconnected { reason: "reset".into() });
+    h
+}
+
+fn back(h: &mut Harness) -> Vec<Effect> {
+    h.later(3_000).conn(ConnInput::Connected {
+        welcome: welcome(vec![file_item(1, Some(fp(1)))], playback(Some(1), 0, 0, false)),
+        resumed: true,
+    })
+}
+
+#[test]
+fn a_stream_that_broke_with_the_connection_is_opened_again_once_it_is_back() {
+    let mut h = stream_cut_off();
+    h.later(1_500).event(failure());
+    assert_eq!(locates(&back(&mut h)).len(), 1);
+    assert_eq!(loads(&found(&mut h, 1, Located::default())).len(), 1);
+}
+
+/// The player tries for a while, and may give up only after I am back.
+#[test]
+fn a_stream_that_breaks_right_after_the_connection_is_back_is_opened_again_once() {
+    let mut h = stream_cut_off();
+    back(&mut h);
+    let effects = h.later(1_000).event(failure());
+    assert_eq!((locates(&effects).len(), emitted(&effects).len()), (1, 0), "{effects:?}");
+    assert_eq!(loads(&found(&mut h, 1, Located::default())).len(), 1);
+    let effects = h.later(1_500).event(failure());
+    assert_eq!(locates(&effects), []);
+    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: FAILED.into() }]);
+}
+
+#[test]
+fn a_link_i_skipped_stays_skipped_when_the_connection_is_back() {
+    let mut h = preload();
+    let link = url_item(1, "https://video.test/1", OTHER);
+    playing(&mut h, vec![link.clone()]);
+    h.ui(UiCommand::SkipLink(ItemId(1)));
+    h.conn(ConnInput::Disconnected { reason: "reset".into() });
+    h.conn(ConnInput::Connected {
+        welcome: welcome(vec![link], playback(Some(1), 0, 0, false)),
+        resumed: true,
+    });
+    assert!(h.snap().link_question.is_none());
 }
 
 #[test]
