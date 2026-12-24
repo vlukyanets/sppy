@@ -236,7 +236,12 @@ fn mp4<R: Read + Seek>(r: &mut R, len: u64) -> Option<u64> {
         _ => return None,
     };
     let unknown = duration == 0 || duration == u64::from(u32::MAX) || duration == u64::MAX;
-    let duration = if unknown { fragmented(r, moov, moov_end)? } else { duration };
+    let duration = match find_box(r, moov, moov_end, b"mvex") {
+        // Fragments follow: `mvhd` may tell the length of what came before them only.
+        Some((mvex, mvex_end)) => fragmented(r, mvex, mvex_end)?,
+        None if unknown => return None,
+        None => duration,
+    };
     if timescale == 0 {
         return None;
     }
@@ -245,8 +250,7 @@ fn mp4<R: Read + Seek>(r: &mut R, len: u64) -> Option<u64> {
 }
 
 /// Fragmented MP4: `moov/mvex/mehd` holds the whole duration (in the movie timescale).
-fn fragmented<R: Read + Seek>(r: &mut R, moov: u64, moov_end: u64) -> Option<u64> {
-    let (mvex, mvex_end) = find_box(r, moov, moov_end, b"mvex")?;
+fn fragmented<R: Read + Seek>(r: &mut R, mvex: u64, mvex_end: u64) -> Option<u64> {
     let (mehd, mehd_end) = find_box(r, mvex, mvex_end, b"mehd")?;
     let body = read_body(r, mehd, mehd_end - mehd)?;
     match *body.first()? {
@@ -672,6 +676,12 @@ mod tests {
         let mehd = mp4_box(b"mehd", &[[0u8; 4].as_slice(), &45_000u32.to_be_bytes()].concat());
         let moov = [mvhd_v0(1000, 0), mp4_box(b"mvex", &mehd)].concat();
         assert_eq!(parse(&[ftyp(), mp4_box(b"moov", &moov)].concat()), Some(45_000));
+        // Written while recording: `mvhd` tells the length of the first fragment only.
+        let first_only = [mvhd_v0(1000, 2_000), mp4_box(b"mvex", &mehd)].concat();
+        assert_eq!(parse(&[ftyp(), mp4_box(b"moov", &first_only)].concat()), Some(45_000));
+        let trex = mp4_box(b"trex", &[0; 24]);
+        let first_only = [mvhd_v0(1000, 2_000), mp4_box(b"mvex", &trex)].concat();
+        assert_eq!(parse(&[ftyp(), mp4_box(b"moov", &first_only)].concat()), None);
         let no_mehd = [ftyp(), mp4_box(b"moov", &mvhd_v0(1000, 0))].concat();
         assert_eq!(parse(&no_mehd), None);
     }
