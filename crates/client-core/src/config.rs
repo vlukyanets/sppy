@@ -350,11 +350,13 @@ impl ClientConfig {
     }
 }
 
+/// Copies of unreadable config files that are kept beside it.
+const MAX_KEPT: usize = 20;
+
 /// Copy the file to `<name>.bad` beside it, or to `.bad2` and so on if there is another one.
 fn keep_beside(path: &Path) -> std::io::Result<PathBuf> {
     let content = std::fs::read(path)?;
-    let mut n = 1;
-    loop {
+    for n in 1..=MAX_KEPT {
         let mut name = path.as_os_str().to_owned();
         name.push(if n == 1 { ".bad".into() } else { format!(".bad{n}") });
         let copy = PathBuf::from(name);
@@ -365,10 +367,11 @@ fn keep_beside(path: &Path) -> std::io::Result<PathBuf> {
                 std::fs::copy(path, &copy)?;
                 return Ok(copy);
             }
-            Ok(_) => n += 1,
-            Err(e) => return Err(e),
+            // Another file, or something that cannot even be read.
+            Ok(_) | Err(_) => {}
         }
     }
+    Err(std::io::Error::other(format!("there are {MAX_KEPT} older copies already")))
 }
 
 /// Remove the values equal to `defaults`, descending into tables; emptied tables go too.
@@ -767,5 +770,28 @@ colour = "red"
 
         std::fs::write(&path, "nickname = \"Jack\"").unwrap();
         assert_eq!(ClientConfig::load_or_keep(&path).1, None);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_read_does_not_stop_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.toml");
+        std::fs::write(&path, "nickname = 5").unwrap();
+        std::fs::create_dir(dir.path().join("client.toml.bad")).unwrap();
+        let copy = keep_beside(&path).unwrap();
+        assert_eq!(copy, dir.path().join("client.toml.bad2"));
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "nickname = 5");
+    }
+
+    #[test]
+    fn the_copies_are_not_without_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.toml");
+        for i in 0..2 * MAX_KEPT {
+            std::fs::write(&path, format!("nickname = {i}")).unwrap();
+            assert_eq!(keep_beside(&path).is_ok(), i < MAX_KEPT, "{i}");
+        }
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, MAX_KEPT + 1);
     }
 }
