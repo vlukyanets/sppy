@@ -565,7 +565,6 @@ fn a_pause_between_two_items_is_known_in_the_next_one() {
     assert_eq!(player_cmds(&h.input(Input::Tick)), [PlayerCmd::Play]);
 }
 
-/// Where a seek lands says how long it took only if the room played on meanwhile.
 /// VLC opens every item paused and at normal speed, and says so: the speed it was last told
 /// is not the one it runs at.
 #[test]
@@ -603,6 +602,7 @@ fn a_player_that_opens_the_next_item_at_normal_speed_gets_the_rooms_again() {
     assert!(speeds(&effects).contains(&1.25), "{effects:?}");
 }
 
+/// Where a seek lands says how long it took only if the room played on meanwhile.
 #[test]
 fn a_seek_landing_after_the_room_jumped_does_not_change_the_next_one() {
     let mut h = in_step();
