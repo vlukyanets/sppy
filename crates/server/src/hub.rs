@@ -618,7 +618,10 @@ impl Hub {
             }
             let dir = rooms::room_dir(&self.data_dir, &name);
             match open_room(&dir, RoomConfig { room_id: id.clone(), ..self.room_config.clone() }) {
-                Ok(slot) => {
+                Ok(mut slot) => {
+                    // The others got it with the last scan; nobody is here to be told.
+                    let files = self.media.library.read().expect("library lock").file_infos();
+                    let _ = slot.room.set_library(self.clock.now_ms(), files);
                     tracing::info!("room {name} opened");
                     // A room removed and added again takes the place of the old one.
                     match self.slots.iter().position(same) {
