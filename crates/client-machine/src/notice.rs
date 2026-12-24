@@ -69,19 +69,17 @@ pub fn waiting_line(
     progress: &std::collections::HashMap<ParticipantId, sppy_proto::ProgressEntry>,
     me: Option<ParticipantId>,
 ) -> String {
-    use sppy_proto::{Delivery, PlayerReport};
+    use sppy_proto::PlayerReport;
     if wait.waiting_for.is_empty() {
         return "Waiting for a player to open the item".into();
     }
     let wants_ready = room.ready_needed() && wait.reason.wants_ready();
+    let percent = |e: &sppy_proto::ProgressEntry| e.delivery.download_percent();
     let line = |pid: &ParticipantId| {
         let name = if Some(*pid) == me { "you".to_owned() } else { nickname(room, *pid) };
         let p = room.participants.iter().find(|p| p.id == *pid);
-        let detail = match (p.map(|p| &p.status), progress.get(pid).map(|e| &e.delivery)) {
-            (_, Some(Delivery::Download { bytes, total })) if *total > 0 && bytes < total => {
-                let percent = u128::from(*bytes) * 100 / u128::from(*total);
-                format!("downloading {percent}%")
-            }
+        let detail = match (p.map(|p| &p.status), progress.get(pid).and_then(percent)) {
+            (_, Some(percent)) => format!("downloading {percent}%"),
             (Some(PlayerReport::Stalled), _) => "buffering".into(),
             (Some(PlayerReport::Loading), _) => "loading".into(),
             _ if wants_ready && p.is_some_and(|p| !p.ready) => "not ready".into(),

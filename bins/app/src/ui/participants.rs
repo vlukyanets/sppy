@@ -165,16 +165,14 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     }
                     let entry = snap.progress.get(&p.id);
                     match entry.map(|e| &e.delivery) {
-                        Some(Delivery::Download { bytes, total })
-                            if *total > 0 && bytes < total =>
-                        {
+                        Some(d) if let Some(percent) = d.download_percent() => {
                             ui.add(
-                                egui::ProgressBar::new(*bytes as f32 / *total as f32)
+                                egui::ProgressBar::new(f32::from(percent) / 100.0)
                                     .desired_width(60.0)
                                     .desired_height(8.0)
                                     .fill(theme::ACCENT),
                             )
-                            .on_hover_text("Downloading");
+                            .on_hover_text(format!("Downloading: {percent}%"));
                         }
                         Some(Delivery::Stream) => {
                             ui.label(egui::RichText::new("stream").small().color(theme::MUTED));
@@ -472,6 +470,27 @@ mod tests {
             assert!(app.harness.query_by_label_contains("Remove from").is_none(), "for hosts");
             let sent = click(&mut app, Role::CheckBox, "The room waits for them");
             assert_eq!(sent, [UiCommand::SetWait(ParticipantId(4), true)]);
+        }
+
+        #[test]
+        fn the_download_bar_tells_how_much_is_there() {
+            let mut snap = waiting("ann");
+            let entry = ProgressEntry {
+                participant_id: ParticipantId(4),
+                item_id: ItemId(1),
+                delivery: Delivery::Download { bytes: 45, total: 100 },
+                drift_ms: None,
+            };
+            snap.progress.insert(ParticipantId(4), entry);
+            let mut app = shown(snap);
+            // The bar itself has the text as its name.
+            let tip = |app: &TestApp| {
+                app.harness.query_by_role_and_label(Role::Label, "Downloading: 45%").is_some()
+            };
+            assert!(!tip(&app), "only on hover");
+            app.harness.get_by_role(Role::ProgressIndicator).hover();
+            app.harness.run();
+            assert!(tip(&app));
         }
 
         #[test]

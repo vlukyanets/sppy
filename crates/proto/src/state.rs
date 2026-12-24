@@ -295,6 +295,19 @@ pub enum Delivery {
     Local,
 }
 
+impl Delivery {
+    /// How much of a download is there, in whole percent; `None` if nothing is being
+    /// downloaded (any more). The numbers come from another participant, who may send any.
+    pub fn download_percent(&self) -> Option<u8> {
+        match self {
+            Delivery::Download { bytes, total } if bytes < total => {
+                u8::try_from(u128::from(*bytes) * 100 / u128::from(*total)).ok()
+            }
+            _ => None,
+        }
+    }
+}
+
 /// How the current item arrives at a client and how far from the room it plays.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Telemetry {
