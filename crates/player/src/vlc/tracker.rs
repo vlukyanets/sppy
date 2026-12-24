@@ -28,6 +28,8 @@ pub const SEEK_MATCH_MS: u64 = 1000;
 /// VLC may go back to showing the time from before a seek up to this long after it showed
 /// the target.
 pub const SEEK_UNDONE_MS: u64 = 1000;
+/// A paused VLC that shows an old time this long, with nothing left to buffer, stays there.
+const SEEK_SETTLED_MS: u64 = 500;
 /// Times from before a seek that are remembered: a seek can come on top of others.
 const TIMES_BEFORE_SEEK: usize = 16;
 /// Steps remembered to undo the polling delay (about 3 s of playback).
@@ -97,6 +99,8 @@ struct Landing {
     old_ms: Vec<u64>,
     /// VLC shows an old time again.
     undone: bool,
+    /// Since when VLC shows it paused and with a full cache.
+    still_since_ms: Option<u64>,
     /// Made in VLC, not by us.
     by_user: bool,
 }
@@ -345,8 +349,14 @@ impl Tracker {
         );
         old_ms.push(self.raw_ms);
         old_ms.drain(..old_ms.len().saturating_sub(TIMES_BEFORE_SEEK));
-        self.landing =
-            Some(Landing { target_ms, shown_ms: now_ms, old_ms, undone: false, by_user });
+        self.landing = Some(Landing {
+            target_ms,
+            shown_ms: now_ms,
+            old_ms,
+            undone: false,
+            still_since_ms: None,
+            by_user,
+        });
         self.raw_ms = target_ms;
         self.rebase(target_ms, now_ms);
     }
@@ -390,6 +400,24 @@ impl Tracker {
         }
         self.raw_ms = time_ms;
         None
+    }
+
+    /// A paused VLC's time does not move, so an old time that stays is where it is: its
+    /// user jumped back there, or it did not carry the seek out. Returns where, if the
+    /// seek was the user's.
+    fn settle_paused(&mut self, cache_full: bool, now_ms: u64) -> Option<u64> {
+        let l = self.landing.as_mut().filter(|l| l.undone)?;
+        if !self.paused || !cache_full {
+            l.still_since_ms = None;
+            return None;
+        }
+        if now_ms.saturating_sub(*l.still_since_ms.get_or_insert(now_ms)) < SEEK_SETTLED_MS {
+            return None;
+        }
+        let by_user = l.by_user;
+        self.landing = None;
+        self.rebase(self.raw_ms, now_ms);
+        by_user.then_some(self.raw_ms)
     }
 
     fn input_open(&mut self, now_ms: u64, s: &Status) -> Vec<Action> {
@@ -483,6 +511,11 @@ impl Tracker {
         if self.pending_seek.is_none()
             && time_ms != self.raw_ms
             && let Some(position_ms) = self.time_changed(time_ms, now_ms)
+        {
+            out.push(Action::Event(PlayerEvent::Seeked { position_ms }));
+        }
+        if self.pending_seek.is_none()
+            && let Some(position_ms) = self.settle_paused(s.cache_permille >= 1000, now_ms)
         {
             out.push(Action::Event(PlayerEvent::Seeked { position_ms }));
         }
@@ -765,6 +798,47 @@ mod tests {
         let events = feed(&mut t, &shown);
         assert_eq!(seeked(&events), [20_000], "{events:?}");
         assert_eq!(events.last(), Some(&PlayerEvent::TimePos(300 + 11 * 250)));
+    }
+
+    /// Its time stands still while paused, so nothing else would ever tell the two apart.
+    #[test]
+    fn a_quick_jump_there_and_back_in_a_paused_vlc_is_two_seeks() {
+        let mut t = open_and_play();
+        t.observe(2100, Some(&paused(0)));
+        let mut shown = vec![(3000, 10_000), (3400, 20_000)];
+        shown.extend((0..20).map(|i| (3800 + i * 50, 10_000)));
+        let mut out = Vec::new();
+        for (at, time_ms) in shown {
+            out.extend(events(t.observe(at, Some(&paused(time_ms)))));
+        }
+        assert_eq!(seeked(&out), [10_000, 20_000, 10_000], "{out:?}");
+        assert_eq!(t.position_ms(4750), 10_000);
+    }
+
+    #[test]
+    fn our_seek_undone_in_a_paused_vlc_is_told_as_a_position() {
+        let mut t = open_and_play();
+        t.observe(2100, Some(&paused(0)));
+        t.seek_sent(20_000, 2200);
+        let mut out = events(t.observe(2210, Some(&paused(20_000))));
+        for i in 0..20 {
+            out.extend(events(t.observe(2300 + i * 50, Some(&paused(0)))));
+        }
+        assert_eq!(seeked(&out), [20_000], "{out:?}");
+        assert_eq!(out.last(), Some(&PlayerEvent::TimePos(0)));
+    }
+
+    #[test]
+    fn a_seek_that_lands_late_in_a_paused_vlc_is_no_jump_back() {
+        let mut t = open_and_play();
+        t.observe(2100, Some(&paused(0)));
+        t.seek_sent(20_000, 2200);
+        let mut out = Vec::new();
+        for (at, time_ms, cache_permille) in LANDS_LATE {
+            let shown = Status { cache_permille, ..paused(time_ms) };
+            out.extend(events(t.observe(at, Some(&shown))));
+        }
+        assert_eq!(seeked(&out), [20_000], "{out:?}");
     }
 
     #[test]
