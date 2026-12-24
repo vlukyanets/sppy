@@ -32,27 +32,77 @@ const RESPONSE_HEADERS: [HeaderName; 5] = [
 ];
 
 /// How much of the start of a file tells a video from a text.
-const HEAD_BYTES: usize = 16;
+const HEAD_BYTES: usize = 4096;
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+/// The boxes an MP4 or MOV file can start with.
+const MP4_BOXES: [&[u8]; 10] =
+    [b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot", b"styp", b"sidx", b"uuid"];
+/// What players know a playlist by at its start, in lower case.
+const PLAYLIST_STARTS: [&[u8]; 6] =
+    [b"#extm3u", b"ffconcat", b"# mpv edl", b"[playlist]", b"[reference]", b"[internetshortcut]"];
 
-/// Whether a file that starts with `head` is a text. Every playlist format is one (M3U and
-/// HLS, PLS, ASX, DASH, EDL, cue sheets, SDP…), and players open what it lists; no video is,
-/// except that a RIFF file (AVI) can start with 16 letters by chance.
-fn is_text(head: &[u8]) -> bool {
-    if head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF") {
-        return true;
-    }
-    let head = head.strip_prefix(UTF8_BOM).unwrap_or(head);
-    let head = &head[..head.len().min(HEAD_BYTES)];
-    !head.is_empty()
-        && !head.starts_with(b"RIFF")
-        && head.iter().all(|b| matches!(b, b'\t' | b'\n' | b'\r' | b' '..=b'~'))
+fn is_utf16(head: &[u8]) -> bool {
+    head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF")
 }
 
-/// Subtitles are texts; these starts are those of playlists that players look for.
+/// `head` without what players skip before they look at it.
+fn text_start(head: &[u8]) -> &[u8] {
+    let head = head.strip_prefix(UTF8_BOM).unwrap_or(head);
+    let blank = |b: &u8| b.is_ascii_whitespace() || *b == b'\x0B';
+    &head[head.iter().position(|b| !blank(b)).unwrap_or(head.len())..]
+}
+
+/// Starts that say nothing at first sight, as players look further on: any XML (DASH, ASX,
+/// XSPF, smooth streaming), and a session description (SDP), which may have anything before
+/// its address.
+fn is_xml_or_sdp(head: &[u8]) -> bool {
+    text_start(head).starts_with(b"<") || head.windows(7).any(|w| w == b"c=IN IP")
+}
+
+/// Whether `head` starts a video whose first bytes can be letters.
+fn is_lettered_video(head: &[u8]) -> bool {
+    let at = |i: usize, what: &[u8]| head.get(i..).is_some_and(|h| h.starts_with(what));
+    // MPEG-TS: `G` starts each packet of 188 bytes, or of 192 with a time before it (M2TS).
+    let packets = |first: usize, size: usize| at(first, b"G") && at(first + size, b"G");
+    (at(0, b"RIFF") && at(8, b"AVI "))
+        || at(0, b"OggS")
+        || MP4_BOXES.iter().any(|kind| at(4, kind))
+        || packets(0, 188)
+        || packets(4, 192)
+}
+
+/// Whether a file that starts with `head` is not a video but a text. Every playlist format
+/// is one (M3U and HLS, PLS, ASX, DASH, EDL, cue sheets, SDP…), and players open what it
+/// lists. They know most by their first letters, whatever follows those; the others they
+/// look for up to the first zero byte, which every video has early on.
+fn is_text(head: &[u8]) -> bool {
+    if head.is_empty() {
+        return false;
+    }
+    let start = text_start(head);
+    let letters = start.iter().take(4).all(|b| matches!(b, b'\t' | b'\n' | b'\r' | b' '..=b'~'));
+    is_utf16(head)
+        || is_xml_or_sdp(head)
+        || (letters && !is_lettered_video(head))
+        || !head.contains(&0)
+}
+
+/// Subtitles are texts; none of the kinds the server has starts like a playlist, and none
+/// is XML.
 fn is_playlist(head: &[u8]) -> bool {
-    let head = head.strip_prefix(UTF8_BOM).unwrap_or(head).trim_ascii_start();
-    [&b"#EXTM3U"[..], b"ffconcat", b"# mpv EDL"].iter().any(|start| head.starts_with(start))
+    // UTF-16: what matters here is ASCII, every other byte of which is zero.
+    let ascii: Vec<u8>;
+    let head = if is_utf16(head) {
+        ascii = head[2..].iter().copied().filter(|b| *b != 0).collect();
+        &ascii
+    } else {
+        head
+    };
+    let start = text_start(head);
+    is_xml_or_sdp(head)
+        || PLAYLIST_STARTS
+            .iter()
+            .any(|p| start.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
 }
 
 /// Whether a range (`bytes=5-` asked for, `bytes 5-9/10` answered) starts past the start.
@@ -157,7 +207,7 @@ async fn forward(State(up): State<Arc<Upstream>>, req: Request) -> Response {
     let mut body = res.bytes_stream();
     let mut head = Vec::new();
     if checked {
-        while head.len() < UTF8_BOM.len() + HEAD_BYTES {
+        while head.len() < HEAD_BYTES {
             match body.next().await {
                 Some(Ok(chunk)) => head.extend_from_slice(&chunk),
                 Some(Err(e)) => {
