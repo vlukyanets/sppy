@@ -125,6 +125,9 @@ Run each instance with its own home so they do not share config and cache:
 21. Quit, put `settle_ms = 600000` under `[advanced]` in client.toml, start again → the
     event log and Settings → Sync say the settle time was set back to the default. Save →
     the note is gone and the file no longer has it.
+22. Quit, put `nickname = 5` into client.toml, start again → the window says that the
+    file is invalid and kept as `client.toml.bad`; after a join `client.toml` is a new one
+    and the copy still has the old settings.
 
 ## Manual: catching up
 

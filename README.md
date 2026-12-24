@@ -424,7 +424,9 @@ Of the thresholds only *Dead band* is in ⚙ Settings → *Sync*; the others are
 `client.toml` (`[advanced]`). Values there that are out of
 their limits or contradict each other are set back to their defaults on start, and the app
 says which. Settings it does not know (a typo, a name from an older version) are ignored and
-named in the log: `unknown setting player.path ignored`. Every setting, with its default
+named in the log: `unknown setting player.path ignored`. If the file cannot be read at all
+(one value of the wrong kind is enough), sppy says so, starts with the default settings and
+keeps your file as `client.toml.bad` beside it. Every setting, with its default
 and what it does, is in [client.toml.example](examples/client.toml.example).
 
 **Reset to defaults** at the bottom of ⚙ Settings puts the player, yt-dlp, sync, downloads

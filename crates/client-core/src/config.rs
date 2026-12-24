@@ -265,6 +265,23 @@ impl ClientConfig {
         Self::load_checked(path).map(|(config, _)| config)
     }
 
+    /// [`Self::load_checked`] for the app: what cannot be read gives the defaults. The next
+    /// save would write those over the file, so a copy of it is kept beside it, and the
+    /// text for the user says where.
+    pub fn load_or_keep(path: &Path) -> ((Self, Vec<Problem>), Option<String>) {
+        let error = match Self::load_checked(path) {
+            Ok(loaded) => return (loaded, None),
+            Err(e) => e,
+        };
+        let kept = match keep_beside(path) {
+            Ok(copy) => format!("Your file is kept as {}.", copy.display()),
+            Err(e) => format!("It could not be copied and will be overwritten: {e}."),
+        };
+        let text = format!("{error}. The default settings are used. {kept}");
+        tracing::error!("{text}");
+        ((Self::default(), Vec::new()), Some(text))
+    }
+
     /// Load the config, with sync thresholds that are out of their limits or contradict
     /// each other, and an offset out of its limits, set back to their defaults; the problems found are returned (and
     /// logged) so the user can be told.
@@ -330,6 +347,27 @@ impl ClientConfig {
         std::io::Write::write_all(&mut options.open(&tmp).map_err(io)?, text.as_bytes())
             .map_err(io)?;
         std::fs::rename(&tmp, path).map_err(io)
+    }
+}
+
+/// Copy the file to `<name>.bad` beside it, or to `.bad2` and so on if there is another one.
+fn keep_beside(path: &Path) -> std::io::Result<PathBuf> {
+    let content = std::fs::read(path)?;
+    let mut n = 1;
+    loop {
+        let mut name = path.as_os_str().to_owned();
+        name.push(if n == 1 { ".bad".into() } else { format!(".bad{n}") });
+        let copy = PathBuf::from(name);
+        match std::fs::read(&copy) {
+            Ok(old) if old == content => return Ok(copy),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Its permissions go with it: saved links may carry the host token.
+                std::fs::copy(path, &copy)?;
+                return Ok(copy);
+            }
+            Ok(_) => n += 1,
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -701,5 +739,33 @@ colour = "red"
         assert_eq!(p.cache_dir, std::path::PathBuf::from("/x/.cache"));
         assert_eq!(p.host_data_dir, std::path::PathBuf::from("/x/data/host"));
         assert_eq!(p.logs_dir, std::path::PathBuf::from("/x/data/logs"));
+    }
+
+    /// The next save writes the defaults over it: what the user had set must not be lost.
+    #[test]
+    fn a_config_that_cannot_be_read_is_kept_beside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.toml");
+        let beside = |name: &str| std::fs::read_to_string(dir.path().join(name)).ok();
+        let first = "nickname = \"Jack\"\n[player]\ncatch_up = \"jump\"\n";
+        std::fs::write(&path, first).unwrap();
+        for _ in 0..2 {
+            let (config, unread) = ClientConfig::load_or_keep(&path);
+            assert_eq!(config.0, ClientConfig::default());
+            let unread = unread.expect("told");
+            assert!(unread.contains("client.toml.bad"), "{unread}");
+            config.0.save(&path).unwrap();
+            assert_eq!(beside("client.toml.bad").as_deref(), Some(first));
+            std::fs::write(&path, first).unwrap();
+        }
+        assert_eq!(beside("client.toml.bad2"), None, "the same file is kept once");
+
+        std::fs::write(&path, "nickname = 5").unwrap();
+        ClientConfig::load_or_keep(&path);
+        assert_eq!(beside("client.toml.bad").as_deref(), Some(first), "the older one stays");
+        assert_eq!(beside("client.toml.bad2").as_deref(), Some("nickname = 5"));
+
+        std::fs::write(&path, "nickname = \"Jack\"").unwrap();
+        assert_eq!(ClientConfig::load_or_keep(&path).1, None);
     }
 }
