@@ -23,7 +23,7 @@ fn last_url(p: &Peer) -> Option<String> {
 #[tokio::test]
 async fn streamed_file_keeps_its_url_after_server_restart() {
     let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    std::fs::write(media.path().join("Movie.mkv"), vec![0u8; 10_000]).unwrap();
+    std::fs::write(media.path().join("Movie.mkv"), video(vec![0u8; 10_000])).unwrap();
     let cfg = ServerConfig {
         media: vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }],
         ..test_config()

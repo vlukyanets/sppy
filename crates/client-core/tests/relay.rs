@@ -81,10 +81,19 @@ async fn a_playlist_in_place_of_a_video_does_not_reach_the_player() {
         b"#EXTM3U\n#\x00\nhttp://127.0.0.1/\n",
         b"\x0C\x0B#EXTM3U\nhttp://127.0.0.1/\n",
         b"[playlist]\n\xFF\nFile1=http://127.0.0.1/\n",
-        // Players look for these two anywhere in the text.
+        // Players look for these anywhere in the text.
         b"<!--\xC3\xA9--><MPD></MPD>",
         b"\x01\x02\x03\nc=IN IP4 127.0.0.1\r\n",
         b"\x01\x02\x03 no video is without a zero byte",
+        // Not a text, and no video either: players unpack these and read what is inside.
+        b"\x1F\x8B\x08\0\0\0\0\0\0\x03 a packed playlist",
+        b"PK\x03\x04\x14\0\0\0 a playlist in an archive",
+        // The time in a gzip file is free to choose: this one looks like an MP4 box.
+        b"\x1F\x8B\x08\0free\0\x03 a packed playlist",
+        // VLC looks for this one further on.
+        b"\x01\0\0\nsgiNameServerHost=127.0.0.1\nrtsp://127.0.0.1/\n",
+        b"\x1A\x45\xDF\xA3\0\nSGINameServerHost=127.0.0.1\nrtsp://127.0.0.1/\n",
+        b"\0\0\0\0 nothing known",
     ] {
         let relay = relay_to(playlist).await;
         for range in [None, Some("bytes=0-")] {
@@ -110,6 +119,15 @@ const TS: &[u8] = &{
     ts
 };
 
+/// Two packets of 192 bytes: a time, which can be any bytes, before each `G`.
+const M2TS: &[u8] = &{
+    let mut ts = [0u8; 2 * 192];
+    ts[0] = b'<';
+    ts[4] = b'G';
+    ts[192 + 4] = b'G';
+    ts
+};
+
 #[tokio::test]
 async fn a_video_passes_whole_and_in_parts() {
     // Matroska, MP4, a RIFF file whose size happens to be letters, and an MPEG-TS packet
@@ -119,6 +137,11 @@ async fn a_video_passes_whole_and_in_parts() {
         b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00 and the rest",
         b"RIFFABCDAVI LIST\x00\x10\x00\x00 and the rest",
         TS,
+        M2TS,
+        b"\x30\x26\xB2\x75\x8E\x66\xCF\x11 and the rest\0",
+        b"FLV\x01\x05\0\0\0\x09 and the rest",
+        b"\0\0\x01\xBA and the rest",
+        b"OggS\0\x02 and the rest",
         b"",
     ] {
         let relay = relay_to(video).await;
@@ -134,10 +157,16 @@ async fn a_video_passes_whole_and_in_parts() {
 /// The type a server claims would make a player read anything as a playlist.
 #[tokio::test]
 async fn the_claimed_type_does_not_reach_the_player() {
-    let relay = relay_to(b"\x00\nhttp://127.0.0.1/\n").await;
+    let relay = relay_to(b"\x1A\x45\xDF\xA3\0\nhttp://127.0.0.1/\n").await;
     let res = reqwest::get(format!("{}/media/x", relay.base)).await.unwrap();
     assert_eq!(res.status(), 200);
     assert_eq!(res.headers().get(header::CONTENT_TYPE), None);
+}
+
+/// Players look for the address through all of a text.
+fn sdp_with_a_late_address() -> &'static [u8] {
+    let sdp = format!("v=0\r\n{}c=IN IP4 127.0.0.1\r\n", "a=x\r\n".repeat(10_000));
+    Box::leak(sdp.into_bytes().into_boxed_slice())
 }
 
 /// Subtitles are text; those that are a playlist are not subtitles.
@@ -166,6 +195,10 @@ async fn subtitles_pass_unless_they_are_a_playlist() {
         b"<?xml version=\"1.0\"?><!-- far from here --><MPD></MPD>",
         b"<asx version=\"3.0\"></asx>",
         b"v=0\r\nc=IN IP4 127.0.0.1\r\n",
+        sdp_with_a_late_address(),
+        b"\x1F\x8B\x08\0\0\0\0\0\0\x03 a packed playlist",
+        b"PK\x03\x04\x14\0\0\0 a playlist in an archive",
+        b"\x01\0\0\nsgiNameServerHost=127.0.0.1\nrtsp://127.0.0.1/\n",
     ] {
         let relay = relay_to(playlist).await;
         let what = String::from_utf8_lossy(playlist);

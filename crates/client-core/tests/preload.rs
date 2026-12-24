@@ -13,10 +13,10 @@ use sppy_server::{MediaRoot, ServerConfig, ServerHandle};
 use support::*;
 
 /// Starts like no text does: the relay passes no text on as a video.
-const NEXT: &[u8] = b"\0next file";
+const NEXT: &[u8] = b"\x1A\x45\xDF\xA3\0next file";
 
 fn data() -> Vec<u8> {
-    (0..50_000u32).map(|i| (i % 253) as u8).collect()
+    video((0..50_000u32).map(|i| (i % 253) as u8).collect())
 }
 
 async fn media_server(dir: &Path, media: &Path) -> ServerHandle {

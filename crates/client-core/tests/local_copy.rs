@@ -13,7 +13,7 @@ use sppy_server::{MediaRoot, ServerConfig, ServerHandle};
 use support::*;
 
 fn movie_bytes() -> Vec<u8> {
-    (0..40_000u32).map(|i| (i % 241) as u8).collect()
+    video((0..40_000u32).map(|i| (i % 241) as u8).collect())
 }
 
 async fn media_server(dir: &Path, media: &Path) -> ServerHandle {

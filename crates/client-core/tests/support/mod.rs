@@ -10,6 +10,13 @@ use sppy_player::fake::{FakeConfig, FakeLauncher};
 use sppy_proto::*;
 use sppy_server::ServerHandle;
 
+/// `bytes` starting like a Matroska file: the app takes nothing else from a server for a
+/// video.
+pub fn video(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes[..4].copy_from_slice(b"\x1A\x45\xDF\xA3");
+    bytes
+}
+
 /// Links of [`url`] play without asking.
 pub fn config(nick: &str) -> ClientConfig {
     ClientConfig {
