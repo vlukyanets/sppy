@@ -30,6 +30,9 @@ const SAY_WHY_EVERY_MS: u64 = 2000;
 /// A player this far past the end of its copy shows that it is not the end: a live stream
 /// grows after it was opened.
 const PAST_THE_END_MS: u64 = 1000;
+/// Once it and the room are this far past it, the room is no longer told that length: it
+/// would take the item for over (10 s past it).
+const NO_LENGTH_MS: u64 = 5000;
 
 #[derive(Debug)]
 pub(crate) struct Follow {
@@ -381,7 +384,23 @@ impl ClientMachine {
         self.follow.echo.withdraw(op);
     }
 
+    /// See [`NO_LENGTH_MS`].
+    fn forget_length_played_past(&mut self) {
+        let Some(now_server) = self.conn.server_ms(self.now) else { return };
+        let Some(pb) = &self.conn.playback else { return };
+        if pb.item_id != self.loaded_item() {
+            return;
+        }
+        let room_ms = pb.expected_position_ms(now_server);
+        if let Some(m) = self.media_mut()
+            && m.duration_ms.is_some_and(|d| m.pos_ms.min(room_ms) >= d + NO_LENGTH_MS)
+        {
+            m.duration_ms = None;
+        }
+    }
+
     pub(crate) fn follow_on_tick(&mut self) {
+        self.forget_length_played_past();
         self.expire_undo();
         let now = self.now;
         // The right may be gone by now.

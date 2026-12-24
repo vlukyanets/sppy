@@ -682,6 +682,29 @@ fn a_stream_that_plays_on_past_its_length_is_still_kept_in_step() {
     assert_eq!(room_requests(&effects).len(), 1, "a jump of the user's");
 }
 
+/// The room must not take the length of its first window for that of the stream.
+#[test]
+fn a_length_my_player_plays_past_is_no_longer_told() {
+    let mut h = in_step();
+    let mut effects = Vec::new();
+    for _ in 0..1_220 {
+        effects.extend(report(&mut h, 500, 0));
+    }
+    assert_eq!(reports(&effects).last().map(|r| r.duration_ms), Some(None), "after 610 s of 600");
+}
+
+/// A player may stand at the end of a copy that is a little longer than it says, or be
+/// ahead of the room.
+#[test]
+fn a_length_the_room_has_not_played_past_is_still_told() {
+    let mut h = in_step();
+    let mut effects = Vec::new();
+    for _ in 0..1_204 {
+        effects.extend(report(&mut h, 500, 0));
+    }
+    assert!(reports(&effects).iter().all(|r| r.duration_ms.is_some()), "after 602 s of 600");
+}
+
 /// My player reached the end of the item with the room.
 fn at_the_end() -> Harness {
     let mut h = in_step();
