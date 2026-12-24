@@ -16,6 +16,9 @@ const PROGRESS_INTERVAL_MS: u64 = 1000;
 /// Without a duration of its own, the server moves on this long after the largest
 /// reported end even if not every player has reported reaching it.
 const LATE_END_MS: u64 = 10_000;
+/// A player that still plays, and tells no length, once the room is this far past the one
+/// known shows that it is wrong. (Clients stop telling it 5 s past it.)
+const PLAYED_PAST_MS: u64 = 2_000;
 /// With an unknown duration, an end before this position is a stale one.
 const MIN_PLAYED_MS: u64 = 3000;
 
@@ -65,7 +68,8 @@ impl Room {
             effects.extend(self.set_player(now_ms, pid, player.clone()));
         }
         if player.is_ready() {
-            self.tell_of_item(pid, title, duration_ms);
+            let plays = player == PlayerReport::Ready;
+            self.tell_of_item(now_ms, pid, plays, title, duration_ms);
         }
         if player_changed
             && let PlayerReport::Failed { .. } = player
@@ -114,10 +118,14 @@ impl Room {
         }
     }
 
-    /// What `pid`'s player calls the current item, and how long it finds it.
+    /// What `pid`'s player calls the current item, and how long it finds it: `None` if it
+    /// does not know, or has played on past the length it told before. `plays`: it is not
+    /// at the end.
     fn tell_of_item(
         &mut self,
+        now_ms: u64,
         pid: ParticipantId,
+        plays: bool,
         title: Option<String>,
         duration_ms: Option<u64>,
     ) {
@@ -127,14 +135,27 @@ impl Room {
         let title = title.map(|t| one_line(&t, MAX_REPORTED_CHARS)).filter(|t| !t.is_empty());
         let duration_ms = duration_ms.filter(|d| *d <= MAX_REPORTED_DURATION_MS);
         let server_knows = self.server_duration().is_some();
+        let expected = self.expected_position_ms(now_ms);
         // Each change goes to everyone: a participant lengthens an item once each time its
         // player opens it, however often (or however craftily) the player reports.
         let lengthened_already = self.member(pid).is_some_and(|m| m.lengthened == Some(item_id));
         let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) else { return };
         // Players' reports only when the server could not read the file; the largest one, so
         // that one participant cannot shorten the item for everyone.
-        let lengthened = !server_knows && !lengthened_already && duration_ms > item.duration_ms;
-        if lengthened {
+        let lengthened = !server_knows
+            && !lengthened_already
+            && duration_ms > item.duration_ms
+            && (item.duration_ms.is_some() || duration_ms > Some(expected));
+        // A live stream: the length a player found when it opened it is that of what there
+        // was then. A player no longer tells a length it has played past; one it finds
+        // when the room is past that already is no length either.
+        let endless = !server_knows
+            && plays
+            && duration_ms.is_none()
+            && item
+                .duration_ms
+                .is_some_and(|known| expected >= known.saturating_add(PLAYED_PAST_MS));
+        if lengthened || endless {
             item.duration_ms = duration_ms;
         }
         // Only a link's title is the player's to tell: a library file has its own, and the
@@ -146,7 +167,7 @@ impl Room {
             titled = item.title != title;
             item.title = title;
         }
-        if lengthened || titled {
+        if lengthened || endless || titled {
             self.item_changed(item_id);
         }
         if lengthened && let Some(m) = self.member_mut(pid) {

@@ -1218,6 +1218,66 @@ mod status {
         assert_eq!(r.playlist()[0].duration_ms, Some(61_000), "someone else's still does");
     }
 
+    /// A room playing an item of 30 s, as both players say, then another one.
+    fn window_of_30_s() -> (Room, ParticipantId, ParticipantId) {
+        let (mut r, h, g) = playing_room();
+        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/next".into() }], None);
+        status(&mut r, 0, h, 1, opened(Some(30_000), None));
+        status(&mut r, 0, g, 1, opened(Some(30_000), None));
+        (r, h, g)
+    }
+
+    fn at_after_a_minute(r: &mut Room, from_ms: u64) -> Option<ItemId> {
+        for t in (from_ms..=from_ms + 60_000).step_by(250) {
+            r.tick(t);
+        }
+        r.playback().item_id
+    }
+
+    /// The length a player finds for a live stream is that of its first window.
+    #[test]
+    fn a_stream_whose_player_plays_on_past_its_length_has_no_length() {
+        let (mut r, h, g) = window_of_30_s();
+        let live = r.playback().item_id;
+        status(&mut r, 35_000, h, 1, opened(None, None));
+        assert_eq!(r.playlist()[0].duration_ms, None);
+        // Someone who opens it now finds the length of a window as well.
+        status(&mut r, 36_000, g, 1, PlayerReport::Loading);
+        status(&mut r, 37_000, g, 1, opened(Some(30_000), None));
+        assert_eq!(r.playlist()[0].duration_ms, None);
+        assert_eq!(at_after_a_minute(&mut r, 37_000), live);
+    }
+
+    /// A player that never says it is at the end does not hold the room.
+    #[test]
+    fn an_item_nobody_plays_past_its_length_is_over() {
+        let (mut r, h, _) = window_of_30_s();
+        let first = r.playback().item_id;
+        // Before the end, no length only means that the player does not know one.
+        status(&mut r, 20_000, h, 1, opened(None, None));
+        assert_eq!(r.playlist()[0].duration_ms, Some(30_000));
+        assert_ne!(at_after_a_minute(&mut r, 20_000), first);
+    }
+
+    /// Whoever is at the end does not play on: the length may well be right.
+    #[test]
+    fn a_player_that_ended_and_knows_no_length_does_not_take_it_away() {
+        let (mut r, _, g) = window_of_30_s();
+        let first = r.playback().item_id;
+        status(&mut r, 33_000, g, 1, PlayerReport::Ended);
+        assert_eq!(r.playlist()[0].duration_ms, Some(30_000));
+        assert_ne!(at_after_a_minute(&mut r, 33_000), first);
+    }
+
+    #[test]
+    fn a_guest_without_control_does_not_take_an_items_length_away() {
+        let (mut r, h, g) = window_of_30_s();
+        let mode = Action::SetControlMode { mode: ControlMode::HostOnly };
+        r.command(0, h, ClientMsg::command(7, mode));
+        status(&mut r, 35_000, g, 1, opened(None, None));
+        assert_eq!(r.playlist()[0].duration_ms, Some(30_000));
+    }
+
     /// A player that opens the item again (reloaded, restarted) may find it longer than
     /// the first time (a stream that was still growing): that opening raises it once more.
     #[test]

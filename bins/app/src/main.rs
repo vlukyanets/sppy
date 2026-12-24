@@ -47,13 +47,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let _log_guard = logging::init(&paths.logs_dir);
-    let (config, config_problems) = match ClientConfig::load_checked(&paths.config_file) {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            tracing::error!("{e}; using defaults");
-            (ClientConfig::default(), Vec::new())
-        }
-    };
+    let ((config, config_problems), config_unread) = ClientConfig::load_or_keep(&paths.config_file);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -77,6 +71,9 @@ fn main() -> anyhow::Result<()> {
         Box::new(move |cc| {
             let mut app = app::SppyApp::new(cc, rt, handle, launcher, config, paths, link);
             app.config_problems_found(config_problems);
+            if let Some(text) = config_unread {
+                app.push_log(app::LogKind::Error, text);
+            }
             Ok(Box::new(app))
         }),
     )

@@ -7,7 +7,7 @@
 //!
 //! The relay also keeps a hostile server from having the player, or the relay itself,
 //! connect anywhere else: redirects are not followed, and what is a playlist instead of a
-//! video is not passed on ([`is_text`]).
+//! video is not passed on ([`is_no_video`]).
 
 use std::sync::Arc;
 
@@ -31,28 +31,110 @@ const RESPONSE_HEADERS: [HeaderName; 5] = [
     header::ETAG,
 ];
 
-/// How much of the start of a file tells a video from a text.
-const HEAD_BYTES: usize = 16;
+/// How much of the start of a file tells a video from something else.
+const HEAD_BYTES: usize = 4096;
+/// Text subtitles are looked through up to here: more than players themselves do.
+const TEXT_BYTES: usize = 2 * 1024 * 1024;
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+/// Matroska and WebM, ASF (WMV), FLV, Ogg, MPEG program and video streams.
+const VIDEO_STARTS: [&[u8]; 6] = [
+    b"\x1A\x45\xDF\xA3",
+    b"\x30\x26\xB2\x75\x8E\x66\xCF\x11",
+    b"FLV",
+    b"OggS",
+    b"\0\0\x01",
+    b"\0\0\0\x01",
+];
+/// The boxes an MP4 or MOV file can start with.
+const MP4_BOXES: [&[u8]; 10] =
+    [b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot", b"styp", b"sidx", b"uuid"];
+/// What players know a playlist by at its start, in lower case.
+const PLAYLIST_STARTS: [&[u8]; 6] =
+    [b"#extm3u", b"ffconcat", b"# mpv edl", b"[playlist]", b"[reference]", b"[internetshortcut]"];
 
-/// Whether a file that starts with `head` is a text. Every playlist format is one (M3U and
-/// HLS, PLS, ASX, DASH, EDL, cue sheets, SDP…), and players open what it lists; no video is,
-/// except that a RIFF file (AVI) can start with 16 letters by chance.
-fn is_text(head: &[u8]) -> bool {
-    if head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF") {
-        return true;
-    }
-    let head = head.strip_prefix(UTF8_BOM).unwrap_or(head);
-    let head = &head[..head.len().min(HEAD_BYTES)];
-    !head.is_empty()
-        && !head.starts_with(b"RIFF")
-        && head.iter().all(|b| matches!(b, b'\t' | b'\n' | b'\r' | b' '..=b'~'))
+/// Playlists players know by something further on: a session description (SDP) by its
+/// address, SGI's by its server.
+const ANYWHERE: [&[u8]; 2] = [b"c=IN IP", b"sgiNameServerHost="];
+/// Archives and packed files: gzip, compress, ZIP, RAR, 7z, xz, bzip2, zstd, lz4, CAB.
+const PACKED: [&[u8]; 10] = [
+    b"\x1F\x8B",
+    b"\x1F\x9D",
+    b"PK",
+    b"Rar!",
+    b"7z\xBC\xAF",
+    b"\xFD7zXZ",
+    b"BZh",
+    b"\x28\xB5\x2F\xFD",
+    b"\x04\x22\x4D\x18",
+    b"MSCF",
+];
+
+fn is_utf16(head: &[u8]) -> bool {
+    head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF")
 }
 
-/// Subtitles are texts; these starts are those of playlists that players look for.
+/// `head` without what players skip before they look at it.
+fn text_start(head: &[u8]) -> &[u8] {
+    let head = head.strip_prefix(UTF8_BOM).unwrap_or(head);
+    let blank = |b: &u8| b.is_ascii_whitespace() || *b == b'\x0B';
+    &head[head.iter().position(|b| !blank(b)).unwrap_or(head.len())..]
+}
+
+/// Any XML (DASH, ASX, XSPF, smooth streaming).
+fn is_xml(head: &[u8]) -> bool {
+    text_start(head).starts_with(b"<")
+}
+
+fn contains(head: &[u8], what: &[u8]) -> bool {
+    head.windows(what.len()).any(|w| w.eq_ignore_ascii_case(what))
+}
+
+/// What a player could look for anywhere, or unpack: it would open what it finds inside.
+fn hides_a_playlist(head: &[u8]) -> bool {
+    ANYWHERE.iter().any(|w| contains(head, w)) || PACKED.iter().any(|p| head.starts_with(p))
+}
+
+/// Whether `head` starts like one of the kinds of video the server has
+/// (`sppy_common::media::VIDEO_EXTS`), whatever its extension says.
+fn starts_like_a_video(head: &[u8]) -> bool {
+    let at = |i: usize, what: &[u8]| head.get(i..).is_some_and(|h| h.starts_with(what));
+    // MPEG-TS: `G` starts each packet of 188 bytes, or of 192 with a time before it (M2TS).
+    let packets = |first: usize, size: usize| at(first, b"G") && at(first + size, b"G");
+    VIDEO_STARTS.iter().any(|v| head.starts_with(v))
+        || (at(0, b"RIFF") && at(8, b"AVI "))
+        || (MP4_BOXES.iter().any(|kind| at(4, kind)) && !is_xml(head))
+        || packets(0, 188)
+        // The time can be any bytes, those of XML too; but no XML has a zero byte, and the
+        // header of a packet that starts a file does.
+        || (packets(4, 192) && (!is_xml(head) || head[..8].contains(&0)))
+}
+
+/// Whether a file that starts with `head` is something else than a video: a playlist most
+/// of all, as players open what it lists, or an archive, as they look for one inside. A
+/// list of what videos start with, not of what else there is: that has no end. The kinds
+/// whose first bytes are free to choose need the other checks as well. Texts players look
+/// through up to the first zero byte, which every video has early on.
+fn is_no_video(head: &[u8]) -> bool {
+    !head.is_empty() && (!starts_like_a_video(head) || hides_a_playlist(head) || !head.contains(&0))
+}
+
+/// Subtitles are texts of many kinds (and VobSub pictures), but none the server has starts
+/// like a playlist, is XML or an archive.
 fn is_playlist(head: &[u8]) -> bool {
-    let head = head.strip_prefix(UTF8_BOM).unwrap_or(head).trim_ascii_start();
-    [&b"#EXTM3U"[..], b"ffconcat", b"# mpv EDL"].iter().any(|start| head.starts_with(start))
+    // UTF-16: what matters here is ASCII, every other byte of which is zero.
+    let ascii: Vec<u8>;
+    let head = if is_utf16(head) {
+        ascii = head[2..].iter().copied().filter(|b| *b != 0).collect();
+        &ascii
+    } else {
+        head
+    };
+    let start = text_start(head);
+    is_xml(head)
+        || hides_a_playlist(head)
+        || PLAYLIST_STARTS
+            .iter()
+            .any(|p| start.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
 }
 
 /// Whether a range (`bytes=5-` asked for, `bytes 5-9/10` answered) starts past the start.
@@ -156,10 +238,16 @@ async fn forward(State(up): State<Arc<Upstream>>, req: Request) -> Response {
             && starts_later(res.headers().get(header::CONTENT_RANGE)));
     let mut body = res.bytes_stream();
     let mut head = Vec::new();
+    let subtitle = path.contains("/sub/");
     if checked {
-        while head.len() < UTF8_BOM.len() + HEAD_BYTES {
+        // Players look through a text up to its first zero byte.
+        let mut is_text = subtitle;
+        while head.len() < HEAD_BYTES || (is_text && head.len() < TEXT_BYTES) {
             match body.next().await {
-                Some(Ok(chunk)) => head.extend_from_slice(&chunk),
+                Some(Ok(chunk)) => {
+                    is_text &= !chunk.contains(&0);
+                    head.extend_from_slice(&chunk);
+                }
                 Some(Err(e)) => {
                     tracing::debug!("media relay: {e}");
                     return StatusCode::BAD_GATEWAY.into_response();
@@ -167,9 +255,9 @@ async fn forward(State(up): State<Arc<Upstream>>, req: Request) -> Response {
                 None => break,
             }
         }
-        let refused = if path.contains("/sub/") { is_playlist(&head) } else { is_text(&head) };
+        let refused = if subtitle { is_playlist(&head) } else { is_no_video(&head) };
         if refused {
-            tracing::warn!("the server sent a text or a playlist in place of media; refused");
+            tracing::warn!("the server sent something else in place of media; refused");
             return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
         }
     }

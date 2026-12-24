@@ -13,7 +13,7 @@ use support::*;
 async fn file_item_streams_from_server() {
     let dir = tempfile::tempdir().unwrap();
     let media = tempfile::tempdir().unwrap();
-    std::fs::write(media.path().join("Movie.mkv"), vec![7u8; 4096]).unwrap();
+    std::fs::write(media.path().join("Movie.mkv"), video(vec![0u8; 4096])).unwrap();
     std::fs::write(media.path().join("Movie.srt"), b"sub").unwrap();
     let cfg = ServerConfig {
         media: vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }],
@@ -77,7 +77,7 @@ async fn file_item_streams_from_server() {
 async fn preferred_subtitle_language_is_added_first() {
     let dir = tempfile::tempdir().unwrap();
     let media = tempfile::tempdir().unwrap();
-    std::fs::write(media.path().join("Movie.mkv"), vec![7u8; 1024]).unwrap();
+    std::fs::write(media.path().join("Movie.mkv"), video(vec![0u8; 1024])).unwrap();
     std::fs::write(media.path().join("Movie.en.srt"), b"en").unwrap();
     std::fs::write(media.path().join("Movie.ru.srt"), b"ru").unwrap();
     let cfg = ServerConfig {
@@ -112,7 +112,7 @@ async fn vobsub_is_given_to_the_player_as_a_local_idx_with_its_sub() {
     let dir = tempfile::tempdir().unwrap();
     let media = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
-    std::fs::write(media.path().join("Movie.mkv"), vec![7u8; 1024]).unwrap();
+    std::fs::write(media.path().join("Movie.mkv"), video(vec![0u8; 1024])).unwrap();
     std::fs::write(media.path().join("Movie.idx"), b"index").unwrap();
     std::fs::write(media.path().join("Movie.sub"), b"subpictures").unwrap();
     let cfg = ServerConfig {

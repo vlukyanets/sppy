@@ -20,7 +20,7 @@ fn pinned_link(server: &sppy_server::ServerHandle, pin: &str) -> String {
 async fn a_pinned_link_connects_and_media_reach_the_player() {
     let dir = tempfile::tempdir().unwrap();
     let media = tempfile::tempdir().unwrap();
-    let movie: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    let movie: Vec<u8> = video((0..100_000u32).map(|i| (i % 251) as u8).collect());
     std::fs::write(media.path().join("Movie.mkv"), &movie).unwrap();
     let cfg = ServerConfig {
         media: vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }],

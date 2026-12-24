@@ -300,3 +300,33 @@ async fn a_resumed_participant_gets_the_library_again() {
     assert_eq!(state_until_library(&mut again).await, ["Library"]);
     server.shutdown().await;
 }
+
+/// The library is everyone's: a room that opens after the scan has it as well.
+#[tokio::test]
+async fn a_room_added_while_the_server_runs_can_play_the_library() {
+    let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(media.path().join("Movie.mkv"), b"x").unwrap();
+    let config = ServerConfig {
+        media: vec![MediaRoot { name: "M".into(), path: media.path().into() }],
+        ..test_config()
+    };
+    let server = start_server(dir.path(), config).await;
+    let file_id = server.file_id(media.path(), std::path::Path::new("Movie.mkv"));
+    // Once the scan is over it brings nothing any more.
+    let main = Auth::Invite { token: server.invite_token() };
+    let (mut c, _) = TestClient::join(server.local_addr, main, "main").await;
+    c.recv_until(|m| matches!(m, ServerMsg::Library { roots } if roots.iter().any(|r| format!("{r:?}").contains("Movie.mkv")))).await;
+    let late = rooms::add(dir.path(), "late").unwrap();
+    let (mut c, _) = TestClient::join(server.local_addr, host(&late), "ann").await;
+    let sources = vec![Source::File { file_id }];
+    let req = c.req();
+    c.send(ClientMsg::command(req, Action::PlaylistAdd { sources, after: None })).await;
+    let answer = c
+        .recv_until(|m| match m {
+            ServerMsg::Playlist { items } => !items.is_empty(),
+            m => matches!(m, ServerMsg::Denied { .. }),
+        })
+        .await;
+    assert!(matches!(answer, ServerMsg::Playlist { .. }), "{answer:?}");
+    server.shutdown().await;
+}
