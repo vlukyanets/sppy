@@ -358,12 +358,16 @@ impl Link {
     async fn call(&mut self, cmd: &Command) -> PlayerResult<String> {
         let mut line = cmd.encode()?;
         line.push('\n');
-        self.write.write_all(line.as_bytes()).await.map_err(ipc_error)?;
+        // A failing connection is VLC's end as much as a closed one: a process that dies
+        // with something unread resets it.
+        self.write.write_all(line.as_bytes()).await.map_err(|_| PlayerError::Gone)?;
         let mut reply = String::new();
         match tokio::time::timeout(REPLY_TIMEOUT, self.read.read_line(&mut reply)).await {
             Ok(Ok(0)) => Err(PlayerError::Gone),
             Ok(Ok(_)) => Ok(reply.trim_end_matches(['\r', '\n']).to_owned()),
-            Ok(Err(e)) => Err(ipc_error(e)),
+            // Not a line of text: the next one may be.
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => Err(ipc_error(e)),
+            Ok(Err(_)) => Err(PlayerError::Gone),
             Err(_) => Err(PlayerError::Ipc("VLC did not answer".into())),
         }
     }
@@ -739,6 +743,24 @@ mod tests {
     #[test]
     fn module_announces_the_version_the_backend_expects() {
         assert!(MODULE.contains(&format!("local VERSION = \"{MODULE_VERSION}\"")));
+    }
+
+    /// A VLC that dies with a command unread resets the connection instead of closing it.
+    #[tokio::test]
+    async fn a_reset_connection_means_that_vlc_is_gone() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let vlc = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, write) = stream.into_split();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (_requests, rx) = mpsc::unbounded_channel();
+        let link = Link { read: BufReader::new(read), write };
+        tokio::spawn(drive(link, rx, tx, YtDlpSetup::default()));
+        // The first status request is there, and stays unread.
+        vlc.readable().await.unwrap();
+        drop(vlc);
+        let end = tokio::time::timeout(Duration::from_secs(5), events.recv()).await;
+        assert_eq!(end.expect("the driver goes on asking"), None);
     }
 
     #[test]
