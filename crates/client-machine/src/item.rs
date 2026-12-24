@@ -128,6 +128,11 @@ pub(crate) struct Current {
     file_id: Option<FileId>,
     /// Its subtitles in the order the player gets them: preferred language first.
     subtitles: Vec<Subtitle>,
+    /// The player could not open it, or lost it.
+    pub broken: bool,
+    /// The connection was lost since it was handed to the player: should the player lose it
+    /// too, that is why, and it is opened once more.
+    pub cut_off: bool,
 }
 
 /// What is known per item of the server I am on.
@@ -225,7 +230,32 @@ impl ClientMachine {
     }
 
     pub(crate) fn items_on_joined(&mut self) {
+        let wanted = self.current_item_id();
+        if let Some(c) = &mut self.items.current
+            && Some(c.id) == wanted
+        {
+            c.cut_off = true;
+            if c.broken {
+                let id = c.id;
+                self.resolve(id);
+            }
+        }
         self.apply_playback();
+    }
+
+    /// The player could not open the item, or lost it. After a lost connection it is opened
+    /// once more: the player may have tried until just after I was back.
+    pub(crate) fn item_broke(&mut self, message: String) {
+        let joined = self.conn.joined;
+        let Some(c) = &mut self.items.current else { return };
+        if c.cut_off && joined {
+            let id = c.id;
+            self.resolve(id);
+            return;
+        }
+        c.broken = true;
+        self.emit(UiEvent::Error(format!("The player could not open the media: {message}")));
+        self.fail(message);
     }
 
     pub(crate) fn items_on_playlist_changed(&mut self) {
@@ -286,6 +316,8 @@ impl ClientMachine {
             phase: Phase::Preparing(Step::Locating),
             file_id: file_id.clone(),
             subtitles,
+            broken: false,
+            cut_off: false,
         });
         match &item.source {
             Source::File { file_id } if !file_id.is_well_formed() => {

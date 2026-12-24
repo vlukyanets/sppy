@@ -95,6 +95,12 @@ impl DriftController {
         self.correcting = false;
     }
 
+    /// The player may have opened its next item at another speed than the one it was told:
+    /// go by what it reports.
+    pub fn forget_speed(&mut self) {
+        self.commanded_speed = None;
+    }
+
     pub fn set_catch_up(&mut self, catch_up: CatchUp) {
         self.catch_up = catch_up;
     }

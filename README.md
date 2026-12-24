@@ -569,7 +569,8 @@ stateDiagram-v2
     Opening --> Unable: the player could not open it
     Opening --> Preparing: another item or my own file
     Following --> Preparing: another item or my own file
-    Unable --> Preparing: another item or my own file
+    Following --> Unable: the player lost it
+    Unable --> Preparing: another item, my own file or connected again
 ```
 
 Without an item, or once the player is gone, it is `Idle` again from any state.

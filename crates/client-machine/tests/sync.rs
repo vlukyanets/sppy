@@ -565,6 +565,43 @@ fn a_pause_between_two_items_is_known_in_the_next_one() {
     assert_eq!(player_cmds(&h.input(Input::Tick)), [PlayerCmd::Play]);
 }
 
+/// VLC opens every item paused and at normal speed, and says so: the speed it was last told
+/// is not the one it runs at.
+#[test]
+fn a_player_that_opens_the_next_item_at_normal_speed_gets_the_rooms_again() {
+    let room = |id, now| PlaybackState { speed: 1.25, ..playback(Some(id), 0, now, false) };
+    let mut h = in_step_with(MachineSettings { catch_up: sppy_sync::CatchUp::Jumps, ..settings() });
+    let now = h.now;
+    let mut effects = h.msg(ServerMsg::Playback(PlaybackState {
+        speed: 1.25,
+        ..playback(Some(1), now, now, false)
+    }));
+    for _ in 0..20 {
+        effects.extend(h.later(250).input(Input::Tick));
+    }
+    assert_eq!(speeds(&effects).last(), Some(&1.25), "{effects:?}");
+    h.event(PlayerEvent::Speed(1.25));
+
+    let now = h.now;
+    h.msg(ServerMsg::Playlist {
+        items: vec![
+            url_item(1, "https://example.invalid/a.mkv", ME),
+            url_item(2, "https://example.invalid/b.mkv", ME),
+        ],
+    });
+    h.msg(ServerMsg::Playback(room(2, now)));
+    h.event(PlayerEvent::Pause(true));
+    h.event(PlayerEvent::Speed(1.0));
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    assert_eq!(player_cmds(&h.input(Input::Tick)), [PlayerCmd::Play]);
+    h.event(PlayerEvent::Pause(false));
+    let mut effects = Vec::new();
+    for _ in 0..12 {
+        effects.extend(h.later(250).input(Input::Tick));
+    }
+    assert!(speeds(&effects).contains(&1.25), "{effects:?}");
+}
+
 /// Where a seek lands says how long it took only if the room played on meanwhile.
 #[test]
 fn a_seek_landing_after_the_room_jumped_does_not_change_the_next_one() {

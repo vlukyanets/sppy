@@ -6,7 +6,6 @@ use sppy_player_types::PlayerEvent;
 use sppy_proto::{FileId, ItemId, Source};
 
 use crate::ClientMachine;
-use crate::api::UiEvent;
 use crate::io::{Effect, Located, Priority, Purpose};
 use crate::item::{Media, Phase, Reserve};
 
@@ -81,10 +80,7 @@ impl ClientMachine {
                 if self.media_mut().is_none() {
                     return;
                 }
-                self.emit(UiEvent::Error(format!(
-                    "The player could not open the media: {message}"
-                )));
-                self.fail(message.clone());
+                self.item_broke(message.clone());
             }
             _ => {}
         }

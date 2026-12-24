@@ -25,6 +25,13 @@ pub const PAUSED_JUMP_MS: u64 = 300;
 pub const BUFFERING_AFTER_MS: u64 = 500;
 /// A status this close to a seek target answers that seek.
 pub const SEEK_MATCH_MS: u64 = 1000;
+/// VLC may go back to showing the time from before a seek up to this long after it showed
+/// the target.
+pub const SEEK_UNDONE_MS: u64 = 1000;
+/// A paused VLC that shows an old time this long, with nothing left to buffer, stays there.
+const SEEK_SETTLED_MS: u64 = 500;
+/// Times from before a seek that are remembered: a seek can come on top of others.
+const TIMES_BEFORE_SEEK: usize = 16;
 /// Steps remembered to undo the polling delay (about 3 s of playback).
 const STEP_WINDOW: usize = 12;
 /// A seek VLC never shows is forgotten after this long.
@@ -46,6 +53,7 @@ pub enum Action {
     Restore {
         position_ms: u64,
         paused: bool,
+        speed: f64,
     },
 }
 
@@ -79,12 +87,39 @@ struct PendingSeek {
     internal: bool,
 }
 
+/// A seek VLC has shown but may not have carried out yet. It shows the target at once; when
+/// the seek meets the end of a buffering, it then shows the old time again, through all the
+/// buffering the seek takes, and only then where it plays on.
+#[derive(Debug, Clone)]
+struct Landing {
+    target_ms: u64,
+    shown_ms: u64,
+    /// VLC's times from before this seek: those of the seeks it came on top of as well, with
+    /// their targets.
+    old_ms: Vec<u64>,
+    /// VLC shows an old time again.
+    undone: bool,
+    /// Since when VLC shows it paused and with a full cache.
+    still_since_ms: Option<u64>,
+    /// Made in VLC, not by us.
+    by_user: bool,
+}
+
+impl Landing {
+    /// Whether an old time may still mean this seek.
+    fn may_be_undone(&self, now_ms: u64) -> bool {
+        self.undone || now_ms.saturating_sub(self.shown_ms) <= SEEK_UNDONE_MS
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Tracker {
     phase: Phase,
     paused: bool,
     rate_ppm: u64,
     requested_speed: Option<f64>,
+    /// A speed asked for while VLC had nothing open to set it on.
+    held_speed: Option<f64>,
     /// VLC's time at its last step.
     raw_ms: u64,
     /// Position at `base_at_ms`; extrapolated from there while playing and no step is known.
@@ -96,6 +131,7 @@ pub struct Tracker {
     steps: std::collections::VecDeque<(u64, u64)>,
     length_ms: Option<u64>,
     pending_seek: Option<PendingSeek>,
+    landing: Option<Landing>,
     /// The pause state we set ourselves and VLC has not shown yet, with the time we set it.
     expected_pause: Option<(bool, u64)>,
     cache_low_since: Option<u64>,
@@ -112,12 +148,14 @@ impl Default for Tracker {
             paused: true,
             rate_ppm: 1_000_000,
             requested_speed: None,
+            held_speed: None,
             raw_ms: 0,
             base_ms: 0,
             base_at_ms: 0,
             steps: std::collections::VecDeque::new(),
             length_ms: None,
             pending_seek: None,
+            landing: None,
             expected_pause: None,
             cache_low_since: None,
             buffering: false,
@@ -189,12 +227,16 @@ impl Tracker {
 
     pub fn speed_sent(&mut self, speed: f64) {
         self.requested_speed = Some(speed);
+        self.held_speed = (self.phase != Phase::Open).then_some(speed);
     }
 
     /// The current position estimate.
     pub fn position_ms(&self, now_ms: u64) -> u64 {
         if self.paused || self.phase != Phase::Open {
             return self.base_ms;
+        }
+        if let Some(l) = self.landing.as_ref().filter(|l| l.undone) {
+            return l.target_ms;
         }
         let rate = ppm_to_speed(self.rate_ppm);
         let latest = self.steps.back().map_or(self.base_at_ms, |&(at, _)| at);
@@ -285,10 +327,97 @@ impl Tracker {
     }
 
     fn step(&mut self, time_ms: u64, now_ms: u64) {
+        let latest = self.steps.back().map_or(self.base_at_ms, |&(at, _)| at);
+        // VLC stood still, or is behind what it said: what the steps before predict is over.
+        if now_ms.saturating_sub(latest) > MAX_EXTRAPOLATE_MS || time_ms < self.raw_ms {
+            self.rebase(time_ms, now_ms);
+        }
         if self.steps.len() == STEP_WINDOW {
             self.steps.pop_front();
         }
         self.steps.push_back((now_ms, time_ms));
+    }
+
+    /// VLC shows the target of a seek; `raw_ms` is still its time from before.
+    fn seek_shown(&mut self, target_ms: u64, now_ms: u64, by_user: bool) {
+        let mut old_ms = self.landing.take().filter(|l| l.may_be_undone(now_ms)).map_or_else(
+            Vec::new,
+            |mut l| {
+                l.old_ms.push(l.target_ms);
+                l.old_ms
+            },
+        );
+        old_ms.push(self.raw_ms);
+        old_ms.drain(..old_ms.len().saturating_sub(TIMES_BEFORE_SEEK));
+        self.landing = Some(Landing {
+            target_ms,
+            shown_ms: now_ms,
+            old_ms,
+            undone: false,
+            still_since_ms: None,
+            by_user,
+        });
+        self.raw_ms = target_ms;
+        self.rebase(target_ms, now_ms);
+    }
+
+    /// VLC shows another time than before, not because of a seek of ours. Returns where
+    /// its user jumped, if that is what it means.
+    fn time_changed(&mut self, time_ms: u64, now_ms: u64) -> Option<u64> {
+        if let Some(l) = &mut self.landing
+            && l.may_be_undone(now_ms)
+        {
+            let to_target = time_ms.abs_diff(l.target_ms);
+            let to_old = l.old_ms.iter().map(|old| time_ms.abs_diff(*old)).min();
+            if to_old.is_some_and(|d| d <= USER_SEEK_MS && d < to_target) {
+                l.undone = true;
+                self.raw_ms = time_ms;
+                return None;
+            }
+            let plays_on = time_ms.abs_diff(self.raw_ms) <= USER_SEEK_MS;
+            if l.undone && (to_target <= SEEK_MATCH_MS || plays_on) {
+                // It has landed, or it never will: VLC plays on where it was.
+                let gave_up = to_target > SEEK_MATCH_MS && l.by_user;
+                self.landing = None;
+                self.raw_ms = time_ms;
+                self.rebase(time_ms, now_ms);
+                return gave_up.then_some(time_ms);
+            }
+            if to_target <= SEEK_MATCH_MS && time_ms > l.target_ms {
+                self.landing = None;
+            }
+        } else {
+            self.landing = None;
+        }
+        let far = if self.paused { PAUSED_JUMP_MS } else { USER_SEEK_MS };
+        // A step late after a pause or a stall is near one of the two.
+        if time_ms.abs_diff(self.raw_ms) > far && time_ms.abs_diff(self.position_ms(now_ms)) > far {
+            self.seek_shown(time_ms, now_ms, true);
+            return Some(time_ms);
+        }
+        if !self.paused {
+            self.step(time_ms, now_ms);
+        }
+        self.raw_ms = time_ms;
+        None
+    }
+
+    /// A paused VLC's time does not move, so an old time that stays is where it is: its
+    /// user jumped back there, or it did not carry the seek out. Returns where, if the
+    /// seek was the user's.
+    fn settle_paused(&mut self, cache_full: bool, now_ms: u64) -> Option<u64> {
+        let l = self.landing.as_mut().filter(|l| l.undone)?;
+        if !self.paused || !cache_full {
+            l.still_since_ms = None;
+            return None;
+        }
+        if now_ms.saturating_sub(*l.still_since_ms.get_or_insert(now_ms)) < SEEK_SETTLED_MS {
+            return None;
+        }
+        let by_user = l.by_user;
+        self.landing = None;
+        self.rebase(self.raw_ms, now_ms);
+        by_user.then_some(self.raw_ms)
     }
 
     fn input_open(&mut self, now_ms: u64, s: &Status) -> Vec<Action> {
@@ -300,12 +429,16 @@ impl Tracker {
             Phase::Loading { restore, .. } => {
                 self.phase = Phase::Open;
                 self.paused = s.state == InputState::Paused;
-                self.rate_ppm = s.rate_ppm;
                 self.raw_ms = time_ms;
                 self.rebase(time_ms, now_ms);
                 self.length_ms = length_ms;
                 match restore {
                     None => {
+                        self.rate_ppm = s.rate_ppm;
+                        // VLC opens an item paused and at normal speed, whatever it did
+                        // with the one before.
+                        out.push(Action::Event(PlayerEvent::Pause(self.paused)));
+                        out.push(Action::Event(PlayerEvent::Speed(self.speed())));
                         let title = (!s.title.is_empty()).then(|| s.title.clone());
                         out.push(Action::Event(PlayerEvent::FileLoaded {
                             duration_ms: length_ms,
@@ -315,7 +448,12 @@ impl Tracker {
                     }
                     Some(r) => {
                         out.push(Action::AddSubtitles);
-                        out.push(Action::Restore { position_ms: r.position_ms, paused: r.paused });
+                        // The last speed reported stays: one that differs is told.
+                        out.push(Action::Restore {
+                            position_ms: r.position_ms,
+                            paused: r.paused,
+                            speed: self.held_speed.take().unwrap_or_else(|| self.speed()),
+                        });
                         // VLC opens paused; the restore must not look like the user's doing.
                         self.paused = r.paused;
                         self.expected_pause = Some((r.paused, now_ms));
@@ -362,8 +500,7 @@ impl Tracker {
         if let Some(seek) = self.pending_seek {
             if time_ms.abs_diff(seek.target_ms) <= SEEK_MATCH_MS {
                 self.pending_seek = None;
-                self.raw_ms = time_ms;
-                self.rebase(time_ms, now_ms);
+                self.seek_shown(time_ms, now_ms, false);
                 if !seek.internal {
                     out.push(Action::Event(PlayerEvent::Seeked { position_ms: time_ms }));
                 }
@@ -371,21 +508,16 @@ impl Tracker {
                 self.pending_seek = None;
             }
         }
-        if self.pending_seek.is_none() && time_ms != self.raw_ms {
-            let jump = if self.paused {
-                time_ms.abs_diff(self.raw_ms) > PAUSED_JUMP_MS
-            } else {
-                time_ms.abs_diff(self.position_ms(now_ms)) > USER_SEEK_MS
-            };
-            self.raw_ms = time_ms;
-            if jump {
-                self.rebase(time_ms, now_ms);
-            } else if !self.paused {
-                self.step(time_ms, now_ms);
-            }
-            if jump {
-                out.push(Action::Event(PlayerEvent::Seeked { position_ms: time_ms }));
-            }
+        if self.pending_seek.is_none()
+            && time_ms != self.raw_ms
+            && let Some(position_ms) = self.time_changed(time_ms, now_ms)
+        {
+            out.push(Action::Event(PlayerEvent::Seeked { position_ms }));
+        }
+        if self.pending_seek.is_none()
+            && let Some(position_ms) = self.settle_paused(s.cache_permille >= 1000, now_ms)
+        {
+            out.push(Action::Event(PlayerEvent::Seeked { position_ms }));
         }
 
         if s.cache_permille < 1000 {
@@ -456,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_reports_the_file_and_asks_for_subtitles_but_no_pause() {
+    fn opening_reports_how_the_player_stands_then_the_file() {
         let mut t = Tracker::new();
         t.load_sent(0);
         assert_eq!(t.observe(10, None), vec![]);
@@ -464,6 +596,8 @@ mod tests {
         assert_eq!(
             t.observe(70, Some(&paused(0))),
             vec![
+                Action::Event(PlayerEvent::Pause(true)),
+                Action::Event(PlayerEvent::Speed(1.0)),
                 Action::Event(PlayerEvent::FileLoaded {
                     duration_ms: Some(LEN),
                     title: Some("Episode 1".into())
@@ -508,7 +642,11 @@ mod tests {
         let s = Status { length_us: 0, title: String::new(), ..paused(0) };
         assert_eq!(
             events(t.observe(10, Some(&s))),
-            vec![PlayerEvent::FileLoaded { duration_ms: None, title: None }]
+            vec![
+                PlayerEvent::Pause(true),
+                PlayerEvent::Speed(1.0),
+                PlayerEvent::FileLoaded { duration_ms: None, title: None }
+            ]
         );
     }
 
@@ -588,6 +726,169 @@ mod tests {
         assert_eq!(events(t.observe(3100, Some(&playing(250)))), vec![PlayerEvent::TimePos(550)]);
     }
 
+    fn seeked(events: &[PlayerEvent]) -> Vec<u64> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                PlayerEvent::Seeked { position_ms } => Some(*position_ms),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Feeds what VLC showed (when, its time, its cache) and gives back the events.
+    fn feed(t: &mut Tracker, shown: &[(u64, u64, u64)]) -> Vec<PlayerEvent> {
+        let mut out = Vec::new();
+        for &(at, time_ms, cache_permille) in shown {
+            out.extend(events(t.observe(at, Some(&Status { cache_permille, ..playing(time_ms) }))));
+        }
+        out
+    }
+
+    /// As VLC 3 does on a slow network: it shows the target at once, a moment later the time
+    /// it had before, through all the buffering, and then where it plays on.
+    const LANDS_LATE: [(u64, u64, u64); 6] = [
+        (2210, 20_000, 1000),
+        (2310, 300, 0),
+        (5000, 300, 500),
+        (7600, 300, 1000),
+        (7750, 20_150, 1000),
+        (8000, 20_400, 1000),
+    ];
+
+    #[test]
+    fn the_old_time_shown_after_our_seek_is_no_jump_back() {
+        let mut t = open_and_play();
+        t.seek_sent(20_000, 2200);
+        let events = feed(&mut t, &LANDS_LATE);
+        assert_eq!(seeked(&events), [20_000], "{events:?}");
+        let before = events.iter().any(|e| matches!(e, PlayerEvent::TimePos(ms) if *ms < 20_000));
+        assert!(!before, "said to be back where it was: {events:?}");
+        assert_eq!(events.last(), Some(&PlayerEvent::TimePos(20_400)));
+    }
+
+    #[test]
+    fn the_old_time_shown_after_a_jump_made_in_vlc_is_no_jump_back() {
+        let mut t = open_and_play();
+        let events = feed(&mut t, &LANDS_LATE);
+        assert_eq!(seeked(&events), [20_000], "{events:?}");
+    }
+
+    /// The old time of a seek is the target of the one before, if that one was still landing.
+    #[test]
+    fn a_seek_on_top_of_one_still_landing_is_no_jump_back_to_that_one() {
+        let mut t = open_and_play();
+        t.seek_sent(20_000, 2200);
+        let mut out = feed(&mut t, &LANDS_LATE[..4]);
+        t.seek_sent(40_000, 7650);
+        out.extend(feed(&mut t, &[(7660, 40_000, 1000), (7740, 20_310, 1000)]));
+        out.extend(feed(&mut t, &[(12_000, 20_310, 1000), (12_150, 40_150, 1000)]));
+        assert_eq!(seeked(&out), [20_000, 40_000], "{out:?}");
+        assert_eq!(out.last(), Some(&PlayerEvent::TimePos(40_150)));
+    }
+
+    /// A stream VLC cannot seek in plays on where it was: nobody jumped there, and the room
+    /// must not go there either.
+    #[test]
+    fn a_seek_vlc_does_not_carry_out_is_told_as_a_position() {
+        let mut t = open_and_play();
+        t.seek_sent(20_000, 2200);
+        let mut shown = vec![(2210, 20_000, 1000)];
+        shown.extend((0..12).map(|i| (2310 + i * 250, 300 + i * 250, 1000)));
+        let events = feed(&mut t, &shown);
+        assert_eq!(seeked(&events), [20_000], "{events:?}");
+        assert_eq!(events.last(), Some(&PlayerEvent::TimePos(300 + 11 * 250)));
+    }
+
+    /// Its time stands still while paused, so nothing else would ever tell the two apart.
+    #[test]
+    fn a_quick_jump_there_and_back_in_a_paused_vlc_is_two_seeks() {
+        let mut t = open_and_play();
+        t.observe(2100, Some(&paused(0)));
+        let mut shown = vec![(3000, 10_000), (3400, 20_000)];
+        shown.extend((0..20).map(|i| (3800 + i * 50, 10_000)));
+        let mut out = Vec::new();
+        for (at, time_ms) in shown {
+            out.extend(events(t.observe(at, Some(&paused(time_ms)))));
+        }
+        assert_eq!(seeked(&out), [10_000, 20_000, 10_000], "{out:?}");
+        assert_eq!(t.position_ms(4750), 10_000);
+    }
+
+    #[test]
+    fn our_seek_undone_in_a_paused_vlc_is_told_as_a_position() {
+        let mut t = open_and_play();
+        t.observe(2100, Some(&paused(0)));
+        t.seek_sent(20_000, 2200);
+        let mut out = events(t.observe(2210, Some(&paused(20_000))));
+        for i in 0..20 {
+            out.extend(events(t.observe(2300 + i * 50, Some(&paused(0)))));
+        }
+        assert_eq!(seeked(&out), [20_000], "{out:?}");
+        assert_eq!(out.last(), Some(&PlayerEvent::TimePos(0)));
+    }
+
+    #[test]
+    fn a_seek_that_lands_late_in_a_paused_vlc_is_no_jump_back() {
+        let mut t = open_and_play();
+        t.observe(2100, Some(&paused(0)));
+        t.seek_sent(20_000, 2200);
+        let mut out = Vec::new();
+        for (at, time_ms, cache_permille) in LANDS_LATE {
+            let shown = Status { cache_permille, ..paused(time_ms) };
+            out.extend(events(t.observe(at, Some(&shown))));
+        }
+        assert_eq!(seeked(&out), [20_000], "{out:?}");
+    }
+
+    #[test]
+    fn a_jump_back_made_in_vlc_a_while_after_a_seek_is_a_seek() {
+        let mut t = open_and_play();
+        t.observe(2100, Some(&paused(0)));
+        t.seek_sent(20_000, 2200);
+        t.observe(2210, Some(&paused(20_000)));
+        t.observe(4000, Some(&paused(20_000)));
+        assert_eq!(seeked(&events(t.observe(4050, Some(&paused(0))))), [0]);
+    }
+
+    /// The last step of the playback may come after the pause.
+    #[test]
+    fn a_step_shown_after_the_pause_is_no_seek() {
+        let mut t = open_and_play();
+        t.observe(2250, Some(&playing(250)));
+        t.observe(2560, Some(&paused(250)));
+        let events = events(t.observe(2600, Some(&paused(580))));
+        assert!(seeked(&events).is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn playing_on_after_a_stall_is_no_seek() {
+        for speed in [1, 2] {
+            let mut t = Tracker::new();
+            let at = |now: u64, time_ms: u64, cache_permille: u64| {
+                let rate_ppm = speed * 1_000_000;
+                (now, Status { rate_ppm, cache_permille, ..playing(time_ms * speed) })
+            };
+            t.load_sent(1000);
+            t.observe(1000, Some(&paused(0)));
+            let mut out = Vec::new();
+            for i in 0..8 {
+                let (now, s) = at(2000 + i * 250, i * 250, 1000);
+                out.extend(events(t.observe(now, Some(&s))));
+            }
+            for i in 0..100 {
+                let (now, s) = at(3800 + i * 50, 1750, 0);
+                out.extend(events(t.observe(now, Some(&s))));
+            }
+            for i in 1..8 {
+                let (now, s) = at(8800 + i * 250, 1750 + i * 250, 1000);
+                out.extend(events(t.observe(now, Some(&s))));
+            }
+            assert!(seeked(&out).is_empty(), "at {speed}x: {out:?}");
+            assert_eq!(out.last(), Some(&PlayerEvent::TimePos(3500 * speed)), "at {speed}x");
+        }
+    }
+
     #[test]
     fn a_jump_while_paused_is_a_seek() {
         let mut t = open_and_play();
@@ -623,7 +924,7 @@ mod tests {
         t.load_sent(10_000);
         assert!(matches!(
             events(t.observe(10_050, Some(&paused(0))))[..],
-            [PlayerEvent::FileLoaded { .. }]
+            [.., PlayerEvent::FileLoaded { .. }]
         ));
     }
 
@@ -703,10 +1004,29 @@ mod tests {
         // VLC opens it paused at 0; the restore puts it back without any events.
         assert_eq!(
             t.observe(2500, Some(&paused(0))),
-            vec![Action::AddSubtitles, Action::Restore { position_ms: 300, paused: false }]
+            vec![
+                Action::AddSubtitles,
+                Action::Restore { position_ms: 300, paused: false, speed: 1.0 }
+            ]
         );
         assert_eq!(events(t.observe(2510, Some(&paused(300)))), vec![PlayerEvent::TimePos(300)]);
         assert_eq!(events(t.observe(2600, Some(&playing(300)))), vec![PlayerEvent::TimePos(390)]);
+    }
+
+    /// VLC opens every item at normal speed, one it had open before as well.
+    #[test]
+    fn an_item_opened_again_gets_its_speed_back() {
+        let mut t = open_and_play();
+        t.speed_sent(1.25);
+        let fast = |time_ms| Status { rate_ppm: 1_250_000, ..playing(time_ms) };
+        t.observe(2100, Some(&fast(0)));
+        assert_eq!(t.observe(2300, None), vec![Action::Reload]);
+        let restored = t.observe(2500, Some(&paused(0)));
+        assert!(
+            matches!(restored[..], [_, Action::Restore { speed, .. }] if speed == 1.25),
+            "{restored:?}"
+        );
+        assert_eq!(events(t.observe(2510, Some(&fast(350)))), vec![PlayerEvent::TimePos(350)]);
     }
 
     #[test]
@@ -718,7 +1038,10 @@ mod tests {
         assert!(t.seek_sent(60_000, 3000));
         assert_eq!(
             t.observe(3200, Some(&paused(0))),
-            vec![Action::AddSubtitles, Action::Restore { position_ms: 60_000, paused: false }]
+            vec![
+                Action::AddSubtitles,
+                Action::Restore { position_ms: 60_000, paused: false, speed: 1.0 }
+            ]
         );
         assert_eq!(
             events(t.observe(3250, Some(&playing(60_000)))),

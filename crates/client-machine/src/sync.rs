@@ -171,6 +171,7 @@ impl ClientMachine {
                 m.pos_at_ms = now;
                 self.follow.echo.load_finished();
                 self.follow.controller.reset_settle(now);
+                self.follow.controller.forget_speed();
                 return;
             }
             _ => return,
