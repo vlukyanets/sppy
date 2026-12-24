@@ -36,6 +36,8 @@ pub enum PlayerEvent {
         position_ms: u64,
     },
     Speed(f64),
+    /// The item is open. A player that does not keep its pause and its speed from the item
+    /// before reports both just before this.
     FileLoaded {
         duration_ms: Option<u64>,
         title: Option<String>,

@@ -160,6 +160,46 @@ async fn vlc_speed_is_reported_as_asked() {
     assert_eq!(ev, PlayerEvent::Speed(1.05));
 }
 
+/// Unlike mpv, VLC keeps neither its pause nor its speed when it opens another item: whoever
+/// steers it has to hear of both.
+#[tokio::test]
+async fn vlc_says_that_the_next_item_opens_paused_and_at_normal_speed() {
+    let Some(mut v) = open(10).await else { return };
+    let Some(next) = make_clip(v.dir.path(), "next.mkv", 10) else { return };
+    v.player.play().await.unwrap();
+    v.player.set_speed(1.5).await.unwrap();
+    wait_for(&mut v.player, 5, |e| *e == PlayerEvent::Speed(1.5)).await;
+    wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms > 300)).await;
+    v.player.load(MediaSource::Path(next), vec![]).await.unwrap();
+    let (mut paused, mut speed) = (false, 1.5);
+    loop {
+        match wait_for(&mut v.player, 10, |_| true).await {
+            PlayerEvent::Pause(p) => paused = p,
+            PlayerEvent::Speed(s) => speed = s,
+            PlayerEvent::FileLoaded { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!((paused, speed), (true, 1.0));
+    v.player.play().await.unwrap();
+    wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms > 300)).await;
+}
+
+#[tokio::test]
+async fn vlc_opens_an_item_again_at_the_speed_it_had() {
+    let Some(mut v) = open(3).await else { return };
+    v.player.set_speed(1.5).await.unwrap();
+    v.player.seek(2500).await.unwrap();
+    v.player.play().await.unwrap();
+    wait_for(&mut v.player, 10, |e| *e == PlayerEvent::Eof).await;
+    v.player.seek(500).await.unwrap();
+    wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
+    let start = tokio::time::Instant::now();
+    wait_for(&mut v.player, 10, |e| *e == PlayerEvent::Eof).await;
+    let took = start.elapsed().as_millis();
+    assert!((1300..2100).contains(&took), "2.5 s of the clip took {took} ms");
+}
+
 #[tokio::test]
 async fn vlc_reports_the_end() {
     let Some(mut v) = open(3).await else { return };

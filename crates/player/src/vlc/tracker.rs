@@ -46,6 +46,7 @@ pub enum Action {
     Restore {
         position_ms: u64,
         paused: bool,
+        speed: f64,
     },
 }
 
@@ -85,6 +86,8 @@ pub struct Tracker {
     paused: bool,
     rate_ppm: u64,
     requested_speed: Option<f64>,
+    /// A speed asked for while VLC had nothing open to set it on.
+    held_speed: Option<f64>,
     /// VLC's time at its last step.
     raw_ms: u64,
     /// Position at `base_at_ms`; extrapolated from there while playing and no step is known.
@@ -112,6 +115,7 @@ impl Default for Tracker {
             paused: true,
             rate_ppm: 1_000_000,
             requested_speed: None,
+            held_speed: None,
             raw_ms: 0,
             base_ms: 0,
             base_at_ms: 0,
@@ -189,6 +193,7 @@ impl Tracker {
 
     pub fn speed_sent(&mut self, speed: f64) {
         self.requested_speed = Some(speed);
+        self.held_speed = (self.phase != Phase::Open).then_some(speed);
     }
 
     /// The current position estimate.
@@ -300,12 +305,16 @@ impl Tracker {
             Phase::Loading { restore, .. } => {
                 self.phase = Phase::Open;
                 self.paused = s.state == InputState::Paused;
-                self.rate_ppm = s.rate_ppm;
                 self.raw_ms = time_ms;
                 self.rebase(time_ms, now_ms);
                 self.length_ms = length_ms;
                 match restore {
                     None => {
+                        self.rate_ppm = s.rate_ppm;
+                        // VLC opens an item paused and at normal speed, whatever it did
+                        // with the one before.
+                        out.push(Action::Event(PlayerEvent::Pause(self.paused)));
+                        out.push(Action::Event(PlayerEvent::Speed(self.speed())));
                         let title = (!s.title.is_empty()).then(|| s.title.clone());
                         out.push(Action::Event(PlayerEvent::FileLoaded {
                             duration_ms: length_ms,
@@ -315,7 +324,12 @@ impl Tracker {
                     }
                     Some(r) => {
                         out.push(Action::AddSubtitles);
-                        out.push(Action::Restore { position_ms: r.position_ms, paused: r.paused });
+                        // The last speed reported stays: one that differs is told.
+                        out.push(Action::Restore {
+                            position_ms: r.position_ms,
+                            paused: r.paused,
+                            speed: self.held_speed.take().unwrap_or_else(|| self.speed()),
+                        });
                         // VLC opens paused; the restore must not look like the user's doing.
                         self.paused = r.paused;
                         self.expected_pause = Some((r.paused, now_ms));
@@ -456,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_reports_the_file_and_asks_for_subtitles_but_no_pause() {
+    fn opening_reports_how_the_player_stands_then_the_file() {
         let mut t = Tracker::new();
         t.load_sent(0);
         assert_eq!(t.observe(10, None), vec![]);
@@ -464,6 +478,8 @@ mod tests {
         assert_eq!(
             t.observe(70, Some(&paused(0))),
             vec![
+                Action::Event(PlayerEvent::Pause(true)),
+                Action::Event(PlayerEvent::Speed(1.0)),
                 Action::Event(PlayerEvent::FileLoaded {
                     duration_ms: Some(LEN),
                     title: Some("Episode 1".into())
@@ -508,7 +524,11 @@ mod tests {
         let s = Status { length_us: 0, title: String::new(), ..paused(0) };
         assert_eq!(
             events(t.observe(10, Some(&s))),
-            vec![PlayerEvent::FileLoaded { duration_ms: None, title: None }]
+            vec![
+                PlayerEvent::Pause(true),
+                PlayerEvent::Speed(1.0),
+                PlayerEvent::FileLoaded { duration_ms: None, title: None }
+            ]
         );
     }
 
@@ -623,7 +643,7 @@ mod tests {
         t.load_sent(10_000);
         assert!(matches!(
             events(t.observe(10_050, Some(&paused(0))))[..],
-            [PlayerEvent::FileLoaded { .. }]
+            [.., PlayerEvent::FileLoaded { .. }]
         ));
     }
 
@@ -703,10 +723,29 @@ mod tests {
         // VLC opens it paused at 0; the restore puts it back without any events.
         assert_eq!(
             t.observe(2500, Some(&paused(0))),
-            vec![Action::AddSubtitles, Action::Restore { position_ms: 300, paused: false }]
+            vec![
+                Action::AddSubtitles,
+                Action::Restore { position_ms: 300, paused: false, speed: 1.0 }
+            ]
         );
         assert_eq!(events(t.observe(2510, Some(&paused(300)))), vec![PlayerEvent::TimePos(300)]);
         assert_eq!(events(t.observe(2600, Some(&playing(300)))), vec![PlayerEvent::TimePos(390)]);
+    }
+
+    /// VLC opens every item at normal speed, one it had open before as well.
+    #[test]
+    fn an_item_opened_again_gets_its_speed_back() {
+        let mut t = open_and_play();
+        t.speed_sent(1.25);
+        let fast = |time_ms| Status { rate_ppm: 1_250_000, ..playing(time_ms) };
+        t.observe(2100, Some(&fast(0)));
+        assert_eq!(t.observe(2300, None), vec![Action::Reload]);
+        let restored = t.observe(2500, Some(&paused(0)));
+        assert!(
+            matches!(restored[..], [_, Action::Restore { speed, .. }] if speed == 1.25),
+            "{restored:?}"
+        );
+        assert_eq!(events(t.observe(2510, Some(&fast(350)))), vec![PlayerEvent::TimePos(350)]);
     }
 
     #[test]
@@ -718,7 +757,10 @@ mod tests {
         assert!(t.seek_sent(60_000, 3000));
         assert_eq!(
             t.observe(3200, Some(&paused(0))),
-            vec![Action::AddSubtitles, Action::Restore { position_ms: 60_000, paused: false }]
+            vec![
+                Action::AddSubtitles,
+                Action::Restore { position_ms: 60_000, paused: false, speed: 1.0 }
+            ]
         );
         assert_eq!(
             events(t.observe(3250, Some(&playing(60_000)))),

@@ -518,12 +518,13 @@ impl Driver {
                 None => Ok(()),
             },
             Action::StopOpening => self.link.send(&Command::Clear).await,
-            Action::Restore { position_ms, paused } => {
+            Action::Restore { position_ms, paused, speed } => {
+                let rate = self.link.send(&Command::Rate { ppm: wire::speed_to_ppm(speed) }).await;
                 let seek =
                     self.link.send(&Command::Seek { us: position_ms.saturating_mul(1000) }).await;
                 let state =
                     self.link.send(if paused { &Command::Pause } else { &Command::Play }).await;
-                seek.and(state)
+                rate.and(seek).and(state)
             }
         }
     }

@@ -27,8 +27,9 @@ pub(crate) enum PlayerState {
 #[derive(Debug)]
 pub(crate) struct Player {
     pub state: PlayerState,
-    /// Whether it is paused and how fast it runs, as it last reported: it keeps both when it
-    /// opens another item, and says nothing of them then, as they do not change.
+    /// Whether it is paused and how fast it runs, as it last reported. mpv keeps both
+    /// when it opens another item and says nothing of them then, as they do not change; a
+    /// player that does not keep them (VLC) reports both before `FileLoaded`.
     pub paused: bool,
     pub speed: f64,
     /// When it last crashed and was restarted.
