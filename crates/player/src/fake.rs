@@ -18,8 +18,6 @@ pub struct FakeConfig {
     pub seek_delay_ms: u64,
     pub time_pos_interval_ms: u64,
     pub duration_ms: u64,
-    /// Whether the fake reports the cache ahead (as mpv does) or not (as VLC).
-    pub cache_ahead: bool,
     /// Whether the fake can change its speed (a player without it only seeks).
     pub speed_control: bool,
 }
@@ -31,7 +29,6 @@ impl Default for FakeConfig {
             seek_delay_ms: 100,
             time_pos_interval_ms: 50,
             duration_ms: 600_000,
-            cache_ahead: true,
             speed_control: true,
         }
     }
@@ -192,9 +189,7 @@ impl FakePlayer {
                     duration_ms: Some(duration),
                     title: Some("fake".into()),
                 });
-                if s.cfg.cache_ahead {
-                    s.emit(PlayerEvent::CacheAhead { ms: duration, eof: true });
-                }
+                s.emit(PlayerEvent::CacheAhead { ms: duration, eof: true });
             }
             FakeCmd::Play => set_pause(&self.state, false),
             FakeCmd::Pause => set_pause(&self.state, true),
@@ -263,12 +258,7 @@ impl Player for FakePlayer {
     fn capabilities(&self) -> Capabilities {
         {
             let cfg = &lock(&self.state).cfg;
-            Capabilities {
-                speed: cfg.speed_control,
-                sub_add: true,
-                osd: true,
-                cache_ahead: cfg.cache_ahead,
-            }
+            Capabilities { speed: cfg.speed_control, sub_add: true, osd: true, cache_ahead: true }
         }
     }
 

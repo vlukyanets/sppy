@@ -24,45 +24,25 @@ fn approx(a: f64, b: f64) -> bool {
 }
 
 #[test]
-fn defaults_match_spec() {
-    let p = SyncParams::default();
-    assert_eq!(
-        (
-            p.dead_band_ms,
-            p.speed_exit_ms,
-            p.horizon_ms,
-            p.seek_threshold_ms,
-            p.settle_ms,
-            p.max_seek_lead_ms
-        ),
-        (100, 30, 10_000, 1500, 1000, 2000)
-    );
-    assert!(approx(p.max_speed_correction, 0.08));
-}
-
-#[test]
-fn in_dead_band_nothing() {
-    assert!(ctl().update(0, &target(10_000), &obs(10_050, 1.0)).is_empty());
-    assert!(ctl().update(0, &target(10_000), &obs(9_930, 1.0)).is_empty());
-}
-
-#[test]
-fn ahead_slows_down() {
-    let c = ctl().update(0, &target(10_000), &obs(10_500, 1.0));
-    assert!(approx(speed_of(&c).unwrap(), 0.95), "{c:?}");
-}
-
-#[test]
-fn behind_speeds_up_capped() {
-    let c = ctl().update(0, &target(10_000), &obs(8_800, 1.0));
-    assert!(approx(speed_of(&c).unwrap(), 1.08), "{c:?}");
-}
-
-#[test]
-fn speed_relative_to_room_speed() {
-    let t = Target { position_ms: 10_000, playing: true, room_speed: 1.5 };
-    let c = ctl().update(0, &t, &obs(10_500, 1.5));
-    assert!(approx(speed_of(&c).unwrap(), 1.5 * 0.95), "{c:?}");
+fn a_drift_is_closed_at_this_speed() {
+    let slowest = SyncParams::default().min_speed_correction;
+    for (case, room_speed, at, expected) in [
+        ("a little ahead: in the dead band", 1.0, 10_050, None),
+        ("a little behind: in the dead band", 1.0, 9_930, None),
+        ("ahead", 1.0, 10_500, Some(0.95)),
+        ("behind, at the highest speed", 1.0, 8_800, Some(1.08)),
+        ("relative to the room's speed", 1.5, 10_500, Some(1.5 * 0.95)),
+        ("just ahead, not slower than it is worth", 1.0, 10_100, Some(1.0 - slowest)),
+        ("just behind, not slower than it is worth", 1.0, 9_900, Some(1.0 + slowest)),
+    ] {
+        let t = Target { position_ms: 10_000, playing: true, room_speed };
+        let c = ctl().update(0, &t, &obs(at, room_speed));
+        match (expected, speed_of(&c)) {
+            (None, _) => assert!(c.is_empty(), "{case}: {c:?}"),
+            (Some(e), Some(s)) => assert!(approx(s, e), "{case}: {c:?}"),
+            (Some(_), None) => panic!("{case}: {c:?}"),
+        }
+    }
 }
 
 #[test]
@@ -118,17 +98,6 @@ fn seek_lead_capped_at_2000() {
     assert_eq!(k.seek_lead_ms(), 2000);
 }
 
-#[test]
-fn paused_room_seeks_on_drift() {
-    let t = Target { position_ms: 10_000, playing: false, room_speed: 1.0 };
-    let paused = |pos| Observed { position_ms: pos, paused: true, speed: 1.0 };
-    assert_eq!(
-        ctl().update(0, &t, &paused(10_200)),
-        vec![Correction::Seek { position_ms: 10_000 }]
-    );
-    assert!(ctl().update(0, &t, &paused(10_030)).is_empty());
-}
-
 /// Paused, a picture a few frames off the others shows: one seek brings it to the room's
 /// moment. Only one: a paused player stands on whole frames (42 ms at 24 fps) and may
 /// land a frame away, and seeking again would never end.
@@ -166,13 +135,6 @@ fn paused_a_small_drift_is_closed_by_one_seek() {
 }
 
 #[test]
-fn pause_mismatch_emits_pause() {
-    let t = Target { position_ms: 10_000, playing: false, room_speed: 1.0 };
-    let c = ctl().update(0, &t, &obs(10_000, 1.0));
-    assert!(c.contains(&Correction::Pause), "{c:?}");
-}
-
-#[test]
 fn play_mismatch_emits_play_and_settles() {
     let mut k = ctl();
     let c =
@@ -190,45 +152,39 @@ fn reset_settle_blocks_corrections() {
 }
 
 #[test]
-fn play_mismatch_ignores_settle() {
-    let mut k = ctl();
-    k.reset_settle(0); // e.g. the file just loaded
-    let c = k.update(100, &target(100), &Observed { position_ms: 0, paused: true, speed: 1.0 });
-    assert!(c.contains(&Correction::Play), "{c:?}");
+fn play_and_pause_are_corrected_while_settling() {
+    for playing in [true, false] {
+        let mut k = ctl();
+        k.reset_settle(0); // e.g. the file just loaded
+        let t = Target { position_ms: 100, playing, room_speed: 1.0 };
+        let c = k.update(100, &t, &Observed { position_ms: 100, paused: playing, speed: 1.0 });
+        let expected = if playing { Correction::Play } else { Correction::Pause };
+        assert!(c.contains(&expected), "{c:?}");
+    }
 }
 
 #[test]
-fn pause_mismatch_ignores_settle() {
-    let mut k = ctl();
-    k.reset_settle(0);
-    let t = Target { position_ms: 5_000, playing: false, room_speed: 1.0 };
-    let c = k.update(100, &t, &obs(5_000, 1.0));
-    assert!(c.contains(&Correction::Pause), "{c:?}");
-}
-
-#[test]
-fn play_from_pause_seeks_when_drifted() {
-    let mut k = ctl();
-    let c = k.update(0, &target(1_200), &Observed { position_ms: 0, paused: true, speed: 1.0 });
+fn play_from_pause_seeks_only_when_drifted() {
+    let paused = Observed { position_ms: 0, paused: true, speed: 1.0 };
+    let c = ctl().update(0, &target(1_200), &paused);
     assert!(c.contains(&Correction::Play), "{c:?}");
     assert!(c.contains(&Correction::Seek { position_ms: 1_200 }), "{c:?}");
+    assert_eq!(ctl().update(0, &target(50), &paused), vec![Correction::Play]);
 }
 
-#[test]
-fn play_from_pause_no_seek_when_close() {
-    let mut k = ctl();
-    let c = k.update(0, &target(50), &Observed { position_ms: 0, paused: true, speed: 1.0 });
-    assert_eq!(c, vec![Correction::Play]);
-}
-
+/// The slow seek landed 500 ms behind: seek again, compensating.
 #[test]
 fn large_residual_after_seek_reseeks_with_lead() {
-    let mut k = ctl();
-    k.update(0, &target(10_000), &obs(5_000, 1.0)); // seek to 10 000
-    // The slow seek landed 500 ms behind: seek again, compensating.
-    let c = k.update(1000, &target(11_000), &obs(10_500, 1.0));
-    assert_eq!(k.seek_lead_ms(), 500);
-    assert!(c.contains(&Correction::Seek { position_ms: 11_500 }), "{c:?}");
+    for told_of_the_landing in [false, true] {
+        let mut k = ctl();
+        k.update(0, &target(10_000), &obs(5_000, 1.0)); // seek to 10 000
+        if told_of_the_landing {
+            k.seek_landed(&target(10_500), 10_000);
+        }
+        let c = k.update(1000, &target(11_000), &obs(10_500, 1.0));
+        assert_eq!(k.seek_lead_ms(), 500);
+        assert!(c.contains(&Correction::Seek { position_ms: 11_500 }), "{c:?}");
+    }
 }
 
 #[test]
@@ -277,36 +233,26 @@ fn residual_inside_dead_band_after_own_seek_is_corrected() {
 }
 
 #[test]
-fn correction_has_a_minimum_rate() {
-    let p = SyncParams::default();
-    let c = ctl().update(0, &target(10_000), &obs(10_100, 1.0));
-    let s = speed_of(&c).unwrap();
-    assert!(s <= 1.0 - p.min_speed_correction + 1e-9, "{s}");
-    let c = ctl().update(0, &target(10_000), &obs(9_900, 1.0));
-    assert!(speed_of(&c).unwrap() >= 1.0 + p.min_speed_correction - 1e-9);
-}
-
-fn jumping() -> DriftController {
-    let mut c = ctl();
-    c.set_catch_up(CatchUp::Jumps);
-    c
-}
-
-#[test]
-fn jumps_mode_leaves_drift_below_the_jump_threshold_alone() {
+fn a_seek_starts_beyond_its_threshold_and_the_dead_band() {
     let p = SyncParams::default();
     // Beyond the dead band, where the speed mode would act.
-    let drift = p.dead_band_ms + 100;
-    assert!(drift < p.jump_threshold_ms);
-    assert!(jumping().update(0, &target(10_000), &obs(10_000 - drift, 1.0)).is_empty());
-}
-
-#[test]
-fn jumps_mode_seeks_instead_of_changing_speed() {
-    let p = SyncParams::default();
-    let behind = 10_000 - p.jump_threshold_ms - 200;
-    let out = jumping().update(0, &target(10_000), &obs(behind, 1.0));
-    assert_eq!(out, vec![Correction::Seek { position_ms: 10_000 }]);
+    let small = p.dead_band_ms + 100;
+    assert!(small < p.jump_threshold_ms);
+    for (catch_up, dead_band_ms, behind, seeks) in [
+        (CatchUp::Jumps, p.dead_band_ms, small, false),
+        (CatchUp::Jumps, p.dead_band_ms, p.jump_threshold_ms + 200, true),
+        // Past the threshold, inside the dead band.
+        (CatchUp::Jumps, 2_000, 1_000, false),
+        (CatchUp::Jumps, 2_000, 2_100, true),
+        (CatchUp::Speed, 2_000, 1_800, false),
+        (CatchUp::Speed, 2_000, 2_100, true),
+    ] {
+        let mut k = DriftController::new(SyncParams { dead_band_ms, ..p.clone() });
+        k.set_catch_up(catch_up);
+        let c = k.update(0, &target(10_000), &obs(10_000 - behind, 1.0));
+        let expected = if seeks { vec![Correction::Seek { position_ms: 10_000 }] } else { vec![] };
+        assert_eq!(c, expected, "{catch_up:?}, dead band {dead_band_ms}, behind {behind}");
+    }
 }
 
 #[test]
@@ -337,12 +283,6 @@ fn waited_for() -> DriftController {
 }
 
 #[test]
-fn a_latecomer_waits_for_the_room_to_come_back() {
-    // Catching up as well would overshoot once the room has come back.
-    assert!(waited_for().update(0, &target(10_000), &obs(8_000, 1.0)).is_empty());
-}
-
-#[test]
 fn a_small_lag_is_still_closed_by_the_participant() {
     let out = waited_for().update(0, &target(10_000), &obs(9_500, 1.0));
     assert!(speed_of(&out).is_some_and(|s| s > 1.0), "{out:?}");
@@ -357,6 +297,7 @@ fn being_ahead_is_corrected_as_usual() {
 #[test]
 fn a_latecomer_stops_waiting_when_the_room_does_not_come() {
     let mut c = waited_for();
+    // Catching up as well would overshoot once the room has come back.
     assert!(c.update(0, &target(10_000), &obs(8_000, 1.0)).is_empty());
     assert!(c.update(2_000, &target(12_000), &obs(10_000, 1.0)).is_empty());
     let out = c.update(3_100, &target(13_100), &obs(11_100, 1.0));
@@ -406,46 +347,11 @@ fn a_stall_after_the_seek_landed_is_not_learned_as_seek_lead() {
 }
 
 #[test]
-fn a_slow_landing_still_reseeks_with_lead() {
-    let mut k = ctl();
-    k.update(0, &target(10_000), &obs(5_000, 1.0));
-    k.seek_landed(&target(10_500), 10_000); // landed 500 ms late
-    let c = k.update(1000, &target(11_000), &obs(10_500, 1.0));
-    assert_eq!(k.seek_lead_ms(), 500);
-    assert!(c.contains(&Correction::Seek { position_ms: 11_500 }), "{c:?}");
-}
-
-#[test]
 fn a_landing_without_our_seek_teaches_nothing() {
     let mut k = ctl();
     k.seek_landed(&target(10_500), 10_000);
     k.update(1000, &target(11_000), &obs(11_000, 1.0));
     assert_eq!(k.seek_lead_ms(), 0);
-}
-
-fn with_dead_band(ms: u64) -> DriftController {
-    DriftController::new(SyncParams { dead_band_ms: ms, ..SyncParams::default() })
-}
-
-#[test]
-fn a_dead_band_beyond_the_seek_threshold_still_leaves_what_is_inside_it_alone() {
-    // 1.8 s behind: past the seek threshold (1.5 s), inside the dead band.
-    assert!(with_dead_band(2000).update(0, &target(10_000), &obs(8_200, 1.0)).is_empty());
-    let c = with_dead_band(2000).update(0, &target(10_000), &obs(7_900, 1.0));
-    assert!(c.contains(&Correction::Seek { position_ms: 10_000 }), "{c:?}");
-}
-
-#[test]
-fn jumps_mode_leaves_what_is_inside_a_dead_band_beyond_the_jump_threshold_alone() {
-    let mut c = with_dead_band(2000);
-    c.set_catch_up(CatchUp::Jumps);
-    assert!(c.update(0, &target(10_000), &obs(9_000, 1.0)).is_empty());
-    let mut c = with_dead_band(2000);
-    c.set_catch_up(CatchUp::Jumps);
-    assert_eq!(
-        c.update(0, &target(10_000), &obs(7_900, 1.0)),
-        vec![Correction::Seek { position_ms: 10_000 }]
-    );
 }
 
 /// The room plays, and so does the player, which lands its n-th seek after

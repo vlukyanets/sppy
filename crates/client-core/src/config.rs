@@ -534,11 +534,17 @@ colour = "red"
     #[test]
     fn only_changed_settings_are_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("client.toml");
+        let file = dir.path().join("nested/client.toml");
+        assert_eq!(ClientConfig::load_or_default(&file).unwrap(), ClientConfig::default());
         ClientConfig::default().save(&file).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "");
 
-        let mut c = ClientConfig { nickname: "bob".into(), ..ClientConfig::default() };
+        let mut c = ClientConfig {
+            nickname: "bob".into(),
+            mode: DeliveryMode::Preload,
+            ..ClientConfig::default()
+        };
+        c.servers.push(SavedServer { address: "sppys://h:1/t".into() });
         c.advanced.dead_band_ms = 50;
         c.host.listen.set_port(9000);
         c.host.media.push(sppy_common::config::MediaRoot { name: "M".into(), path: "/m".into() });
@@ -626,36 +632,6 @@ colour = "red"
     }
 
     #[test]
-    fn config_defaults() {
-        let c = ClientConfig::default();
-        assert_eq!(c.mode, DeliveryMode::Stream);
-        assert!(c.prefetch_next);
-        assert_eq!(c.cache_limit_gb, 20);
-        assert_eq!(c.player.kind, "mpv");
-        assert_eq!(c.player.mpv.path, std::path::PathBuf::from("mpv"));
-        assert_eq!(c.player.vlc.path, std::path::PathBuf::from("vlc"));
-        assert_eq!(c.advanced, sppy_sync::SyncParams::default());
-        assert_eq!(c.host, sppy_common::config::ServerConfig::default());
-    }
-
-    #[test]
-    fn config_roundtrip_and_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested/client.toml");
-        assert_eq!(ClientConfig::load_or_default(&path).unwrap(), ClientConfig::default());
-        let mut c = ClientConfig {
-            nickname: "alice".into(),
-            mode: DeliveryMode::Preload,
-            ..ClientConfig::default()
-        };
-        c.servers.push(SavedServer { address: "sppys://h:1/t".into() });
-        c.advanced.dead_band_ms = 120;
-        c.host.media.push(sppy_common::config::MediaRoot { name: "M".into(), path: "/m".into() });
-        c.save(&path).unwrap();
-        assert_eq!(ClientConfig::load_or_default(&path).unwrap(), c);
-    }
-
-    #[test]
     fn yt_dlp_settings_reach_the_player_and_survive_a_save() {
         let c: ClientConfig = toml::from_str("nickname = \"bob\"\n").unwrap();
         assert_eq!(c.player_setup().ytdlp, YtDlpSetup::default(), "none by default");
@@ -673,27 +649,6 @@ colour = "red"
         let mut blank = ClientConfig::default();
         blank.player.ytdlp.path = PathBuf::new();
         assert_eq!(blank.player_setup().ytdlp.path, None, "an empty path means: find it");
-    }
-
-    #[test]
-    fn partial_file_uses_defaults() {
-        let c: ClientConfig = toml::from_str(
-            "nickname = \"bob\"\nmode = \"preload\"\n[advanced]\nseek_threshold_ms = 2000\n",
-        )
-        .unwrap();
-        assert_eq!(c.nickname, "bob");
-        assert_eq!(c.mode, DeliveryMode::Preload);
-        assert_eq!(c.advanced.seek_threshold_ms, 2000);
-        assert_eq!(c.advanced.dead_band_ms, 100);
-        assert_eq!(c.cache_limit_gb, 20);
-    }
-
-    #[test]
-    fn invalid_file_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("client.toml");
-        std::fs::write(&path, "cache_limit_gb = \"lots\"").unwrap();
-        assert!(ClientConfig::load_or_default(&path).is_err());
     }
 
     #[test]

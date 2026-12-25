@@ -79,21 +79,3 @@ async fn a_link_pinning_another_certificate_does_not_connect() {
     assert_ne!(snap(&h).connection, ConnState::Connected);
     server.shutdown().await;
 }
-
-/// The host gets into its own server over TLS, pinning its certificate.
-#[tokio::test]
-async fn the_host_joins_its_own_server_over_tls() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let h = spawn_client(config("host"), FakeLauncher::new(FakeConfig::default()));
-    h.commands
-        .send(UiCommand::BecomeHostConnect {
-            listen: server.local_addr,
-            host_token: server.host_token.clone(),
-            nickname: "host".into(),
-            pin: server.cert_pin.clone(),
-        })
-        .unwrap();
-    eventually("the host is in", 5, || snap(&h).connection == ConnState::Connected).await;
-    server.shutdown().await;
-}

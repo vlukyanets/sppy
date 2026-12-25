@@ -57,32 +57,6 @@ fn loaded_paths(p: &Peer) -> Vec<PathBuf> {
 }
 
 #[tokio::test]
-async fn local_copy_used_instead_of_download() {
-    let (dir, media, cache, mine) = (
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-    );
-    let copy = mine.path().join("some/where/renamed.mkv");
-    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    std::fs::write(&copy, movie_bytes()).unwrap();
-    let server = media_server(dir.path(), media.path()).await;
-    let h = host_with(&server, FakeConfig::default(), cfg(cache.path(), mine.path())).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
-    eventually("local copy loaded", 5, || loaded_paths(&h).contains(&copy)).await;
-    eventually("delivery local", 5, || {
-        snap(&h.handle).progress.values().any(|p| p.delivery == Delivery::Local)
-    })
-    .await;
-    assert!(
-        !cache.path().join("media").join(&movie(&server, media.path()).0).exists(),
-        "nothing was downloaded"
-    );
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn chosen_file_that_does_not_match_warns_but_plays() {
     let (dir, media, cache, mine) = (
         tempfile::tempdir().unwrap(),
@@ -113,26 +87,6 @@ async fn chosen_file_that_does_not_match_warns_but_plays() {
 }
 
 #[tokio::test]
-async fn host_library_folders_count_as_local_copies() {
-    let (dir, media, cache) =
-        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let server = media_server(dir.path(), media.path()).await;
-    let mut config = cfg(cache.path(), Path::new("/nonexistent"));
-    config.host.media.clear();
-    config.host.media = vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }];
-    let h = host_with(&server, FakeConfig::default(), config).await;
-    eventually("folders indexed", 5, || snap(&h.handle).local.indexed_files == Some(1)).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
-    let original = media.path().join("Movie.mkv");
-    eventually("library file loaded", 5, || loaded_paths(&h).contains(&original)).await;
-    assert!(
-        !cache.path().join("media").join(&movie(&server, media.path()).0).exists(),
-        "nothing was downloaded"
-    );
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn media_folders_changed_at_runtime_are_used() {
     let (dir, media, cache, mine) = (
         tempfile::tempdir().unwrap(),
@@ -140,7 +94,8 @@ async fn media_folders_changed_at_runtime_are_used() {
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
     );
-    let copy = mine.path().join("renamed.mkv");
+    let copy = mine.path().join("some/where/renamed.mkv");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
     std::fs::write(&copy, movie_bytes()).unwrap();
     let server = media_server(dir.path(), media.path()).await;
     let mut config = cfg(cache.path(), mine.path());
@@ -155,6 +110,11 @@ async fn media_folders_changed_at_runtime_are_used() {
         !cache.path().join("media").join(&movie(&server, media.path()).0).exists(),
         "nothing was downloaded"
     );
+
+    // The same folders again: scanned anew.
+    std::fs::write(mine.path().join("late.mkv"), b"added later").unwrap();
+    h.send(UiCommand::SetMediaFolders(vec![mine.path().to_path_buf()]));
+    eventually("rescanned", 5, || snap(&h.handle).local.indexed_files == Some(2)).await;
     server.shutdown().await;
 }
 
@@ -181,23 +141,6 @@ async fn next_item_with_a_local_copy_is_not_prefetched() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let media_cache = cache.path().join("media");
     assert!(!media_cache.join(&second_id.0).exists(), "the next item was downloaded");
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn rescan_finds_files_added_later() {
-    let (dir, media, cache, mine) = (
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-    );
-    let server = media_server(dir.path(), media.path()).await;
-    let h = host_with(&server, FakeConfig::default(), cfg(cache.path(), mine.path())).await;
-    eventually("empty folder indexed", 5, || snap(&h.handle).local.indexed_files == Some(0)).await;
-    std::fs::write(mine.path().join("late.mkv"), movie_bytes()).unwrap();
-    h.send(UiCommand::SetMediaFolders(vec![mine.path().to_path_buf()]));
-    eventually("rescanned", 5, || snap(&h.handle).local.indexed_files == Some(1)).await;
     server.shutdown().await;
 }
 

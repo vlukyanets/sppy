@@ -238,11 +238,14 @@ mod tests {
     #[test]
     fn complete_requires_no_part() {
         let dir = tempfile::tempdir().unwrap();
-        put(dir.path(), "a", 10, 0);
-        put(dir.path(), "a.part", 10, 0);
+        let (whole, unfinished) = ("00000000000000aa", "00000000000000bb");
+        put(dir.path(), whole, 10, 0);
+        put(dir.path(), unfinished, 10, 0);
+        put(dir.path(), &format!("{unfinished}.part"), 10, 0);
         let c = MediaCache::new(dir.path().into(), u64::MAX);
-        assert!(c.complete(&FileId("a".into())).is_none());
-        assert!(c.complete(&FileId("zz".into())).is_none());
+        assert_eq!(c.complete(&FileId(whole.into())), Some(dir.path().join(whole)));
+        assert_eq!(c.complete(&FileId(unfinished.into())), None);
+        assert_eq!(c.complete(&FileId("00000000000000cc".into())), None, "not there");
     }
 
     #[test]

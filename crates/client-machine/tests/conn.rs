@@ -138,15 +138,6 @@ fn a_rejection_is_explained_and_stays_after_the_connection_ends() {
 }
 
 #[test]
-fn the_end_of_a_connection_goes_idle() {
-    let mut h = Harness::new();
-    h.connected(empty_welcome());
-    h.conn(ConnInput::Ended);
-    assert_eq!(h.snap().connection, ConnState::Idle);
-    assert!(sent(&h.ui(UiCommand::Play)).is_empty());
-}
-
-#[test]
 fn a_lost_connection_reconnects() {
     let mut h = Harness::new();
     h.connected(empty_welcome());
@@ -194,7 +185,7 @@ fn the_library_folders_and_invite_arrive_without_asking() {
 }
 
 #[test]
-fn the_room_and_progress_follow_the_server() {
+fn the_room_progress_and_clock_follow_the_server() {
     let mut h = Harness::new();
     h.connected(empty_welcome());
     let mut r = room();
@@ -209,6 +200,8 @@ fn the_room_and_progress_follow_the_server() {
     };
     h.msg(ServerMsg::ProgressBatch { entries: vec![entry.clone()] });
     assert_eq!(h.snap().progress.get(&OTHER), Some(&entry));
+    h.input(Input::Clock(Some(250)));
+    assert_eq!(h.snap().server_offset_ms, Some(250));
 }
 
 #[test]
@@ -240,14 +233,6 @@ fn disconnect_forgets_the_server() {
     // Another server: nothing of the first one goes with the new connection.
     h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
     assert_eq!(h.snap().playlist, []);
-}
-
-#[test]
-fn the_snapshot_offset_follows_the_clock_input() {
-    let mut h = Harness::new();
-    h.connected(empty_welcome());
-    h.input(Input::Clock(Some(250)));
-    assert_eq!(h.snap().server_offset_ms, Some(250));
 }
 
 #[test]

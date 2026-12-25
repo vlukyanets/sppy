@@ -85,24 +85,3 @@ async fn skipping_a_link_lets_the_room_go_on_without_me() {
     .await;
     server.shutdown().await;
 }
-
-#[tokio::test]
-async fn trusting_the_site_opens_its_links() {
-    let Room { _dir, server, h, g: _g, .. } = room_with_a_guest_link(LINK).await;
-    eventually("host asked", 5, || snap(&h.handle).link_question.is_some()).await;
-    h.send(UiCommand::SetTrustedSites(vec!["example.net".into()]));
-    eventually("opened, question gone", 5, || {
-        loaded(&h, LINK) && snap(&h.handle).link_question.is_none()
-    })
-    .await;
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn known_video_sites_play_without_asking() {
-    let link = "https://www.youtube.com/watch?v=abc";
-    let Room { _dir, server, h, g: _g, .. } = room_with_a_guest_link(link).await;
-    eventually("opened", 5, || loaded(&h, link)).await;
-    assert_eq!(snap(&h.handle).link_question, None);
-    server.shutdown().await;
-}

@@ -324,71 +324,22 @@ mod tests {
     }
 
     #[test]
-    fn a_request_about_the_item_before_says_what_to_do() {
-        assert_eq!(
-            denied_text(&ErrorCode::RunOver),
-            "Another item started in the meantime. Try again"
-        );
-    }
-
-    #[test]
-    fn a_file_that_is_gone_is_named_the_reason() {
-        let text = denied_text(&ErrorCode::UnknownFile);
-        assert_eq!(text, "That file is no longer in the library");
-    }
-
-    #[test]
-    fn full_playlist_says_what_to_do() {
-        assert_eq!(
-            denied_text(&ErrorCode::PlaylistFull { max_items: 1000 }),
-            "The playlist is full (1000 items). Remove some items first"
-        );
-    }
-
-    #[test]
-    fn a_playlist_too_big_says_what_to_do() {
-        assert_eq!(
-            denied_text(&ErrorCode::PlaylistTooBig { max_bytes: 1 << 20 }),
-            "The playlist is full: its links take more than 1024 KiB. Remove some items first"
-        );
-    }
-
-    #[test]
-    fn lag_notices_say_what_happened() {
-        let r = room();
-        let went_back =
-            NoticeAction::WentBackFor { participant_id: ParticipantId(2), back_ms: 1_540 };
-        assert_eq!(render_notice(None, &went_back, &r, &playlist()), "Went back 1.5 s for bob");
-        let follow = NoticeAction::LagPolicyChanged { policy: LagPolicy::FollowSlowest };
-        assert_eq!(
-            render_notice(Some("alice"), &follow, &r, &playlist()),
-            "The room now waits for whoever falls behind"
-        );
-        let alone = NoticeAction::LagPolicyChanged { policy: LagPolicy::CatchUpAlone };
-        assert_eq!(
-            render_notice(Some("alice"), &alone, &r, &playlist()),
-            "Whoever falls behind now catches up alone"
-        );
-    }
-
-    #[test]
-    fn playlist_mode_notices() {
-        let r = room();
-        let said = |a: NoticeAction| render_notice(Some("bob"), &a, &r, &playlist());
-        assert_eq!(said(NoticeAction::PlaylistShuffled), "bob shuffled the playlist");
-        assert_eq!(
-            said(NoticeAction::RepeatChanged { repeat: Repeat::All }),
-            "bob set the playlist to repeat"
-        );
-        assert_eq!(
-            said(NoticeAction::RepeatChanged { repeat: Repeat::One }),
-            "bob set the current item to repeat"
-        );
-        assert_eq!(
-            said(NoticeAction::RepeatChanged { repeat: Repeat::Off }),
-            "bob turned repeat off"
-        );
-        assert!(!osd_worthy(&NoticeAction::PlaylistShuffled, false));
+    fn refusals_say_what_to_do() {
+        for (code, text) in [
+            (ErrorCode::NotHost, "Only the host can do that"),
+            (ErrorCode::RunOver, "Another item started in the meantime. Try again"),
+            (ErrorCode::UnknownFile, "That file is no longer in the library"),
+            (
+                ErrorCode::PlaylistFull { max_items: 1000 },
+                "The playlist is full (1000 items). Remove some items first",
+            ),
+            (
+                ErrorCode::PlaylistTooBig { max_bytes: 1 << 20 },
+                "The playlist is full: its links take more than 1024 KiB. Remove some items first",
+            ),
+        ] {
+            assert_eq!(denied_text(&code), text);
+        }
     }
 
     #[test]
@@ -515,66 +466,58 @@ mod tests {
     }
 
     #[test]
-    fn notice_rendering() {
-        let r = room();
-        assert_eq!(
-            render_notice(Some("alice"), &NoticeAction::Paused, &r, &playlist()),
-            "alice paused"
-        );
-        assert_eq!(
-            render_notice(Some("alice"), &NoticeAction::Resumed, &r, &playlist()),
-            "alice resumed"
-        );
-        assert_eq!(
-            render_notice(
+    fn notices_say_what_happened() {
+        use NoticeAction::*;
+        let bob = ParticipantId(2);
+        let wait = |reason, waiting_for| WaitStarted {
+            wait: Wait { reason, waiting_for, then_play: true },
+        };
+        for (actor, action, text) in [
+            (Some("alice"), Paused, "alice paused"),
+            (None, Paused, "Someone paused"),
+            (Some("alice"), Resumed, "alice resumed"),
+            (Some("bob"), Seeked { from_ms: 0, to_ms: 3_725_000 }, "bob jumped to 1:02:05"),
+            (Some("alice"), SpeedChanged { speed: 1.25 }, "alice set speed to 1.25×"),
+            (None, wait(WaitReason::Stalled, vec![bob]), "Waiting for bob"),
+            (
+                None,
+                wait(WaitReason::ItemStart, vec![ParticipantId(1), bob]),
+                "Waiting for alice, bob",
+            ),
+            (None, ItemChanged { item_id: ItemId(5) }, "Now playing: Movie"),
+            (
+                None,
+                ItemSkipped { item_id: ItemId(5), reason: SkipReason::FileMissing },
+                "Skipped Movie: the file is missing",
+            ),
+            (
+                None,
+                ItemSkipped { item_id: ItemId(5), reason: SkipReason::AllFailed },
+                "Skipped Movie: nobody could open it",
+            ),
+            (Some("alice"), Kicked { participant_id: bob }, "bob was removed by alice"),
+            (None, WentBackFor { participant_id: bob, back_ms: 1_540 }, "Went back 1.5 s for bob"),
+            (
+                Some("alice"),
+                LagPolicyChanged { policy: LagPolicy::FollowSlowest },
+                "The room now waits for whoever falls behind",
+            ),
+            (
+                Some("alice"),
+                LagPolicyChanged { policy: LagPolicy::CatchUpAlone },
+                "Whoever falls behind now catches up alone",
+            ),
+            (Some("bob"), PlaylistShuffled, "bob shuffled the playlist"),
+            (Some("bob"), RepeatChanged { repeat: Repeat::All }, "bob set the playlist to repeat"),
+            (
                 Some("bob"),
-                &NoticeAction::Seeked { from_ms: 0, to_ms: 3_725_000 },
-                &r,
-                &playlist()
+                RepeatChanged { repeat: Repeat::One },
+                "bob set the current item to repeat",
             ),
-            "bob jumped to 1:02:05"
-        );
-        let wait = Wait {
-            reason: WaitReason::Stalled,
-            waiting_for: vec![ParticipantId(2)],
-            then_play: true,
-        };
-        assert_eq!(
-            render_notice(None, &NoticeAction::WaitStarted { wait }, &r, &playlist()),
-            "Waiting for bob"
-        );
-        let wait = Wait {
-            reason: WaitReason::ItemStart,
-            waiting_for: vec![ParticipantId(1), ParticipantId(2)],
-            then_play: true,
-        };
-        assert_eq!(
-            render_notice(None, &NoticeAction::WaitStarted { wait }, &r, &playlist()),
-            "Waiting for alice, bob"
-        );
-        assert_eq!(
-            render_notice(None, &NoticeAction::ItemChanged { item_id: ItemId(5) }, &r, &playlist()),
-            "Now playing: Movie"
-        );
-        assert_eq!(
-            render_notice(
-                Some("alice"),
-                &NoticeAction::Kicked { participant_id: ParticipantId(2) },
-                &r,
-                &playlist()
-            ),
-            "bob was removed by alice"
-        );
-        assert_eq!(render_notice(None, &NoticeAction::Paused, &r, &playlist()), "Someone paused");
-        assert_eq!(
-            render_notice(
-                Some("alice"),
-                &NoticeAction::SpeedChanged { speed: 1.25 },
-                &r,
-                &playlist()
-            ),
-            "alice set speed to 1.25×"
-        );
+            (Some("bob"), RepeatChanged { repeat: Repeat::Off }, "bob turned repeat off"),
+        ] {
+            assert_eq!(render_notice(actor, &action, &room(), &playlist()), text);
+        }
     }
 
     #[test]
@@ -609,6 +552,7 @@ mod v2_tests {
         assert!(!other(NoticeAction::Left));
         assert!(!other(NoticeAction::PlaylistAdded { item_ids: vec![] }));
         assert!(!other(NoticeAction::PlaylistMoved { item_id: ItemId(1) }));
+        assert!(!other(NoticeAction::PlaylistShuffled));
         assert!(!other(NoticeAction::ControlModeChanged { mode: ControlMode::Everyone }));
         assert!(!other(NoticeAction::LagPolicyChanged { policy: LagPolicy::FollowSlowest }));
         // A jump back everyone sees in their player.

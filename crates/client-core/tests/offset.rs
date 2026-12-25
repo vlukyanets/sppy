@@ -43,39 +43,11 @@ async fn my_player_runs_ahead_by_the_offset_and_the_room_does_not() {
         me.and_then(|me| s.progress.get(&me)?.drift_ms).is_some_and(|d| d.abs() < 300)
     })
     .await;
-    server.shutdown().await;
-}
-
-/// A seek in my player moves the room to the same moment of the room's timeline.
-#[tokio::test]
-async fn a_seek_in_my_player_moves_the_room_without_the_offset() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host_with(&server, FakeConfig::default(), with_offset("host", 3_000)).await;
-    let b = guest(&server, "bob", FakeConfig::default()).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("a ahead by 3 s", SYNC_SECS, || in_sync_with_offset(&a, 3_000)).await;
+    // A seek in my player moves the room to the same moment of the room's timeline.
     a.remote().user_seek(300_000);
     eventually("b jumped to 297 s", 5, || (296_500..299_000).contains(&b.remote().position_ms()))
         .await;
     eventually("both in sync", SYNC_SECS, || in_sync_with_offset(&a, 3_000) && b.synced()).await;
-    server.shutdown().await;
-}
-
-/// Behind the room by more than it has played: my player waits at the start.
-#[tokio::test]
-async fn behind_the_start_my_player_waits_then_follows() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    let b = guest_with(&server, "bob", FakeConfig::default(), with_offset("bob", -2_000)).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("the room 1 s in", 3, || a.handle.expected_position_ms().is_some_and(|p| p > 1_000))
-        .await;
-    let r = b.remote();
-    assert!(r.paused() && r.position_ms() < 300, "b at {} ms", r.position_ms());
-    assert!(is_playing(&a), "the room does not wait for b");
-    eventually("b behind by 2 s", SYNC_SECS, || in_sync_with_offset(&b, -2_000)).await;
     server.shutdown().await;
 }
 
@@ -107,6 +79,7 @@ async fn play_while_waiting_at_the_start_does_not_move_the_room() {
     eventually("the room 1 s in", 3, || a.handle.expected_position_ms().is_some_and(|p| p > 1_000))
         .await;
     assert!(b.remote().paused(), "b waits at the start");
+    assert!(is_playing(&a), "the room does not wait for b");
     b.remote().user_pause(false);
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let room = a.handle.expected_position_ms().unwrap();

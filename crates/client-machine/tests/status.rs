@@ -402,22 +402,6 @@ fn nothing_added_is_prefetched_while_the_current_item_is_not_on_this_machine() {
     assert_eq!(asked_next(&h.msg(ServerMsg::Playlist { items })), []);
 }
 
-/// However often the playlist is shuffled, one item is fetched ahead, not all of them.
-#[test]
-fn a_prefetch_ends_when_another_item_is_next() {
-    let (one, two, three) =
-        (file_item(1, Some(fp(1))), file_item(2, Some(fp(2))), file_item(3, Some(fp(3))));
-    let mut h = played_locally(vec![two.clone(), three.clone()]);
-    found(&mut h, 2, Purpose::Next, Located::default());
-    let effects = h.msg(ServerMsg::Playlist { items: vec![one, three.clone(), two.clone()] });
-    assert_eq!(cancelled(&effects), [file_id(&two)]);
-    let effects = found(&mut h, 3, Purpose::Next, Located::default());
-    assert!(
-        matches!(&effects[..], [Effect::Download { job, priority: Priority::Prefetch }] if job.file_id == file_id(&three)),
-        "{effects:?}"
-    );
-}
-
 /// The first item plays from this machine, the second is being fetched ahead.
 fn fetching_ahead() -> Harness {
     let mut h = played_locally(vec![file_item(2, Some(fp(2)))]);
@@ -451,8 +435,15 @@ fn a_prefetch_no_longer_wanted_ends() {
     assert_eq!(asked_next(&back), [ItemId(2)], "next again");
 
     let mut h = fetching_ahead();
-    let items = vec![one, file_item(3, Some(fp(3))), two];
+    // However often the playlist is shuffled, one item is fetched ahead, not all of them.
+    let three = file_item(3, Some(fp(3)));
+    let items = vec![one, three.clone(), two];
     assert_eq!(cancelled(&h.msg(ServerMsg::Playlist { items })), ended, "another is next");
+    let effects = found(&mut h, 3, Purpose::Next, Located::default());
+    assert!(
+        matches!(&effects[..], [Effect::Download { job, priority: Priority::Prefetch }] if job.file_id == file_id(&three)),
+        "{effects:?}"
+    );
 
     let mut h = fetching_ahead();
     h.ui(UiCommand::SetMediaFolders(vec![]));

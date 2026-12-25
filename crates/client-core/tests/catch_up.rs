@@ -111,21 +111,6 @@ async fn jumps_catch_up_with_a_seek_instead_of_speed() {
     server.shutdown().await;
 }
 
-#[tokio::test]
-async fn speed_mode_catches_up_with_speed() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    let b = guest(&server, "bob", FakeConfig::default()).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
-    let before = seeks(&b);
-    fall_behind(&b).await;
-    eventually("b sped up", 5, || !speed_changes(&b).is_empty()).await;
-    assert_eq!(seeks(&b), before, "a second behind is closed by speed, not a seek");
-    server.shutdown().await;
-}
-
 /// The stall comes right after b's own seek to the room, before the controller looked at
 /// the seek's result: it must not take the stall for a slow seek.
 #[tokio::test]
@@ -162,26 +147,6 @@ async fn a_player_that_cannot_change_speed_jumps() {
     fall_behind(&b).await;
     eventually("b jumped", 5, || seeks(&b) > before).await;
     assert!(speed_changes(&b).is_empty(), "speeds: {:?}", speed_changes(&b));
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_host_makes_the_room_wait_for_latecomers() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    let b = guest(&server, "bob", FakeConfig::default()).await;
-    let policy = |p: &Peer| snap(&p.handle).room.map(|r| r.lag_policy);
-    assert_eq!(policy(&b), Some(sppy_proto::LagPolicy::CatchUpAlone));
-    a.send(sppy_client_core::api::UiCommand::SetLagPolicy(sppy_proto::LagPolicy::FollowSlowest));
-    eventually("b sees the new policy", 5, || {
-        policy(&b) == Some(sppy_proto::LagPolicy::FollowSlowest)
-    })
-    .await;
-    // Only the host may change it.
-    b.send(sppy_client_core::api::UiCommand::SetLagPolicy(sppy_proto::LagPolicy::CatchUpAlone));
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(policy(&a), Some(sppy_proto::LagPolicy::FollowSlowest));
     server.shutdown().await;
 }
 

@@ -172,57 +172,31 @@ mod tests {
     }
 
     /// A link someone added is a `Link`, which the player may resolve with yt-dlp; the
-    /// server's own files stay plain URLs.
+    /// server's own files stay plain URLs. The server may have let a bad one through (an older
+    /// server, or an old playlist): it is checked again, and the player gets exactly what was
+    /// checked. With the spaces around it, mpv would take it for a file name.
     #[test]
-    fn url_item_streams_directly() {
-        let r = stream_source("http://h:1", &item(Source::Url { url: "https://y/v".into() }, 0));
-        assert_eq!(
-            r,
-            Resolved::Stream { media: MediaSource::Link("https://y/v".into()), subtitles: vec![] }
-        );
-    }
-
-    /// The player gets exactly the link that was checked: with the spaces around it,
-    /// mpv would take it for a file name.
-    #[test]
-    fn url_is_played_without_surrounding_whitespace() {
-        let i = item(Source::Url { url: " \thttps://y/v \n".into() }, 0);
-        assert_eq!(
-            stream_source("http://h:1", &i),
-            Resolved::Stream { media: MediaSource::Link("https://y/v".into()), subtitles: vec![] }
-        );
-    }
-
-    /// A link the server let through (an older one, or an old playlist) is checked again,
-    /// and the player gets it in the form that was checked.
-    #[test]
-    fn the_player_gets_the_link_as_checked() {
-        let bad = item(Source::Url { url: "https://youtube.com\\@evil.example/v".into() }, 0);
-        assert!(matches!(stream_source("http://h:1", &bad), Resolved::Rejected { .. }));
-        let ok = item(Source::Url { url: "HTTPS://Example.org:443/v".into() }, 0);
-        assert_eq!(
-            stream_source("http://h:1", &ok),
-            Resolved::Stream {
-                media: MediaSource::Link("https://example.org/v".into()),
-                subtitles: vec![]
-            }
-        );
-    }
-
-    #[test]
-    fn only_http_urls_are_opened() {
-        for bad in [
-            "/srv/a.mkv",
-            "youtube.com/watch?v=x",
-            "edl://a.mkv",
-            "av://lavfi:testsrc",
-            "file:///etc/passwd",
+    fn the_player_gets_only_checked_links() {
+        for (link, played) in [
+            ("https://y/v", Some("https://y/v")),
+            (" \thttps://y/v \n", Some("https://y/v")),
+            ("HTTPS://Example.org:443/v", Some("https://example.org/v")),
+            ("https://youtube.com\\@evil.example/v", None),
+            ("/srv/a.mkv", None),
+            ("youtube.com/watch?v=x", None),
+            ("edl://a.mkv", None),
+            ("av://lavfi:testsrc", None),
+            ("file:///etc/passwd", None),
         ] {
-            let r = stream_source("http://h:1", &item(Source::Url { url: bad.into() }, 0));
-            assert!(matches!(r, Resolved::Rejected { .. }), "{bad}: {r:?}");
+            let found = stream_source("http://h:1", &item(Source::Url { url: link.into() }, 0));
+            match played {
+                Some(url) => {
+                    let media = MediaSource::Link(url.into());
+                    assert_eq!(found, Resolved::Stream { media, subtitles: vec![] }, "{link:?}");
+                }
+                None => assert!(matches!(found, Resolved::Rejected { .. }), "{link:?}: {found:?}"),
+            }
         }
-        let ok = stream_source("http://h:1", &item(Source::Url { url: "HTTP://x/y".into() }, 0));
-        assert!(matches!(ok, Resolved::Stream { .. }));
     }
 
     #[test]
@@ -276,22 +250,14 @@ mod order_tests {
     }
 
     #[test]
-    fn preferred_language_first_then_unlabeled() {
+    fn subtitles_are_ordered_by_preference() {
         let subs =
             [sub(1, Some("en")), sub(2, None), sub(3, Some("ru.forced")), sub(4, Some("de"))];
-        assert_eq!(order(&subs, &["ru", "en"]), vec![3, 1, 2, 4]);
+        assert_eq!(order(&subs, &["ru", "en"]), vec![3, 1, 2, 4], "then without a label");
         assert_eq!(order(&subs, &["EN"]), vec![1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn language_matches_any_token_prefix() {
+        assert_eq!(order(&subs, &[]), vec![1, 2, 3, 4], "no preference");
+        // The start of any part of the label.
         let subs = [sub(1, Some("2.english")), sub(2, Some("3.russian"))];
         assert_eq!(order(&subs, &["ru"]), vec![2, 1]);
-    }
-
-    #[test]
-    fn no_preferences_keep_order() {
-        let subs = [sub(5, Some("en")), sub(6, None)];
-        assert_eq!(order(&subs, &[]), vec![5, 6]);
     }
 }
