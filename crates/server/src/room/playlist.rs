@@ -219,6 +219,10 @@ impl Room {
         if self.position_of(item_id).is_none() {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         }
+        // Leaving the film for whatever comes after a missing file is not what was asked for.
+        if self.file_missing(item_id) {
+            return self.denied(pid, req_id, ErrorCode::UnknownFile);
+        }
         let mut effects = self.change_item(now_ms, Some(item_id));
         effects.push(Effect::Persist);
         effects

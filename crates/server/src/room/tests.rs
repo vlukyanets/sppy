@@ -884,8 +884,8 @@ mod playlist {
         let (mut r, h) = setup();
         add(&mut r, 0, h, vec![file_src("a"), file_src("b"), file_src("c")], None);
         r.set_library(0, vec![file_info("a"), file_info("c")]);
-        let effects =
-            r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }));
+        let remove = Action::PlaylistRemove { item_id: ItemId(1) };
+        let effects = r.command(0, h, ClientMsg::command(1, remove));
         assert_eq!(r.playback().item_id, Some(ItemId(3)));
         assert!(has_notice(&effects, |a| *a
             == NoticeAction::ItemSkipped { item_id: ItemId(2), reason: SkipReason::FileMissing }));
@@ -3671,5 +3671,17 @@ mod dead_ends {
         let reason = SkipReason::AllFailed;
         assert!(has_notice(&effects, |a| *a
             == NoticeAction::ItemSkipped { item_id: ItemId(1), reason }));
+    }
+    /// The film goes on: before, the room left it for whatever came after the missing file.
+    #[test]
+    fn choosing_a_file_that_is_gone_changes_nothing() {
+        let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b"), file_src("c")]);
+        for p in [h, g] {
+            status(&mut r, 0, p, 1, ready());
+        }
+        r.set_library(0, library(&["a", "c"]));
+        let before = r.playback();
+        assert_denied(&select(&mut r, 30_000, h, 2), h, 9, ErrorCode::UnknownFile);
+        assert_eq!(r.playback(), before);
     }
 }
