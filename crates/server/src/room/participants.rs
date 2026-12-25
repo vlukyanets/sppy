@@ -34,8 +34,8 @@ impl Room {
         let Some(nick) = sppy_common::text::nickname(&req.nickname).map(str::to_owned) else {
             return Err(ErrorCode::InvalidRequest);
         };
-        let lower = nick.to_lowercase();
-        if self.members.iter().any(|m| m.info.nickname.to_lowercase() == lower) {
+        let same = |m: &Member| sppy_common::text::same_nickname(&m.info.nickname, &nick);
+        if self.members.iter().any(same) {
             return Err(ErrorCode::NicknameTaken);
         }
         if self.members.len() >= self.config.max_participants {

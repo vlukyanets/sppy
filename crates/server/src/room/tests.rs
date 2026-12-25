@@ -179,6 +179,25 @@ mod participants {
         assert_eq!(err, ErrorCode::NicknameTaken);
     }
 
+    /// A selector after a letter or an emoji shows nothing: it makes no other name.
+    #[test]
+    fn nickname_taken_whatever_its_emoji_selectors() {
+        for (taken, same) in [
+            ("alice", "Alice\u{FE0F}"),
+            ("Bob \u{1F3AC}", "bob \u{1F3AC}\u{FE0F}"),
+            ("Ann \u{2764}\u{FE0F}", "Ann \u{2764}"),
+        ] {
+            let mut r = room();
+            join(&mut r, taken);
+            let req = JoinRequest {
+                nickname: same.into(),
+                role: JoinRole::Guest,
+                session_token: "x".into(),
+            };
+            assert_eq!(r.join(0, req).unwrap_err(), ErrorCode::NicknameTaken, "{same:?}");
+        }
+    }
+
     #[test]
     fn nickname_length_rules() {
         let mut r = room();

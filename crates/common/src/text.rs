@@ -18,31 +18,30 @@ pub fn is_invisible(c: char) -> bool {
         | '\u{E0000}'..='\u{E0FFF}')
 }
 
-/// Whether `c` after `before` is a variation selector that changes nothing one can see.
-/// After a symbol it chooses the colour emoji (as phones type a heart): that one shows.
-fn is_idle_selector(before: Option<char>, c: char) -> bool {
-    let symbol =
-        |b: char| !b.is_ascii() && !b.is_alphanumeric() && !b.is_whitespace() && !is_selector(b);
-    is_selector(c) && !before.is_some_and(symbol)
+/// Chooses between the plain and the colour look of the symbol before it, as phones type
+/// emoji; after anything else it shows nothing.
+fn is_emoji_selector(c: char) -> bool {
+    matches!(c, '\u{FE0E}' | '\u{FE0F}')
 }
 
-fn is_selector(c: char) -> bool {
-    matches!(c, '\u{FE00}'..='\u{FE0F}')
+/// Whether two nicknames read the same: but for case and emoji selectors.
+pub fn same_nickname(a: &str, b: &str) -> bool {
+    let read = |nick: &str| nick.replace(is_emoji_selector, "").to_lowercase();
+    read(a) == read(b)
 }
 
 /// The nickname `raw` stands for (trimmed), or `None` if it may not be one: empty, longer
 /// than [`sppy_proto::MAX_NICKNAME_CHARS`], or with line breaks, other control characters or
-/// invisible ones, which would let one participant pass for another.
+/// invisible ones, which would let one participant pass for another. Emoji selectors may stay:
+/// [`same_nickname`] sees through them.
 pub fn nickname(raw: &str) -> Option<&str> {
     let nick = raw.trim();
     let len = nick.chars().count();
-    let before = std::iter::once(None).chain(nick.chars().map(Some));
-    let plain = !nick.chars().zip(before).any(|(c, before)| {
+    let plain = !nick.chars().any(|c| {
         c.is_control()
             || is_invisible(c)
-            || is_idle_selector(before, c)
-            || matches!(c, '\u{2028}' | '\u{2029}')
-    });
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FE00}'..='\u{FE0D}')
+    }) && nick.chars().any(|c| !is_emoji_selector(c));
     (plain && (1..=sppy_proto::MAX_NICKNAME_CHARS).contains(&len)).then_some(nick)
 }
 
@@ -66,8 +65,15 @@ mod tests {
         assert_eq!(nickname("  bob "), Some("bob"));
         assert_eq!(nickname("Анна Мария"), Some("Анна Мария"));
         assert_eq!(nickname("Bob \u{2764}\u{FE0F}"), Some("Bob \u{2764}\u{FE0F}"), "a red heart");
-        assert_eq!(nickname("Bob \u{2764}\u{FE0F}\u{FE0F}"), None);
-        for bad in ["", "   ", "host\u{200B}", "\u{202E}tsoh", "bob\nalice: hi", "a\u{0}"] {
+        // As phones type them: a keycap, letters as symbols.
+        for emoji in
+            ["1\u{FE0F}\u{20E3}", "\u{2139}\u{FE0F}", "\u{24C2}\u{FE0F}", "\u{1F170}\u{FE0F}"]
+        {
+            assert_eq!(nickname(emoji), Some(emoji));
+        }
+        for bad in
+            ["", "   ", "host\u{200B}", "\u{202E}tsoh", "bob\nalice: hi", "a\u{0}", "\u{FE0F}"]
+        {
             assert_eq!(nickname(bad), None, "{bad:?}");
         }
         // Drawn as nothing or as a blank: `host` with one of them passes for `host`.
@@ -79,7 +85,7 @@ mod tests {
             '\u{180B}',
             '\u{2800}',
             '\u{3164}',
-            '\u{FE0F}',
+            '\u{FE00}',
             '\u{FFA0}',
             '\u{FFF9}',
             '\u{1D173}',
