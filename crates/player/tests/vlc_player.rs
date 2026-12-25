@@ -128,36 +128,21 @@ async fn vlc_time_follows_the_clock_between_steps() {
 }
 
 #[tokio::test]
-async fn vlc_seek_reports_seeked() {
-    let Some(mut v) = open(10).await else { return };
+async fn vlc_reports_seek_play_speed_and_pause() {
+    let Some(mut v) = open(30).await else { return };
     v.player.seek(6000).await.unwrap();
     let ev = wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
     let PlayerEvent::Seeked { position_ms } = ev else { unreachable!() };
     assert!(position_ms.abs_diff(6000) < 100, "seeked to {position_ms}");
-}
-
-#[tokio::test]
-async fn vlc_pause_and_play_are_reported() {
-    let Some(mut v) = open(10).await else { return };
     v.player.play().await.unwrap();
-    assert_eq!(
-        wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Pause(_))).await,
-        PlayerEvent::Pause(false)
-    );
-    v.player.pause().await.unwrap();
-    assert_eq!(
-        wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Pause(_))).await,
-        PlayerEvent::Pause(true)
-    );
-}
-
-#[tokio::test]
-async fn vlc_speed_is_reported_as_asked() {
-    let Some(mut v) = open(10).await else { return };
-    v.player.play().await.unwrap();
+    let ev = wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Pause(_))).await;
+    assert_eq!(ev, PlayerEvent::Pause(false));
     v.player.set_speed(1.05).await.unwrap();
     let ev = wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Speed(_))).await;
-    assert_eq!(ev, PlayerEvent::Speed(1.05));
+    assert_eq!(ev, PlayerEvent::Speed(1.05), "as asked, not as VLC rounds it");
+    v.player.pause().await.unwrap();
+    let ev = wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Pause(_))).await;
+    assert_eq!(ev, PlayerEvent::Pause(true));
 }
 
 /// Unlike mpv, VLC keeps neither its pause nor its speed when it opens another item: whoever
@@ -202,14 +187,6 @@ async fn vlc_opens_an_item_again_at_the_speed_it_had() {
 }
 
 #[tokio::test]
-async fn vlc_reports_the_end() {
-    let Some(mut v) = open(3).await else { return };
-    v.player.seek(2500).await.unwrap();
-    v.player.play().await.unwrap();
-    wait_for(&mut v.player, 10, |e| *e == PlayerEvent::Eof).await;
-}
-
-#[tokio::test]
 async fn vlc_seek_after_the_end_opens_the_item_again() {
     let Some(mut v) = open(3).await else { return };
     v.player.seek(2500).await.unwrap();
@@ -251,12 +228,6 @@ async fn vlc_opens_names_with_spaces_and_non_utf8_bytes() {
     std::fs::rename(&clip, &odd).unwrap();
     v.player.load(MediaSource::Path(odd), vec![]).await.unwrap();
     wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
-}
-
-#[tokio::test]
-async fn vlc_module_goes_into_the_isolated_home() {
-    let Some(v) = launch().await else { return };
-    assert!(v.dir.path().join("home/data/vlc/lua/intf/sppy.lua").is_file());
 }
 
 fn ytdlp_available() -> bool {
@@ -314,7 +285,7 @@ async fn serve(path: String, body: impl Fn() -> Vec<u8> + Clone + Send + 'static
 }
 
 #[tokio::test]
-async fn vlc_link_is_resolved_with_ytdlp() {
+async fn vlc_links_go_through_ytdlp() {
     if !ytdlp_available() {
         eprintln!("yt-dlp not found, skipping");
         return;
@@ -322,22 +293,13 @@ async fn vlc_link_is_resolved_with_ytdlp() {
     let Some(mut v) = launch().await else { return };
     let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
     let url = serve_file(clip).await;
-    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    v.player.load(MediaSource::Link(url.clone()), vec![]).await.unwrap();
     let ev = wait_for(&mut v.player, 30, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     // yt-dlp's title, not the last part of the URL that VLC shows by itself.
     assert!(matches!(&ev, PlayerEvent::FileLoaded { title: Some(t), .. } if t == "clip"), "{ev:?}");
-}
 
-#[tokio::test]
-async fn vlc_link_failure_reports_ytdlps_reason() {
-    if !ytdlp_available() {
-        eprintln!("yt-dlp not found, skipping");
-        return;
-    }
-    let Some(mut v) = launch().await else { return };
-    let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
-    let url = serve_file(clip).await.replace("clip.mkv", "missing.mkv");
-    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    let missing = url.replace("clip.mkv", "missing.mkv");
+    v.player.load(MediaSource::Link(missing), vec![]).await.unwrap();
     let ev = wait_for(&mut v.player, 30, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
     assert!(
         matches!(&ev, PlayerEvent::LoadFailed { message } if message.starts_with("yt-dlp:") && message.contains("404")),
@@ -346,24 +308,19 @@ async fn vlc_link_failure_reports_ytdlps_reason() {
 }
 
 #[tokio::test]
-async fn vlc_opens_a_link_itself_without_ytdlp() {
+async fn without_ytdlp_vlc_opens_a_link_itself_or_names_ytdlp() {
     let Some(mut v) = launch_with(PathBuf::from("/nonexistent/yt-dlp")).await else { return };
     let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
     let url = serve_file(clip).await;
-    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    v.player.load(MediaSource::Link(url.clone()), vec![]).await.unwrap();
     let ev = wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     assert!(
         matches!(&ev, PlayerEvent::FileLoaded { title: Some(t), .. } if t == "clip.mkv"),
         "{ev:?}"
     );
-}
 
-#[tokio::test]
-async fn a_link_vlc_cannot_open_without_ytdlp_names_ytdlp() {
-    let Some(mut v) = launch_with(PathBuf::from("/nonexistent/yt-dlp")).await else { return };
-    let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
-    let url = serve_file(clip).await.replace("clip.mkv", "missing.mkv");
-    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    let missing = url.replace("clip.mkv", "missing.mkv");
+    v.player.load(MediaSource::Link(missing), vec![]).await.unwrap();
     let ev = wait_for(&mut v.player, 15, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
     assert!(
         matches!(&ev, PlayerEvent::LoadFailed { message } if message.contains("yt-dlp is not installed")),

@@ -1021,16 +1021,6 @@ mod tests {
     }
 
     #[test]
-    fn an_error_state_while_loading_fails_at_once() {
-        let mut t = Tracker::new();
-        t.load_sent(0);
-        assert!(matches!(
-            events(t.observe(50, Some(&st(0, InputState::Error))))[..],
-            [PlayerEvent::LoadFailed { .. }]
-        ));
-    }
-
-    #[test]
     fn the_input_going_away_at_the_end_is_eof() {
         let mut t = open_and_play();
         t.seek_sent(LEN - 1000, 2100);

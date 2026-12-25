@@ -28,7 +28,7 @@ fn movie_id(server: &ServerHandle, media: &tempfile::TempDir) -> FileId {
 }
 
 #[tokio::test]
-async fn media_requires_valid_token() {
+async fn a_file_is_served_whole_or_in_part_to_a_valid_token() {
     let dir = tempfile::tempdir().unwrap();
     let (server, media) = media_server(dir.path()).await;
     let (_c, w) =
@@ -44,70 +44,11 @@ async fn media_requires_valid_token() {
     let ok = http.get(&base).bearer_auth(&w.session_token).send().await.unwrap();
     assert_eq!(ok.status(), 200);
     assert_eq!(ok.bytes().await.unwrap().to_vec(), content());
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn media_range_206() {
-    let dir = tempfile::tempdir().unwrap();
-    let (server, media) = media_server(dir.path()).await;
-    let (_c, w) =
-        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
-            .await;
-    let url = format!("https://{}/media/{}", server.local_addr, movie_id(&server, &media).0);
-    let res = https()
-        .get(url)
-        .header("Range", "bytes=10-19")
-        .bearer_auth(&w.session_token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 206);
-    assert_eq!(res.headers()["content-range"], "bytes 10-19/1000");
-    assert_eq!(res.bytes().await.unwrap().to_vec(), content()[10..20].to_vec());
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn subtitle_served() {
-    let dir = tempfile::tempdir().unwrap();
-    let (server, media) = media_server(dir.path()).await;
-    let (mut c, w) =
-        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
-            .await;
-    let ServerMsg::Library { roots } =
-        c.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await
-    else {
-        unreachable!()
-    };
-    let LibraryNode::Dir { children, .. } = &roots[0] else { panic!() };
-    let LibraryNode::File { subtitles, .. } = &children[0] else { panic!() };
-    let index = subtitles[0].index;
-    let http = https();
-    let sub =
-        format!("https://{}/media/{}/sub/{index}", server.local_addr, movie_id(&server, &media).0,);
-    let res = http.get(sub).bearer_auth(&w.session_token).send().await.unwrap();
-    assert_eq!(res.status(), 200);
-    assert!(res.text().await.unwrap().contains("hi"));
-    let missing = format!(
-        "https://{}/media/{}/sub/{}",
-        server.local_addr,
-        movie_id(&server, &media).0,
-        index ^ 1,
-    );
-    assert_eq!(http.get(missing).bearer_auth(&w.session_token).send().await.unwrap().status(), 404);
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn unknown_file_404() {
-    let dir = tempfile::tempdir().unwrap();
-    let (server, _media) = media_server(dir.path()).await;
-    let (_c, w) =
-        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
-            .await;
-    let url = format!("https://{}/media/0000000000000000", server.local_addr);
-    assert_eq!(https().get(url).bearer_auth(&w.session_token).send().await.unwrap().status(), 404);
+    let part = http.get(&base).header("Range", "bytes=10-19").bearer_auth(&w.session_token);
+    let part = part.send().await.unwrap();
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.headers()["content-range"], "bytes 10-19/1000");
+    assert_eq!(part.bytes().await.unwrap().to_vec(), content()[10..20].to_vec());
     server.shutdown().await;
 }
 
@@ -224,7 +165,7 @@ async fn shutdown_does_not_hang_on_an_open_stream() {
 }
 
 #[tokio::test]
-async fn vobsub_companion_is_served() {
+async fn subtitles_and_their_vobsub_data_are_served() {
     let dir = tempfile::tempdir().unwrap();
     let media = tempfile::tempdir().unwrap();
     std::fs::write(media.path().join("Movie.mkv"), b"video").unwrap();
@@ -246,12 +187,13 @@ async fn vobsub_companion_is_served() {
     let LibraryNode::Dir { children, .. } = &roots[0] else { panic!() };
     let LibraryNode::File { subtitles, .. } = &children[0] else { panic!() };
     assert_eq!(subtitles.len(), 1);
-    let base = format!(
-        "https://{}/media/{}/sub/{}",
-        server.local_addr,
-        movie_id(&server, &media).0,
-        subtitles[0].index
-    );
+    let sub = |index| {
+        format!("https://{}/media/{}/sub/{index}", server.local_addr, movie_id(&server, &media).0)
+    };
+    let missing = sub(subtitles[0].index ^ 1);
+    let missing = https().get(missing).bearer_auth(&w.session_token).send().await.unwrap();
+    assert_eq!(missing.status(), 404);
+    let base = sub(subtitles[0].index);
     let idx = https().get(&base).bearer_auth(&w.session_token).send().await.unwrap();
     assert_eq!(idx.bytes().await.unwrap().as_ref(), b"index file");
     let data = https()

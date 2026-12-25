@@ -129,22 +129,17 @@ mod tests {
     }
 
     #[test]
-    fn rotate_invite_keeps_host() {
+    fn rotating_one_token_keeps_the_other() {
         let dir = tempfile::tempdir().unwrap();
-        let (before, _) = load_or_create(dir.path()).unwrap();
-        let after = rotate_invite(dir.path()).unwrap();
-        assert_eq!(after.host, before.host);
-        assert_ne!(after.invite, before.invite);
-        assert_eq!(load_or_create(dir.path()).unwrap().0, after);
-    }
-
-    #[test]
-    fn rotate_host_keeps_invite() {
-        let dir = tempfile::tempdir().unwrap();
-        let (before, _) = load_or_create(dir.path()).unwrap();
-        let after = rotate_host(dir.path()).unwrap();
-        assert_ne!(after.host, before.host);
-        assert_eq!(after.invite, before.invite);
+        let (first, _) = load_or_create(dir.path()).unwrap();
+        let second = rotate_invite(dir.path()).unwrap();
+        assert_eq!(second.host, first.host);
+        assert_ne!(second.invite, first.invite);
+        assert_eq!(load_or_create(dir.path()).unwrap().0, second);
+        let third = rotate_host(dir.path()).unwrap();
+        assert_ne!(third.host, second.host);
+        assert_eq!(third.invite, second.invite);
+        assert_eq!(load_or_create(dir.path()).unwrap().0, third);
     }
 
     #[test]

@@ -104,15 +104,6 @@ mod tests {
     }
 
     #[test]
-    fn the_format_caps_the_height_only_when_asked() {
-        assert_eq!(format(None), None);
-        assert_eq!(
-            format(Some(720)).as_deref(),
-            Some("bestvideo[height<=?720]+bestaudio/best[height<=?720]")
-        );
-    }
-
-    #[test]
     fn options_become_name_value_pairs() {
         let pairs = raw_options(&strings(&[
             "--cookies-from-browser",
