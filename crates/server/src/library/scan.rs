@@ -313,6 +313,8 @@ fn walk(
             if depth < MAX_DEPTH {
                 walk(key, root, &path, &rel.join(&name), depth + 1, visited, out);
             }
+        } else if !meta.is_file() {
+            // A named pipe or a device: whoever opened it could wait for ever.
         } else if is_video(&path) {
             videos.push((name, path, meta));
         } else if is_subtitle(&path) {
@@ -547,6 +549,26 @@ mod tests {
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].title, "Movie");
         assert_eq!(infos[0].subtitles.len(), 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod pipe_tests {
+    use super::*;
+
+    /// Whoever asked for one, or read it for a fingerprint, would wait for ever.
+    #[test]
+    fn only_files_are_in_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("film.mkv"), b"x").unwrap();
+        for name in ["pipe.mkv", "film.srt"] {
+            let pipe = dir.path().join(name);
+            assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+        }
+        let root = MediaRoot { name: "M".into(), path: dir.path().to_path_buf() };
+        let lib = Library::scan(&LibraryKey::fixed(), &[root]);
+        let found: Vec<_> = lib.files().map(|f| (f.title.as_str(), f.subtitles.len())).collect();
+        assert_eq!(found, [("film", 0)]);
     }
 }
 

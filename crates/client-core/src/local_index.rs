@@ -58,7 +58,7 @@ impl LocalIndex {
                 if depth < MAX_DEPTH {
                     self.walk(&path, depth + 1, visited);
                 }
-            } else if is_video(&path) {
+            } else if meta.is_file() && is_video(&path) {
                 let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 self.by_size.entry(meta.len()).or_default().push((path, mtime));
             }
@@ -165,6 +165,14 @@ mod tests {
 #[cfg(all(test, unix))]
 mod symlink_tests {
     use super::*;
+
+    #[test]
+    fn a_pipe_is_not_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("x.mkv");
+        assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+        assert!(LocalIndex::scan(&[dir.path().to_path_buf()]).is_empty());
+    }
 
     #[test]
     fn symlink_loop_is_indexed_once() {
