@@ -99,9 +99,10 @@ cargo build --profile dist -p sppy-app -p sppy-server-cli   # into target/dist
    `allow_outside_links = true` under `[host]`.
 2. Pick the address others can reach you at (LAN, a VPN such as Tailscale, or your *Public
    address*) and send them the link from **Copy invite link**.
-3. Friends paste it into **Invite link**, enter a nickname and click **Connect** (**Cancel**
-   gives up while the address does not answer). ⚙ Settings → *Invite links* can make sppy open
-   such links when they are clicked; it never joins by itself.
+3. Friends paste it into **Invite link**, enter a nickname and click **Connect** (**Cancel**,
+   or **Disconnect** after a few seconds, gives up while the address does not answer).
+   ⚙ Settings → *Invite links* can make sppy open such links when they are clicked; it never
+   joins by itself.
 4. Add files from **Library**, or a link, and press **Play**. Pause and seek in the window or
    in the player: everyone follows. For 30 s after a jump, **Back to …** undoes it.
 5. To remove someone: ⋯ next to their name → **Remove from the room…**. Tick *Also change the

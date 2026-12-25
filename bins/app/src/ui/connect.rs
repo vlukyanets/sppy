@@ -135,10 +135,13 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 if ui.button("⚙").on_hover_text("Settings").clicked() {
                     app.ui.settings_open = !app.ui.settings_open;
                 }
-                if app.host.is_some() {
-                    let others = snap.room.as_ref().is_some_and(|r| {
-                        r.participants.iter().any(|p| p.connected && Some(p.id) != snap.me)
-                    });
+                // No room yet: an attempt that is not answered. Giving it up leaves the own
+                // server to those who are in it.
+                if app.host.is_some()
+                    && let Some(room) = &snap.room
+                {
+                    let others =
+                        room.participants.iter().any(|p| p.connected && Some(p.id) != snap.me);
                     if ui
                         .button("Stop hosting")
                         .on_hover_text("Leave the room and stop your server")
@@ -420,5 +423,24 @@ mod tests {
         app.harness.get_by_role_and_label(Role::Button, "Cancel").click();
         app.harness.run();
         assert_eq!(app.sent(), [UiCommand::Disconnect]);
+    }
+
+    /// The first tries failed, so it reconnects, with no room yet: giving that up is not
+    /// stopping the own server, which others may be watching from.
+    #[test]
+    fn a_host_gives_up_an_attempt_without_stopping_the_server() {
+        let mut app = testing::app(testing::config());
+        type_into(&mut app, "Nickname", "Jack");
+        app.harness.get_by_role_and_label(Role::Button, "Become host").click();
+        app.wait_for("the host to join", |c| {
+            matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
+        });
+        let connection = ConnState::Reconnecting { attempt: 1 };
+        app.show(Snapshot { connection, ..Snapshot::default() });
+        assert!(app.harness.query_by_role_and_label(Role::Button, "Stop hosting").is_none());
+        app.harness.get_by_role_and_label(Role::Button, "Disconnect").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::Disconnect]);
+        assert!(app.harness.state().host.is_some(), "the server runs on");
     }
 }

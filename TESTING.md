@@ -71,7 +71,8 @@ Run each instance with its own home so they do not share config and cache:
    Connect B again.
 6. Chat in both directions; messages and notices also appear as OSD in mpv. B leaves and
    joins another room → its chat has nothing of the first one. B connects to an address
-   that does not answer (`sppys://192.0.2.1:8740/x`) → "Connecting…" with **Cancel**.
+   that does not answer (`sppys://192.0.2.1:8740/x`) → "Connecting…" with **Cancel**;
+   after 10 s "Server unavailable" with **Disconnect**, also while B hosts a room.
    B: add a link to an unknown site (e.g. a direct `.mp4` on some server) → B plays it,
    A sees "B added a link to …" with Play / Always allow / Skip; mpv shows a hint. Skip →
    the room plays on without A. Typing `https://youtube.com\@example.org/v` into the link
