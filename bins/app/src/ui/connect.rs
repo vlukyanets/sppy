@@ -267,7 +267,12 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| mode_switch(app, ui, snap));
     }
     if !matches!(snap.connection, ConnState::Idle) {
-        ui.label(egui::RichText::new(state_text(&snap.connection)).color(theme::MUTED));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(state_text(&snap.connection)).color(theme::MUTED));
+            if snap.connection == ConnState::Connecting && ui.button("Cancel").clicked() {
+                app.send(UiCommand::Disconnect);
+            }
+        });
         super::updates::refused_as_older_offer(app, ui);
     }
     ui.add_space(6.0);
@@ -404,5 +409,16 @@ mod tests {
         let text = state_text(&ConnState::Rejected(sppy_proto::ErrorCode::InvalidRequest));
         assert!(!text.contains("InvalidRequest"), "{text}");
         assert!(text.contains("nickname"), "{text}");
+    }
+
+    /// An address that does not answer: the attempt goes on until it is given up.
+    #[test]
+    fn a_connection_attempt_can_be_given_up() {
+        let mut app = testing::app(testing::config());
+        assert!(app.harness.query_by_role_and_label(Role::Button, "Cancel").is_none());
+        app.show(Snapshot { connection: ConnState::Connecting, ..Snapshot::default() });
+        app.harness.get_by_role_and_label(Role::Button, "Cancel").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::Disconnect]);
     }
 }
