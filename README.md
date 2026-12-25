@@ -272,7 +272,7 @@ Built-in limits keep one participant from spoiling the room for the others:
 - the title and length of a link are taken only from the players of those who may control
   the room: until one of them has opened it, the link shows as its address;
 - chat allows a burst of 10 messages, then one a second;
-- playlist changes and *Don't wait* allow a burst of 20, then about three a second ("Too
+- playlist changes, *Don't wait*, new invite links and folder changes allow a burst of 20, then about three a second ("Too
   many changes at once"); so do the reports a player makes of itself and Ready, of which
   the last one always counts, only a little later;
 - play, pause, seek, speed changes and *Start without them* allow a burst of 10, then five a second, since each

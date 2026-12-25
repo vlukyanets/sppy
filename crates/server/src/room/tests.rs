@@ -2896,6 +2896,21 @@ mod amplification {
         assert_eq!(refused, 6);
     }
 
+    /// The hub carries these out and writes a file for each.
+    #[test]
+    fn new_links_and_folder_changes_too_fast_are_refused() {
+        for action in [
+            Action::RotateInvite,
+            Action::AddMediaFolder { path: "/m".into(), name: None },
+            Action::RemoveMediaFolder { name: "M".into() },
+        ] {
+            let mut r = room();
+            let h = host(&mut r);
+            let refused = (0..CHANGE_BURST + 5).filter(|_| r.admit(0, h, &action).is_err()).count();
+            assert_eq!(refused, 5, "{action:?}");
+        }
+    }
+
     /// Each one moves every player in the room.
     #[test]
     fn playback_commands_too_fast_are_refused() {
