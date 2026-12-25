@@ -107,6 +107,10 @@ pub async fn start_with(
     data_dir: PathBuf,
     options: StartOptions,
 ) -> Result<ServerHandle, ServerError> {
+    if config.max_participants == 0 {
+        let e = "max_participants is 0, so nobody could join: set it to 1 or more";
+        return Err(ServerError::Config(e.into()));
+    }
     // Tokens are not logged: the app shows the links, sppy-server prints them on every start.
     let room_config = config::room_config(&config, sppy_proto::RoomId::main());
     let mut slots = vec![hub::open_room(&data_dir, room_config.clone())?];

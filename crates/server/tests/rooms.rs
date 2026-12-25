@@ -386,3 +386,12 @@ async fn a_room_added_while_the_server_runs_can_play_the_library() {
     assert!(matches!(answer, ServerMsg::Playlist { .. }), "{answer:?}");
     server.shutdown().await;
 }
+
+/// Nobody, the host included, could join: said at the start, not to everyone who tries.
+#[tokio::test]
+async fn a_server_for_nobody_does_not_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = sppy_server::ServerConfig { max_participants: 0, ..test_config() };
+    let Err(e) = sppy_server::start(cfg, dir.path().into()).await else { panic!("it started") };
+    assert!(e.to_string().contains("max_participants"), "{e}");
+}
