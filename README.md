@@ -160,8 +160,8 @@ packages already downloaded.
 6. **Stop hosting** (top right) leaves the room and stops the server; if others are still
    in the room, the app asks first.
 
-When you press **Disconnect**, or the last item is taken off the playlist, your player
-pauses where it is; its window stays open. With *Catching up* set to leave your player
+When you leave the room or are removed from it, or the last item is taken off the
+playlist, your player pauses where it is; its window stays open. With *Catching up* set to leave your player
 alone it plays on.
 
 When an episode ends the room moves on to the next one by itself. For library files the

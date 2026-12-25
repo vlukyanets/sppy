@@ -94,7 +94,8 @@ Run each instance with its own home so they do not share config and cache:
 12. Long stall: throttle B (e.g. `--cache-secs=1` in extra args plus a slow link, or
     `tc qdisc add dev lo root netem rate 1mbit`) → after 10 s everyone waits for B and
     resumes once B has buffered.
-13. A: Kick B (with confirmation) → B sees "You were removed from the room". B connects
+13. A: Kick B (with confirmation) → B sees "You were removed from the room" and the join
+    form, and B's player is paused. B connects
     again with the same link → back in. Kick B again with *Also change the invite link*
     ticked → B's link is refused ("This invite link is not valid any more"); the new
     link from **Copy invite link** works.
