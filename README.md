@@ -260,7 +260,8 @@ A running server takes these commands up at once: it opens a new room as soon as
 uses its link, closes a removed one (everyone in it is disconnected), and after
 `rotate-invite` or `rotate-host-token` the new link works and the old one no longer lets
 anyone in (those already in the room stay). Only `rotate-cert` needs a restart. The host of a room controls that room; only the main room's
-host link changes the server's media folders (⚙ Settings → *Server folders*). The app
+host link changes the server's media folders (⚙ Settings → *Server folders*). A room whose
+files cannot be read is named in the log and in `room list`; the others open without it. The app
 shows the room's name at the top. *Become host* in the app always has one room.
 
 Built-in limits keep one participant from spoiling the room for the others:
@@ -675,7 +676,7 @@ is set). Its size limit and **Clear cache** are in Settings.
 External subtitles (srt, ass, ssa, vtt, VobSub idx+sub, …) are found next to a video or in a
 `Subs/`, `Subtitles/` or `Sub/` folder beside it, including `Subs/<video name>/*.srt`.
 Names are compared ignoring case and punctuation: `Movie (2019) [EN].srt` belongs to
-`Movie.2019.mkv` with the label `en`. The player shows the subtitle matching the first of
+`Movie.2019.mkv` with the label `en`, and to a copy `Movie.2019.mp4` beside it. The player shows the subtitle matching the first of
 your *Subtitle languages* (Settings), otherwise an unlabeled one; the others are available
 as tracks (`j` in mpv, `v` in VLC). Without such a file, the same languages pick a subtitle track inside
 the video (MKV, MP4); `en` and `eng` both work. *Audio languages* likewise pick the audio
