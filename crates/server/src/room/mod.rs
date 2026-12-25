@@ -154,6 +154,8 @@ pub struct Room {
     catalog: HashMap<FileId, FileInfo>,
     /// How many items have been started so far: the number of the current run.
     run: RunId,
+    /// How many items in a row nobody could open.
+    skipped: usize,
     /// Changed only by [`Room::go`].
     stage: Stage,
     /// The current item; `None` only in [`Stage::Empty`].
@@ -194,6 +196,7 @@ impl Room {
             next_item_id: 1,
             catalog: HashMap::new(),
             run: RunId(0),
+            skipped: 0,
             stage: Stage::Empty,
             item_id: None,
             position_ms: 0,

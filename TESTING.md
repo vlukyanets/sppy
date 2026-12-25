@@ -202,7 +202,9 @@ Once with mpv in both windows, once with VLC in B. A is the host, *Start* **on R
    Hover the first → ○ clears the mark, ✓ sets it again; B sees the same.
 2. **Repeat one** → at the end the same item starts again (both players load it anew).
    **Repeat all** on the last item → at its end the first one starts. **No repeat** → after
-   the last item the room pauses at its end.
+   the last item the room pauses at its end. Move the file of the last item out of the
+   shared folder and rescan the library: with **Repeat all** the one before it is followed by the first, and clicking
+   the missing one says that the file is gone while the film plays on.
 3. **Shuffle** → the items after the current one change order, the same for A and B; the
    current item keeps playing. Restart the server → the order, the marks and the repeat
    mode are still there.

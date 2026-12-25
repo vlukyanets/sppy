@@ -3684,4 +3684,84 @@ mod dead_ends {
         assert_denied(&select(&mut r, 30_000, h, 2), h, 9, ErrorCode::UnknownFile);
         assert_eq!(r.playback(), before);
     }
+    /// Everyone in the room has item `item` playing from `now` on.
+    fn play(r: &mut Room, now: u64, item: u64) {
+        for pid in [ParticipantId(1), ParticipantId(2)] {
+            status(r, now, pid, item, ready());
+        }
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
+    fn nobody_opens(r: &mut Room, now: u64, item: u64) {
+        for pid in [ParticipantId(1), ParticipantId(2)] {
+            status(r, now, pid, item, failed());
+        }
+    }
+
+    #[test]
+    fn repeat_all_goes_past_a_last_file_that_is_gone() {
+        let (mut r, h, _) = chosen(vec![file_src("a"), file_src("b"), file_src("c")]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        select(&mut r, 0, h, 2);
+        play(&mut r, 0, 2);
+        r.set_library(0, library(&["a", "b"]));
+        let effects = r.tick(60_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+        assert!(has_notice(&effects, |a| *a
+            == NoticeAction::ItemSkipped { item_id: ItemId(3), reason: SkipReason::FileMissing }));
+    }
+
+    #[test]
+    fn repeat_all_goes_past_a_last_link_that_is_dead() {
+        let (mut r, h, _) = chosen(vec![file_src("a"), link(2)]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        // Every round: what was skipped in the one before does not count.
+        for round in 0..4 {
+            let at = round * 100_000;
+            play(&mut r, at, 1);
+            r.tick(at + 60_000);
+            assert_eq!(r.playback().item_id, Some(ItemId(2)));
+            nobody_opens(&mut r, at + 61_000, 2);
+            assert_eq!(r.playback().item_id, Some(ItemId(1)), "round {round}");
+        }
+    }
+
+    /// Going round and round a playlist of dead links would never end.
+    #[test]
+    fn repeat_all_gives_up_when_nothing_can_be_opened() {
+        let (mut r, h, _) = chosen(vec![link(1), link(2), link(3)]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        select(&mut r, 0, h, 2);
+        for (at, item) in [(1_000, 2), (2_000, 3), (3_000, 1)] {
+            assert_eq!(r.playback().item_id, Some(ItemId(item)));
+            nobody_opens(&mut r, at, item);
+        }
+        assert_eq!(r.playback().stage, Stage::Empty, "each was tried once");
+        // Chosen by hand, they are tried anew.
+        select(&mut r, 60_000, h, 3);
+        nobody_opens(&mut r, 61_000, 3);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+    }
+
+    /// Whatever the repeat mode, with nothing left to play the last film stays at its end.
+    #[test]
+    fn with_only_missing_files_left_the_room_stops_at_the_end() {
+        for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+            let (mut r, h, _) = chosen(vec![file_src("a"), file_src("b")]);
+            act(&mut r, 0, h, Action::SetRepeat { repeat });
+            play(&mut r, 0, 1);
+            r.set_library(0, Vec::new());
+            // The length is no longer the server's own: the players say when it is over.
+            for p in [ParticipantId(1), ParticipantId(2)] {
+                ended(&mut r, 60_000, p, 1);
+            }
+            let p = r.playback();
+            assert_eq!((p.item_id, &p.stage), (Some(ItemId(1)), &Stage::Paused), "{repeat:?}");
+            assert_eq!(p.position_ms, 60_000, "{repeat:?}");
+            assert!(r.playlist()[0].watched, "{repeat:?}");
+            let again = r.tick(61_000);
+            assert!(!has_notice(&again, |_| true), "{repeat:?}: said once: {again:?}");
+            assert_eq!(r.playback(), p, "{repeat:?}");
+        }
+    }
 }

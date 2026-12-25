@@ -68,6 +68,7 @@ impl Room {
             effects.extend(self.set_player(now_ms, pid, player.clone()));
         }
         if player.is_ready() {
+            self.skipped = 0;
             let plays = player == PlayerReport::Ready;
             self.tell_of_item(now_ms, pid, plays, title, duration_ms);
         }
@@ -369,25 +370,25 @@ impl Room {
     }
 
     /// The item was played to its end: it is watched, and what comes next depends on the
-    /// repeat mode (the next item, the first after the last, the same again, or a pause at
-    /// the end of the last one).
+    /// repeat mode (the next item, the first after the last, the same again). With nothing
+    /// left that can be played, the room pauses at the end.
     fn finish_item(&mut self, now_ms: u64) -> Vec<Effect> {
         let Some(item_id) = self.item_id else { return Vec::new() };
         let duration = self.current_item().and_then(|i| i.duration_ms);
         let next = match self.repeat {
-            Repeat::Off => self.item_after(item_id),
-            Repeat::All => self.item_after(item_id).or(self.playlist.first().map(|i| i.item_id)),
+            Repeat::Off | Repeat::All => self.item_to_come(item_id),
             Repeat::One => Some(item_id),
         };
-        if next.is_none() && self.stage != Stage::Playing {
+        let (playable, skipped) = self.playable_from(next);
+        if playable.is_none() && self.stage != Stage::Playing {
             return Vec::new();
         }
         if let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) {
             item.watched = true;
         }
         let mut effects: Vec<Effect> = self.broadcast_item(item_id).into_iter().collect();
-        match next {
-            Some(next) => effects.extend(self.change_item(now_ms, Some(next))),
+        match playable {
+            Some(_) => effects.extend(self.change_item(now_ms, next)),
             None => {
                 let expected = self.expected_position_ms(now_ms);
                 self.rebase(now_ms, duration.map_or(expected, |d| d.min(expected)));
@@ -395,6 +396,7 @@ impl Room {
                 self.playback_changed();
                 self.cause = None;
                 effects.push(self.broadcast_playback());
+                effects.extend(skipped);
             }
         }
         effects.push(Effect::Persist);
@@ -459,7 +461,10 @@ impl Room {
     /// Go on to the next item if nobody the room reckons with can open this one.
     fn skip_if_all_failed(&mut self, now_ms: u64) -> Option<Vec<Effect>> {
         let item_id = self.item_id.filter(|_| self.all_failed())?;
-        let next = self.item_after(item_id);
+        // With everything repeated, once round the playlist is enough.
+        self.skipped += 1;
+        let tried_all = self.repeat == Repeat::All && self.skipped >= self.playlist.len();
+        let next = self.item_to_come(item_id).filter(|_| !tried_all);
         let skipped = NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed };
         let mut effects = vec![Self::notice(None, skipped)];
         effects.extend(self.change_item(now_ms, next));
