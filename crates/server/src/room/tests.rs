@@ -3505,3 +3505,89 @@ mod run_over {
         assert_denied(&r.command(60_050, g, seek), g, 3, ErrorCode::NotPermitted);
     }
 }
+
+/// Where a room would stay for good, or run with nobody there, unless someone stepped in.
+mod dead_ends {
+    use super::*;
+
+    fn link(n: u32) -> Source {
+        Source::Url { url: format!("https://x.org/{n}") }
+    }
+
+    fn failed() -> PlayerReport {
+        PlayerReport::Failed { message: "x".into() }
+    }
+
+    fn act(r: &mut Room, now: u64, pid: ParticipantId, action: Action) -> Vec<Effect> {
+        r.command(now, pid, ClientMsg::command(9, action))
+    }
+
+    fn select(r: &mut Room, now: u64, pid: ParticipantId, item: u64) -> Vec<Effect> {
+        act(r, now, pid, Action::PlaylistSelect { item_id: ItemId(item) })
+    }
+
+    /// Host and guest, one-minute files a, b and c in the library, item 1 of `items` chosen.
+    fn chosen(items: Vec<Source>) -> (Room, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        r.set_library(0, library(&["a", "b", "c"]));
+        add(&mut r, 0, h, items, None);
+        select(&mut r, 0, h, 1);
+        (r, h, g)
+    }
+
+    fn library(ids: &[&str]) -> Vec<FileInfo> {
+        ids.iter().map(|id| FileInfo { duration_ms: Some(60_000), ..file_info(id) }).collect()
+    }
+
+    /// The host cannot open the link and the guest, who had not said, goes away.
+    #[test]
+    fn a_dead_link_is_skipped_when_the_last_who_might_open_it_goes() {
+        type Gone = fn(&mut Room, ParticipantId, ParticipantId) -> Vec<Effect>;
+        let ways: [(&str, Gone); 4] = [
+            ("leaves", |r, _, g| r.leave(1_000, g)),
+            ("closes the player", |r, _, g| status(r, 1_000, g, 1, PlayerReport::Closed)),
+            ("is removed", |r, h, g| act(r, 1_000, h, Action::Kick { participant_id: g })),
+            ("stays away", |r, _, g| {
+                r.disconnected(1_000, g);
+                assert_eq!(r.playback().item_id, Some(ItemId(1)), "may be back to open it");
+                r.tick(61_000)
+            }),
+        ];
+        for (way, gone) in ways {
+            let (mut r, h, g) = chosen(vec![link(1), link(2)]);
+            status(&mut r, 0, h, 1, failed());
+            let effects = gone(&mut r, h, g);
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "{way}");
+            let reason = SkipReason::AllFailed;
+            assert!(
+                has_notice(&effects, |a| *a
+                    == NoticeAction::ItemSkipped { item_id: ItemId(1), reason }),
+                "{way}"
+            );
+        }
+    }
+
+    /// Both were away when the last other left: nothing new is reported on coming back.
+    #[test]
+    fn a_dead_link_is_skipped_when_whoever_could_not_open_it_is_back_alone() {
+        let (mut r, h, g) = chosen(vec![link(1), link(2)]);
+        status(&mut r, 0, h, 1, failed());
+        r.disconnected(1_000, h);
+        r.leave(2_000, g);
+        r.resume(3_000, "sess-host", "new".into()).unwrap();
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+    }
+
+    /// The guest did open it, and may open the player again.
+    #[test]
+    fn a_link_that_plays_is_not_dead_when_its_player_is_closed() {
+        let (mut r, h, g) = chosen(vec![link(1), link(2)]);
+        status(&mut r, 0, g, 1, ready());
+        status(&mut r, 0, h, 1, failed());
+        assert!(r.playback().is_playing());
+        status(&mut r, 30_000, g, 1, PlayerReport::Closed);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+    }
+}

@@ -84,7 +84,10 @@ impl Room {
         }
         if player_changed || ready_changed {
             self.room_dirty = true;
-            effects.extend(self.reevaluate_wait(now_ms));
+            effects.extend(match player {
+                PlayerReport::Closed => self.go_on_with_the_others(now_ms),
+                _ => self.reevaluate_wait(now_ms),
+            });
         }
         if player_changed && player == PlayerReport::Ended {
             effects.extend(self.check_item_end(now_ms));
@@ -463,6 +466,23 @@ impl Room {
         effects.extend(self.change_item(now_ms, next));
         effects.push(Effect::Persist);
         Some(effects)
+    }
+
+    /// Someone went away or came back: a link that only they might have opened gives way to
+    /// the next item, a wait that was for them is over.
+    pub(super) fn go_on_with_the_others(&mut self, now_ms: u64) -> Vec<Effect> {
+        // Once it has played it is no dead link: whoever watched it may come back to it, as
+        // long as they have a place in the room.
+        let nobody_opens_it = is_starting(&self.stage)
+            || self
+                .members
+                .iter()
+                .filter(|m| m.info.waited_for)
+                .all(|m| matches!(m.info.status, PlayerReport::Failed { .. }));
+        if nobody_opens_it && let Some(skipped) = self.skip_if_all_failed(now_ms) {
+            return skipped;
+        }
+        self.reevaluate_wait(now_ms)
     }
 
     /// Every active participant failed on the current URL item.

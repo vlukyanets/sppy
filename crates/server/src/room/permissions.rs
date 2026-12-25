@@ -86,7 +86,7 @@ impl Room {
             Self::notice(Some(pid), NoticeAction::Kicked { participant_id: target }),
             self.broadcast_room(),
         ];
-        effects.extend(self.reevaluate_wait(now_ms));
+        effects.extend(self.go_on_with_the_others(now_ms));
         effects
     }
 }
