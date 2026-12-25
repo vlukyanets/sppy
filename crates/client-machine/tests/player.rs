@@ -2,8 +2,10 @@
 
 mod support;
 
-use sppy_client_machine::api::{UiCommand, UiEvent};
-use sppy_client_machine::io::{ConnInput, Effect, Input, Located, PlayerInput, Purpose};
+use sppy_client_machine::api::{ConnState, UiCommand, UiEvent};
+use sppy_client_machine::io::{
+    ConnInput, DownloadInput, Effect, Input, Located, PlayerInput, Purpose,
+};
 use sppy_player_types::{PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use support::*;
@@ -279,4 +281,66 @@ fn a_player_left_alone_is_not_paused() {
     let mut h = playing();
     h.ui(UiCommand::SetCatchUp(sppy_sync::CatchUp::Off));
     assert_eq!(pauses(&h.ui(UiCommand::Disconnect)), 0);
+}
+
+/// Removed from the room, or not let back in after a lost connection.
+#[test]
+fn the_player_is_paused_when_the_room_is_over_for_me() {
+    type End = fn(&mut Harness) -> Vec<Effect>;
+    let kicked: End = |h| h.msg(ServerMsg::Closing { reason: CloseReason::Kicked });
+    let refused: End = |h| {
+        h.conn(ConnInput::Disconnected { reason: "reset".into() });
+        h.conn(ConnInput::Rejected { code: ErrorCode::BadToken, message: "m".into() })
+    };
+    let ended: End = |h| h.conn(ConnInput::Ended);
+    let ends = [
+        (kicked, ConnState::Idle),
+        (refused, ConnState::Rejected(ErrorCode::BadToken)),
+        (ended, ConnState::Idle),
+    ];
+    for (end, state) in ends {
+        let mut h = playing();
+        assert_eq!(pauses(&end(&mut h)), 1, "{state:?}");
+        h.conn(ConnInput::Ended);
+        h.event(PlayerEvent::Pause(true));
+        assert_eq!(player_cmds(&h.later(250).input(Input::Tick)), [], "nothing starts it again");
+        let snap = h.snap();
+        assert_eq!(snap.connection, state);
+        assert_eq!(snap.room, None, "the window offers to join a room again");
+    }
+}
+
+/// The item before does not play on while everyone waits for the next one.
+#[test]
+fn the_player_is_paused_while_the_next_item_is_prepared() {
+    let next = |item: Item, found: Located| {
+        let mut h = playing();
+        let id = item.item_id;
+        h.msg(ServerMsg::Playlist { items: vec![file_item(1, Some(fp(1))), item] });
+        let mut effects = h.msg(ServerMsg::Playback(playback(Some(id.0), 0, 0, true)));
+        let epoch = h.m.epoch();
+        effects.extend(h.input(Input::Located {
+            item_id: id,
+            purpose: Purpose::Current,
+            found,
+            epoch,
+        }));
+        (h, effects)
+    };
+    let two = || file_item(2, Some(fp(2)));
+    let (mut h, effects) = next(two(), Located::default());
+    assert_eq!(pauses(&effects), 1, "downloading: {effects:?}");
+    // Downloaded, it is opened, and nothing pauses the player once more.
+    let done = DownloadInput::Done { file_id: file_id(&two()) };
+    assert_eq!(pauses(&h.input(Input::Download(done))), 0);
+
+    let link = url_item(2, "https://unknown.invalid/v", OTHER);
+    assert_eq!(pauses(&next(link, Located::default()).1), 1, "asking about a link");
+
+    let mut broken = two();
+    broken.source = Source::File { file_id: FileId("../x".into()) };
+    assert_eq!(pauses(&next(broken, Located::default()).1), 1, "not to be played");
+
+    let cached = Located { cached: Some("/cache/2".into()), ..Located::default() };
+    assert_eq!(pauses(&next(two(), cached).1), 0, "opened at once");
 }

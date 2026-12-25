@@ -206,6 +206,12 @@ impl ClientMachine {
         self.forget_server();
     }
 
+    /// The server has let me go: as if I had left, but `state` tells why.
+    fn room_over(&mut self, state: ConnState) {
+        self.forget_server();
+        self.conn.state = state;
+    }
+
     /// Ids, tokens and the room belong to one server: forget them when leaving it.
     fn forget_server(&mut self) {
         if self.conn.open {
@@ -259,14 +265,9 @@ impl ClientMachine {
             }
             ConnInput::Rejected { code, message } => {
                 self.emit(UiEvent::Error(reject_text(&code, &message)));
-                self.conn.state = ConnState::Rejected(code);
+                self.room_over(ConnState::Rejected(code));
             }
-            ConnInput::Ended => {
-                self.conn.open = false;
-                if !matches!(self.conn.state, ConnState::Rejected(_)) {
-                    self.conn.state = ConnState::Idle;
-                }
-            }
+            ConnInput::Ended => self.room_over(ConnState::Idle),
         }
     }
 
@@ -397,7 +398,7 @@ impl ClientMachine {
             ServerMsg::Closing { reason } => match reason {
                 CloseReason::Kicked => {
                     self.emit(UiEvent::Error("You were removed from the room".into()));
-                    self.conn.state = ConnState::Idle;
+                    self.room_over(ConnState::Idle);
                 }
                 CloseReason::ServerShutdown => {
                     self.emit(UiEvent::Notice("The server is shutting down".into()));
