@@ -70,9 +70,6 @@ pub fn waiting_line(
     me: Option<ParticipantId>,
 ) -> String {
     use sppy_proto::PlayerReport;
-    if wait.waiting_for.is_empty() {
-        return "Waiting for a player to open the item".into();
-    }
     let wants_ready = room.ready_needed() && wait.reason.wants_ready();
     let percent = |e: &sppy_proto::ProgressEntry| e.delivery.download_percent();
     let line = |pid: &ParticipantId| {
@@ -94,6 +91,9 @@ pub fn waiting_line(
         .filter(|pid| room.participants.iter().any(|p| p.id == **pid && p.takes_part()))
         .map(line)
         .collect();
+    if all.is_empty() {
+        return "Waiting for a player to open the item".into();
+    }
     // Only those the room still waits for; everyone if that leaves nobody.
     let blocking: Vec<&str> =
         all.iter().filter(|(done, _)| !done).map(|(_, text)| text.as_str()).collect();
@@ -460,6 +460,15 @@ mod tests {
     fn an_empty_wait_says_what_it_waits_for() {
         let wait = Wait { reason: WaitReason::ItemStart, waiting_for: vec![], then_play: true };
         let line = waiting_line(&wait, &room(), &Default::default(), Some(ParticipantId(2)));
+        assert_eq!(line, "Waiting for a player to open the item");
+        // The same once everyone it waited for has gone or closed the player.
+        let mut r = room();
+        for p in &mut r.participants {
+            p.status = PlayerReport::Closed;
+        }
+        let ids = vec![ParticipantId(1), ParticipantId(7)];
+        let wait = Wait { waiting_for: ids, ..wait };
+        let line = waiting_line(&wait, &r, &Default::default(), None);
         assert_eq!(line, "Waiting for a player to open the item");
     }
 

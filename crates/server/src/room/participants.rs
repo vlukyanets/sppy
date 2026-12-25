@@ -79,7 +79,7 @@ impl Room {
             counted_stall: None,
             delays_told: false,
         });
-        let waited_for = self.join_item_start(pid);
+        let waited_for = self.join_wait(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
@@ -127,7 +127,7 @@ impl Room {
         if m.info.status == PlayerReport::Stalled {
             self.stalled_since.insert(pid, now_ms);
         }
-        let waited_for = self.counts(pid) && self.join_item_start(pid);
+        let waited_for = self.counts(pid) && self.join_wait(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {

@@ -3590,4 +3590,74 @@ mod dead_ends {
         status(&mut r, 30_000, g, 1, PlayerReport::Closed);
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
     }
+    /// Everyone goes, one after the other, before the item has started.
+    #[test]
+    fn a_start_with_nobody_left_waits_for_someone() {
+        type Gone = fn(&mut Room, ParticipantId) -> Vec<Effect>;
+        let ways: [(&str, Gone); 3] = [
+            ("left", |r, p| r.leave(1_000, p)),
+            ("closed the player", |r, p| status(r, 1_000, p, 1, PlayerReport::Closed)),
+            ("lost the connection", |r, p| r.disconnected(1_000, p)),
+        ];
+        for (way, gone) in ways {
+            let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b")]);
+            gone(&mut r, h);
+            gone(&mut r, g);
+            r.tick(120_000);
+            assert!(r.playback().wait().is_some(), "{way}: {:?}", r.playback());
+            let k = join_as(&mut r, 130_000, "k", JoinRole::Guest);
+            assert!(r.playback().wait().is_some(), "{way}: not before it is loaded");
+            status(&mut r, 131_000, k, 1, ready());
+            assert!(r.playback().is_playing(), "{way}: {:?}", r.playback());
+            assert_eq!(r.playback().expected_position_ms(131_000), 0, "{way}");
+        }
+    }
+
+    /// Who comes back with the item loaded reports nothing new.
+    #[test]
+    fn a_start_goes_on_when_the_only_one_is_back_ready() {
+        let (mut r, h, g) = chosen(vec![file_src("a")]);
+        status(&mut r, 0, h, 1, ready());
+        r.disconnected(1_000, h);
+        r.disconnected(1_000, g);
+        assert!(r.playback().wait().is_some());
+        r.resume(5_000, "sess-host", "new".into()).unwrap();
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+        assert_eq!(r.playback().expected_position_ms(5_000), 0);
+    }
+
+    /// With nobody there, no change of the room's settings starts an item either.
+    #[test]
+    fn a_setting_starts_nothing_with_every_player_closed() {
+        let (mut r, h, g) = chosen(vec![file_src("a")]);
+        for p in [h, g] {
+            status(&mut r, 0, p, 1, PlayerReport::Closed);
+        }
+        for on in [true, false] {
+            act(&mut r, 0, h, Action::SetReadyCheck { on });
+        }
+        act(&mut r, 0, h, Action::SetWait { participant_id: g, wait: false });
+        assert!(r.playback().wait().is_some());
+        act(&mut r, 0, h, Action::StartWithoutWaiting);
+        assert!(r.playback().is_playing(), "told to");
+    }
+
+    /// The one the room buffers for goes, and nobody else watches: it does not run on alone.
+    #[test]
+    fn a_stall_with_nobody_left_waits_for_someone() {
+        let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b")]);
+        status(&mut r, 0, h, 1, PlayerReport::Closed);
+        status(&mut r, 0, g, 1, ready());
+        status(&mut r, 10_000, g, 1, PlayerReport::Stalled);
+        r.tick(20_000);
+        assert!(r.playback().wait().is_some());
+        r.leave(21_000, g);
+        r.tick(50_000);
+        assert!(r.playback().wait().is_some(), "{:?}", r.playback());
+        let k = join_as(&mut r, 60_000, "k", JoinRole::Guest);
+        assert_eq!(r.playback().wait().unwrap().waiting_for.last(), Some(&k));
+        status(&mut r, 61_000, k, 1, ready());
+        assert!(r.playback().is_playing());
+        assert_eq!(r.playback().expected_position_ms(61_000), 20_000);
+    }
 }

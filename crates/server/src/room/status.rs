@@ -114,7 +114,7 @@ impl Room {
         } else {
             self.stalled_since.remove(&pid);
         }
-        if !counted_before && self.counts(pid) && self.join_item_start(pid) {
+        if !counted_before && self.counts(pid) && self.join_wait(pid) {
             vec![self.broadcast_playback()]
         } else {
             Vec::new()
@@ -180,11 +180,13 @@ impl Room {
 
     /// Whoever takes part while the room waits for the start of an item (their player
     /// opened, they joined or came back) is waited for as well: otherwise the item would
-    /// start before their player has loaded it. Whether `pid` was added.
-    pub(super) fn join_item_start(&mut self, pid: ParticipantId) -> bool {
+    /// start before their player has loaded it. So is the first to come while the room
+    /// waits for someone buffering who has gone. Whether `pid` was added.
+    pub(super) fn join_wait(&mut self, pid: ParticipantId) -> bool {
+        let first = !self.counted().iter().any(|p| *p != pid);
         match &mut self.stage {
-            Stage::Waiting(Wait { reason: WaitReason::ItemStart, waiting_for, .. })
-                if !waiting_for.contains(&pid) =>
+            Stage::Waiting(Wait { reason, waiting_for, .. })
+                if (*reason == WaitReason::ItemStart || first) && !waiting_for.contains(&pid) =>
             {
                 waiting_for.push(pid);
                 true
@@ -217,9 +219,11 @@ impl Room {
         wait.waiting_for.iter().copied().filter(holds).collect()
     }
 
-    /// End the wait once everyone it waits for is ready or inactive.
+    /// End the wait once everyone it waits for is ready or inactive. While nobody watches
+    /// it goes on: the item would play to an empty room.
     pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
-        if self.stage.wait().is_none() || !self.holding_up().is_empty() {
+        let watched = self.members.iter().any(|m| m.info.is_watching());
+        if self.stage.wait().is_none() || !watched || !self.holding_up().is_empty() {
             return Vec::new();
         }
         self.go(now_ms, StageEvent::WaitOver);
@@ -265,7 +269,7 @@ impl Room {
             Self::notice(Some(pid), NoticeAction::WaitChanged { participant_id: target, wait }),
         ];
         if wait {
-            if self.counts(target) && self.join_item_start(target) {
+            if self.counts(target) && self.join_wait(target) {
                 effects.push(self.broadcast_playback());
             }
             return effects;
@@ -276,15 +280,10 @@ impl Room {
             return effects;
         }
         let Some(wait) = self.stage.wait() else { return effects };
-        let (listed, for_someone) =
-            (wait.waiting_for.contains(&target), !wait.waiting_for.is_empty());
+        let listed = wait.waiting_for.contains(&target);
         without(&mut self.stage, target);
         // Also when it was not for them: the others may need no Ready any more.
-        let over = if for_someone || self.only_unwaited_watch() {
-            self.reevaluate_wait(now_ms)
-        } else {
-            Vec::new()
-        };
+        let over = self.reevaluate_wait(now_ms);
         if listed && over.is_empty() {
             effects.push(self.broadcast_playback());
         }
