@@ -163,8 +163,10 @@ server knows their length (read from MKV, WebM, MP4, MOV and AVI headers, or fro
 timestamps of MPEG-TS/M2TS files), so this happens
 even if nobody has a player open; the next one then waits for someone to open theirs. For links and other formats the room moves on once every
 participant's player has reached the end. An item that no player in the room can open is
-skipped, and so is a file that is gone; with only such files left, the room pauses at the end
-of what it played. Choosing a file that is gone by hand changes nothing.
+skipped, and so is a file that is gone. If only files that are gone are left after the end of
+an item, the room pauses there. A library file that has begun to play is never skipped: if
+every player loses it, the room stays on it, as when everyone closes the player. Choosing a
+file that is gone by hand changes nothing.
 
 An item played to its end gets a ✓ (hover over an item to set or clear it by hand). Above
 the playlist, **Repeat all** starts again from the first item after the last one (passing over what
@@ -543,7 +545,7 @@ stateDiagram-v2
     [*] --> Empty
     [*] --> Paused: server restarted with a saved item
     Empty --> Waiting: item chosen
-    Waiting --> Playing: nobody left to wait for
+    Waiting --> Playing: everyone waited for is ready
     Waiting --> Paused: the same, but paused meanwhile
     Waiting --> Waiting: another item chosen
     Playing --> Paused: pause or last item ended

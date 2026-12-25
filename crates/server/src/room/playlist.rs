@@ -223,7 +223,7 @@ impl Room {
         if self.file_missing(item_id) {
             return self.denied(pid, req_id, ErrorCode::UnknownFile);
         }
-        self.skipped = 0;
+        self.tried.clear();
         let mut effects = self.change_item(now_ms, Some(item_id));
         effects.push(Effect::Persist);
         effects
@@ -309,17 +309,23 @@ impl Room {
         out
     }
 
-    /// `item_id`, or the first item to come after it whose file is there, with a notice for
-    /// each one passed over. `None` if there is none: each is looked at once.
+    /// `item_id`, or the first item to come after it whose file is there and that nobody has
+    /// failed to open yet, with a notice for each missing file passed over. `None` if there
+    /// is none: each is looked at once.
     pub(super) fn playable_from(&self, item_id: Option<ItemId>) -> (Option<ItemId>, Vec<Effect>) {
         let mut skipped = Vec::new();
         let mut next = item_id;
-        while let Some(id) = next.filter(|id| self.file_missing(*id)) {
-            let reason = SkipReason::FileMissing;
-            skipped.push(Self::notice(None, NoticeAction::ItemSkipped { item_id: id, reason }));
-            next = self.item_to_come(id).filter(|_| skipped.len() < self.playlist.len());
+        for _ in 0..self.playlist.len() {
+            let Some(id) = next else { break };
+            if self.file_missing(id) {
+                let reason = SkipReason::FileMissing;
+                skipped.push(Self::notice(None, NoticeAction::ItemSkipped { item_id: id, reason }));
+            } else if !self.tried.contains(&id) {
+                return (Some(id), skipped);
+            }
+            next = self.item_to_come(id);
         }
-        (next, skipped)
+        (None, skipped)
     }
 
     fn file_missing(&self, id: ItemId) -> bool {

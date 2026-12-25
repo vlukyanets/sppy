@@ -8,7 +8,7 @@ use sppy_proto::{
 };
 
 use super::stage::{is_starting, without};
-use super::{Effect, MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS, Room, StageEvent};
+use super::{Effect, MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS, Member, Room, StageEvent};
 
 const CHAT_HISTORY: usize = 50;
 const MAX_CHAT_CHARS: usize = 500;
@@ -68,7 +68,6 @@ impl Room {
             effects.extend(self.set_player(now_ms, pid, player.clone()));
         }
         if player.is_ready() {
-            self.skipped = 0;
             let plays = player == PlayerReport::Ready;
             self.tell_of_item(now_ms, pid, plays, title, duration_ms);
         }
@@ -379,6 +378,8 @@ impl Room {
             Repeat::Off | Repeat::All => self.item_to_come(item_id),
             Repeat::One => Some(item_id),
         };
+        // Something can be played: the others are tried again.
+        self.tried.clear();
         let (playable, skipped) = self.playable_from(next);
         if playable.is_none() && self.stage != Stage::Playing {
             return Vec::new();
@@ -461,10 +462,8 @@ impl Room {
     /// Go on to the next item if nobody the room reckons with can open this one.
     fn skip_if_all_failed(&mut self, now_ms: u64) -> Option<Vec<Effect>> {
         let item_id = self.item_id.filter(|_| self.all_failed())?;
-        // With everything repeated, once round the playlist is enough.
-        self.skipped += 1;
-        let tried_all = self.repeat == Repeat::All && self.skipped >= self.playlist.len();
-        let next = self.item_to_come(item_id).filter(|_| !tried_all);
+        self.tried.push(item_id);
+        let next = self.item_to_come(item_id);
         let skipped = NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed };
         let mut effects = vec![Self::notice(None, skipped)];
         effects.extend(self.change_item(now_ms, next));
@@ -475,29 +474,27 @@ impl Room {
     /// Someone went away or came back: an item that only they might have opened gives way to
     /// the next, a wait that was for them is over.
     pub(super) fn go_on_with_the_others(&mut self, now_ms: u64) -> Vec<Effect> {
-        // Once it has played it can be opened: whoever watched it may come back to it, as
-        // long as they have a place in the room.
-        let nobody_opens_it = is_starting(&self.stage)
-            || self
-                .members
-                .iter()
-                .filter(|m| m.info.waited_for)
-                .all(|m| matches!(m.info.status, PlayerReport::Failed { .. }));
-        if nobody_opens_it && let Some(skipped) = self.skip_if_all_failed(now_ms) {
-            return skipped;
+        match self.skip_if_all_failed(now_ms) {
+            Some(skipped) => skipped,
+            None => self.reevaluate_wait(now_ms),
         }
-        self.reevaluate_wait(now_ms)
     }
 
-    /// Every active participant failed on the current item.
+    /// Whether the current item failed for those here, and nobody else who has a place in
+    /// the room may still open it: not someone whose connection dropped either.
     fn all_failed(&self) -> bool {
-        let mut connected = self
-            .members
-            .iter()
-            .filter(|m| m.info.connected && m.info.waited_for)
-            .filter(|m| m.info.status != PlayerReport::Closed)
-            .peekable();
-        connected.peek().is_some()
-            && connected.all(|m| matches!(m.info.status, PlayerReport::Failed { .. }))
+        let starting = is_starting(&self.stage);
+        // A file that has played is there: the room stays with it, as when everyone closes the
+        // player. A link may have died for good.
+        if !starting && matches!(self.current_item().map(|i| &i.source), Some(Source::File { .. }))
+        {
+            return false;
+        }
+        let failed = |m: &&Member| matches!(m.info.status, PlayerReport::Failed { .. });
+        let waited_for = || self.members.iter().filter(|m| m.info.waited_for);
+        // Once it has played, whoever closed the player may come back to it.
+        let given_up = |m: &Member| starting && m.info.status == PlayerReport::Closed;
+        waited_for().any(|m| m.info.connected && failed(&m))
+            && waited_for().all(|m| failed(&m) || given_up(m))
     }
 }
