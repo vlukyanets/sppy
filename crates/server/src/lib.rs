@@ -126,7 +126,12 @@ pub async fn start_with(
     let clock = ServerClock::new();
     // Quick scan now (no hashing); fingerprints follow in the background.
     let (roots, scan_key) = (config.media.clone(), key.clone());
-    let library = tokio::task::spawn_blocking(move || library::Library::scan(&scan_key, &roots))
+    let links = match config.allow_outside_links {
+        true => library::OutsideLinks::Followed,
+        false => library::OutsideLinks::LeftOut,
+    };
+    let scan = move || library::Library::scan_links(&scan_key, &roots, links);
+    let library = tokio::task::spawn_blocking(scan)
         .await
         .map_err(|e| ServerError::State(format!("library scan failed: {e}")))?;
     for slot in &mut slots {
@@ -144,6 +149,7 @@ pub async fn start_with(
         media.clone(),
         hub::Folders {
             roots: config.media.clone(),
+            links,
             editable: config.allow_remote_media_changes,
             adding: match (&config.media_root, options.require_media_root) {
                 (Some(root), _) => hub::Adding::Within(root.clone()),

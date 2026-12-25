@@ -141,6 +141,8 @@ packages already downloaded.
    Save, then click **Become host**. While you host, your media folders are the library
    everyone picks from, and you play them straight from your disk. Only you choose them,
    in your Settings: nobody can share other folders of your computer from their app.
+   Links in them that lead to other places are left out, unless `client.toml` has
+   `allow_outside_links = true` under `[host]`.
 2. Click **Copy invite link** and send it to your friends (`sppys://host:8740/<token>#<pin>`, encrypted: see [Encryption](#encryption)).
    The list next to it picks the address in the link: one of this computer's
    addresses (LAN, VPN such as Tailscale) or the *Public address* from Settings.
@@ -157,6 +159,10 @@ packages already downloaded.
    ticked: then everyone still in the room stays, and newcomers need the new link.
 6. **Stop hosting** (top right) leaves the room and stops the server; if others are still
    in the room, the app asks first.
+
+When you press **Disconnect**, or the last item is taken off the playlist, your player
+pauses where it is; its window stays open. With *Catching up* set to leave your player
+alone it plays on.
 
 When an episode ends the room moves on to the next one by itself. For library files the
 server knows their length (read from MKV, WebM, MP4, MOV and AVI headers, or from the
@@ -199,15 +205,19 @@ stall_hold_secs = 10        # 0 = never pause the room for a buffering participa
 resume_buffer_secs = 10
 motd = "Movie night on Fridays at 9"   # optional, shown in the chat of everyone who joins
 
-[[media]]
-name = "Movies"
-path = "/srv/media/movies"
-
 # The host can add and remove folders from the app (Settings → Server folders);
 # they are saved into this file. Folders can be added only inside media_root, and
 # none without it. Set allow_remote_media_changes to false to allow changes only here.
 # media_root = "/srv/media"
 # allow_remote_media_changes = true
+
+# Symbolic links that lead out of the shared folders are left out (the log names them);
+# this shares what they lead to as well.
+# allow_outside_links = true
+
+[[media]]
+name = "Movies"
+path = "/srv/media/movies"
 ```
 
 The config is optional: without it the server listens on port 8740 with the defaults

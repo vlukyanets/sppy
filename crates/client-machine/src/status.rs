@@ -111,14 +111,37 @@ impl ClientMachine {
         list.get(pos + 1)
     }
 
-    /// Preload mode: fetch the item after the current one in the background, unless this
-    /// machine has it already.
+    /// Preload mode: once the current item plays from this machine, fetch the one after it in
+    /// the background, unless it is here already. Called whenever that may have changed;
+    /// what was asked already is not asked again.
     pub(crate) fn maybe_prefetch(&mut self) {
-        if !self.settings.prefetch_next || self.settings.mode != crate::api::DeliveryMode::Preload {
+        let on =
+            self.settings.prefetch_next && self.settings.mode == crate::api::DeliveryMode::Preload;
+        // Without a current item (the player is closed) nobody knows yet what is next.
+        if self.items.current.is_some() {
+            let next = self.next_item().filter(|_| on).map(|n| &n.source);
+            let wanted = match next {
+                Some(Source::File { file_id }) => Some(file_id),
+                _ => None,
+            };
+            if self.items.ahead.fetching.as_ref() != wanted {
+                self.stop_prefetch();
+            }
+        }
+        if !on {
+            return;
+        }
+        let plays_local = self.items.current.as_ref().is_some_and(
+            |c| matches!(&c.phase, Phase::Opening(m) | Phase::Following(m) if m.local()),
+        );
+        if !plays_local {
             return;
         }
         let Some(next) = self.next_item().cloned() else { return };
-        if matches!(next.source, Source::File { .. }) {
+        let asked = (next.item_id, next.fingerprint.is_some(), self.local.indexed_files);
+        if matches!(next.source, Source::File { .. })
+            && self.items.ahead.asked.replace(asked) != Some(asked)
+        {
             let request = self.locate_request(&next);
             self.out.push(Effect::Locate {
                 item_id: next.item_id,
@@ -129,21 +152,35 @@ impl ClientMachine {
         }
     }
 
+    /// What is fetched ahead is not wanted any more, unless it is the current item by now.
+    pub(crate) fn stop_prefetch(&mut self) {
+        let current = self.items.current.as_ref().and_then(|c| c.file_id.as_ref());
+        if self.items.ahead.fetching.as_ref() == current {
+            return;
+        }
+        if let Some(file_id) = self.items.ahead.fetching.take() {
+            self.items.ahead.asked = None;
+            // The `.part` stays for later.
+            self.out.push(Effect::CancelDownload(file_id));
+        }
+    }
+
     pub(crate) fn on_next_located(&mut self, id: ItemId, found: Located) {
         let Some(next) = self.next_item().filter(|n| n.item_id == id).cloned() else { return };
         let Source::File { file_id } = &next.source else { return };
+        if found.local.is_some() {
+            self.stop_prefetch();
+            return;
+        }
         // Without a fingerprint, my folders may have it: nothing to tell yet.
         let may_be_local = next.fingerprint.is_none() && self.local.indexed_files != Some(0);
-        if found.cached.is_some()
-            || found.local.is_some()
-            || may_be_local
-            || self.items.has_override(id)
-        {
+        if found.cached.is_some() || may_be_local || self.items.has_override(id) {
             return;
         }
         let subtitles =
             crate::media::order_subtitles(&next.subtitles, &self.settings.languages.subtitles);
         if let Some(job) = self.download_job(id, file_id, &subtitles) {
+            self.items.ahead.fetching = Some(job.file_id.clone());
             self.out.push(Effect::Download { job, priority: Priority::Prefetch });
         }
     }
@@ -178,5 +215,6 @@ impl ClientMachine {
     pub(crate) fn set_mode(&mut self, mode: crate::api::DeliveryMode) {
         self.settings.mode = mode;
         self.local.mode = mode;
+        self.maybe_prefetch();
     }
 }

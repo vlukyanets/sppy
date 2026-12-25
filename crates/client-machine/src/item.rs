@@ -125,7 +125,7 @@ impl Media {
 pub(crate) struct Current {
     pub id: ItemId,
     pub phase: Phase,
-    file_id: Option<FileId>,
+    pub file_id: Option<FileId>,
     /// Its subtitles in the order the player gets them: preferred language first.
     subtitles: Vec<Subtitle>,
     /// The player could not open it, or lost it.
@@ -146,6 +146,17 @@ pub(crate) struct Items {
     pub stream_fallback: HashSet<ItemId>,
     /// Items whose VobSub pairs were fetched (or could not be) once already.
     subtitles_tried: HashSet<ItemId>,
+    pub ahead: Ahead,
+}
+
+/// Fetching the next item ahead.
+#[derive(Debug, Default)]
+pub(crate) struct Ahead {
+    /// What was last looked for on this machine, and what was known then: whether the item
+    /// had a fingerprint, and how many files my folders had.
+    pub asked: Option<(ItemId, bool, Option<usize>)>,
+    /// The file being fetched.
+    pub fetching: Option<FileId>,
 }
 
 /// Cache paths of a library file and of each of its subtitles; `None` if the server sent an
@@ -188,9 +199,12 @@ impl ClientMachine {
         if wanted == self.items.current.as_ref().map(|c| c.id) {
             return;
         }
-        self.leave_current();
-        if let Some(id) = wanted {
-            self.resolve(id);
+        match wanted {
+            Some(id) => {
+                self.leave_current();
+                self.resolve(id);
+            }
+            None => self.leave_for_nothing(),
         }
     }
 
@@ -206,9 +220,25 @@ impl ClientMachine {
         self.on_item_left();
     }
 
+    /// The current item is left, and none is there to take its place: the player does not
+    /// play it on alone. Its window stays open.
+    fn leave_for_nothing(&mut self) {
+        let handed_over = self
+            .items
+            .current
+            .as_ref()
+            .is_some_and(|c| matches!(c.phase, Phase::Opening(_) | Phase::Following(_)));
+        self.leave_current();
+        self.stop_prefetch();
+        // While an item is prepared, the player may still play the one before.
+        if handed_over || !self.player.paused {
+            self.pause_player();
+        }
+    }
+
     /// Ids, chosen files and allowed links belong to one server.
     pub(crate) fn leave_server_media(&mut self) {
-        self.leave_current();
+        self.leave_for_nothing();
         self.items = Items::default();
     }
 
@@ -241,6 +271,9 @@ impl ClientMachine {
             }
         }
         self.apply_playback();
+        // The playlist may have changed while I was away, and a download ahead have failed.
+        self.items.ahead.asked = None;
+        self.maybe_prefetch();
     }
 
     /// The player could not open the item, or lost it. After a lost connection it is opened
@@ -265,11 +298,13 @@ impl ClientMachine {
         self.recheck_local();
         // The current item may be known only now.
         self.apply_playback();
+        self.maybe_prefetch();
     }
 
     pub(crate) fn on_local_scanned(&mut self, files: usize) {
         self.local.indexed_files = Some(files);
         self.recheck_local();
+        self.maybe_prefetch();
     }
 
     /// While the current item is being identified or downloaded, look again once its
@@ -557,15 +592,14 @@ impl ClientMachine {
         if self.loaded_item().is_none() {
             return;
         }
-        let local = delivery == Delivery::Local;
         let (paused, speed) = (self.player.paused, self.player.speed);
         self.set_phase(Phase::Opening(Media::new(delivery, paused, speed)));
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
         self.player_cmd(PlayerCmd::Load { media, subtitles });
-        if local {
-            self.maybe_prefetch();
-        }
+        // The next item's copy may be gone since it was last looked for.
+        self.items.ahead.asked = None;
+        self.maybe_prefetch();
     }
 
     pub(crate) fn fail(&mut self, message: String) {
@@ -577,6 +611,11 @@ impl ClientMachine {
             matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
                 && c.file_id.as_ref() == Some(f)
         };
+        if let DownloadInput::Done { file_id } | DownloadInput::Failed { file_id, .. } = &ev
+            && self.items.ahead.fetching.as_ref() == Some(file_id)
+        {
+            self.items.ahead.fetching = None;
+        }
         match ev {
             DownloadInput::Progress { file_id, bytes, total } => {
                 if let Some(c) = &mut self.items.current

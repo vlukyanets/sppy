@@ -32,9 +32,14 @@ async fn serve(
     if let Some(place) = req.extensions().get::<Place>() {
         place.promote();
     }
-    let Some(path) = state.media.resolve(file_id, sub, companion) else {
+    let Some((path, places)) = state.media.resolve(file_id, sub, companion) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let file = path.clone();
+    if !tokio::task::spawn_blocking(move || places.may_open(&file)).await.unwrap_or(false) {
+        tracing::warn!("{} is not a shared file any more, not sent", path.display());
+        return StatusCode::NOT_FOUND.into_response();
+    }
     match ServeFile::new(path).oneshot(req).await {
         Ok(res) => res.map(|body| {
             // Nothing is ever sent on it: it only closes, once they are out of the room.

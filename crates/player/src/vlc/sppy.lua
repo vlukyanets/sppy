@@ -2,16 +2,17 @@
 sppy control interface for VLC 3 (https://github.com/vlukyanets/sppy).
 
 sppy copies this file into VLC's Lua interface folder and starts VLC with
-  --extraintf=luaintf --lua-intf=sppy --lua-config=sppy={port='…',secret='…'}
-The module connects to sppy on 127.0.0.1, says hello with the secret and then answers
-one line per command. VLC's Lua cannot wait with a timeout, so it never speaks first:
-sppy asks for the status many times a second.
+  --extraintf=luaintf --lua-intf=sppy --lua-config=sppy={port='…'}
+and a secret in the environment variable SPPY_VLC_SECRET. The module connects to sppy on
+127.0.0.1, says hello with the secret and then answers one line per command. VLC's Lua
+cannot wait with a timeout, so it never speaks first: sppy asks for the status many times
+a second.
 
 Every number on the wire is an integer (time in microseconds, rate in millionths):
 VLC applies the system locale, under which Lua reads and prints fractions with a comma.
 ]]
 
-local VERSION = "3"
+local VERSION = "4"
 
 local function int(x)
   return math.floor((x or 0) + 0.5)
@@ -175,7 +176,7 @@ if not fd or fd < 0 then
   vlc.misc.quit()
   return
 end
-vlc.net.send(fd, "hello\t" .. tostring(config.secret) .. "\t" .. VERSION .. "\n")
+vlc.net.send(fd, "hello\t" .. tostring(os.getenv("SPPY_VLC_SECRET")) .. "\t" .. VERSION .. "\n")
 
 local buffer = ""
 while true do

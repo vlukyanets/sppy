@@ -47,8 +47,7 @@ fn mode_switch(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         "Stream: play files directly from the server.\nPreload: download each file before playing it.",
     );
     if mode != snap.local.mode {
-        app.config.mode = mode;
-        app.save_config();
+        app.change_config(|c| c.mode = mode);
         app.send(UiCommand::SetMode(mode));
     }
 }
@@ -77,8 +76,8 @@ fn invite_host_choice(app: &mut SppyApp, ui: &mut egui::Ui) {
     if picked == other {
         app.ui.custom_host = Some(app.config.host.public_address.clone().unwrap_or_default());
     } else if picked != chosen {
-        app.config.invite_host = Some(options[picked].key());
-        app.save_config();
+        let key = options[picked].key();
+        app.change_config(|c| c.invite_host = Some(key.clone()));
     }
 }
 
@@ -104,9 +103,10 @@ fn custom_host_edit(app: &mut SppyApp, ui: &mut egui::Ui) {
     } else if (ok || enter)
         && let Ok(host) = parsed
     {
-        app.config.host.public_address = Some(host.clone());
-        app.config.invite_host = Some(host);
-        app.save_config();
+        app.change_config(|c| {
+            c.host.public_address = Some(host.clone());
+            c.invite_host = Some(host.clone());
+        });
         app.ui.custom_host = None;
     }
 }

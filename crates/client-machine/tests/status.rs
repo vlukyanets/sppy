@@ -335,3 +335,152 @@ fn a_new_join_is_not_ready_even_in_a_run_of_the_same_number() {
         assert_eq!(reports(&effects).last().map(|r| r.ready), Some(still_ready));
     }
 }
+
+fn asked_next(effects: &[Effect]) -> Vec<ItemId> {
+    let next = |e: &Effect| match e {
+        Effect::Locate { item_id, purpose: Purpose::Next, .. } => Some(*item_id),
+        _ => None,
+    };
+    effects.iter().filter_map(next).collect()
+}
+
+/// The first item played from this machine, with `next` after it.
+fn played_locally(next: Vec<Item>) -> Harness {
+    let mut h = Harness::new();
+    let mut items = vec![file_item(1, Some(fp(1)))];
+    items.extend(next);
+    start(&mut h, items);
+    found(&mut h, 1, Purpose::Current, cached());
+    h.event(loaded());
+    h
+}
+
+#[test]
+fn an_item_added_after_the_one_playing_is_prefetched() {
+    let mut h = played_locally(vec![]);
+    let one = file_item(1, Some(fp(1)));
+    let items = vec![one.clone(), file_item(2, Some(fp(2)))];
+    assert_eq!(asked_next(&h.msg(ServerMsg::Playlist { items })), [ItemId(2)]);
+    // Asked about once, however often the rest of the playlist changes.
+    let items = vec![one.clone(), file_item(2, Some(fp(2))), file_item(3, Some(fp(3)))];
+    assert_eq!(asked_next(&h.msg(ServerMsg::Playlist { items })), []);
+    let items = vec![one, file_item(3, Some(fp(3))), file_item(2, Some(fp(2)))];
+    assert_eq!(asked_next(&h.msg(ServerMsg::Playlist { items })), [ItemId(3)]);
+}
+
+#[test]
+fn a_next_item_is_looked_for_again_once_its_fingerprint_is_known() {
+    let mut h = played_locally(vec![file_item(2, None)]);
+    let item = file_item(2, Some(fp(2)));
+    assert_eq!(asked_next(&h.msg(ServerMsg::ItemChanged { item: item.clone() })), [ItemId(2)]);
+    assert_eq!(asked_next(&h.msg(ServerMsg::ItemChanged { item })), []);
+}
+
+#[test]
+fn a_next_item_is_looked_for_again_once_my_folders_are_scanned() {
+    let mut h = played_locally(vec![file_item(2, None)]);
+    h.ui(UiCommand::SetMediaFolders(vec![]));
+    assert_eq!(asked_next(&h.input(Input::LocalScanned { files: 0 })), [ItemId(2)]);
+}
+
+#[test]
+fn the_next_item_is_prefetched_when_preload_is_switched_on() {
+    let mut h = Harness::with(MachineSettings { mode: DeliveryMode::Stream, ..settings() });
+    start(&mut h, vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))]);
+    assert_eq!(asked_next(&found(&mut h, 1, Purpose::Current, cached())), []);
+    assert_eq!(asked_next(&h.ui(UiCommand::SetMode(DeliveryMode::Preload))), [ItemId(2)]);
+}
+
+/// The current item may still need the connection for itself.
+#[test]
+fn nothing_added_is_prefetched_while_the_current_item_is_not_on_this_machine() {
+    let mut h = Harness::new();
+    let one = file_item(1, Some(fp(1)));
+    start(&mut h, vec![one.clone()]);
+    found(&mut h, 1, Purpose::Current, Located::default());
+    let items = vec![one, file_item(2, Some(fp(2)))];
+    assert_eq!(asked_next(&h.msg(ServerMsg::Playlist { items })), []);
+}
+
+/// However often the playlist is shuffled, one item is fetched ahead, not all of them.
+#[test]
+fn a_prefetch_ends_when_another_item_is_next() {
+    let (one, two, three) =
+        (file_item(1, Some(fp(1))), file_item(2, Some(fp(2))), file_item(3, Some(fp(3))));
+    let mut h = played_locally(vec![two.clone(), three.clone()]);
+    found(&mut h, 2, Purpose::Next, Located::default());
+    let effects = h.msg(ServerMsg::Playlist { items: vec![one, three.clone(), two.clone()] });
+    assert_eq!(cancelled(&effects), [file_id(&two)]);
+    let effects = found(&mut h, 3, Purpose::Next, Located::default());
+    assert!(
+        matches!(&effects[..], [Effect::Download { job, priority: Priority::Prefetch }] if job.file_id == file_id(&three)),
+        "{effects:?}"
+    );
+}
+
+/// The first item plays from this machine, the second is being fetched ahead.
+fn fetching_ahead() -> Harness {
+    let mut h = played_locally(vec![file_item(2, Some(fp(2)))]);
+    let effects = found(&mut h, 2, Purpose::Next, Located::default());
+    assert!(matches!(&effects[..], [Effect::Download { .. }]), "{effects:?}");
+    h
+}
+
+fn cancelled(effects: &[Effect]) -> Vec<FileId> {
+    let cancel = |e: &Effect| match e {
+        Effect::CancelDownload(file_id) => Some(file_id.clone()),
+        _ => None,
+    };
+    effects.iter().filter_map(cancel).collect()
+}
+
+#[test]
+fn a_prefetch_no_longer_wanted_ends() {
+    let (one, two) = (file_item(1, Some(fp(1))), file_item(2, Some(fp(2))));
+    let ended = [file_id(&two)];
+
+    let mut h = fetching_ahead();
+    let removed = ServerMsg::Playlist { items: vec![one.clone()] };
+    assert_eq!(cancelled(&h.msg(removed)), ended, "removed");
+
+    let mut h = fetching_ahead();
+    let link = url_item(9, "https://example.invalid/v", ME);
+    let items = vec![one.clone(), link, two.clone()];
+    assert_eq!(cancelled(&h.msg(ServerMsg::Playlist { items })), ended, "a link is next");
+    let back = h.msg(ServerMsg::Playlist { items: vec![one.clone(), two.clone()] });
+    assert_eq!(asked_next(&back), [ItemId(2)], "next again");
+
+    let mut h = fetching_ahead();
+    let items = vec![one, file_item(3, Some(fp(3))), two];
+    assert_eq!(cancelled(&h.msg(ServerMsg::Playlist { items })), ended, "another is next");
+
+    let mut h = fetching_ahead();
+    h.ui(UiCommand::SetMediaFolders(vec![]));
+    h.input(Input::LocalScanned { files: 3 });
+    let local = Located { local: Some("/movies/b.mkv".into()), ..Located::default() };
+    assert_eq!(cancelled(&found(&mut h, 2, Purpose::Next, local)), ended, "in my folders");
+
+    let mut h = fetching_ahead();
+    assert_eq!(cancelled(&h.ui(UiCommand::SetMode(DeliveryMode::Stream))), ended, "Stream");
+
+    let mut h = fetching_ahead();
+    assert_eq!(cancelled(&h.ui(UiCommand::Disconnect)), ended, "I left");
+}
+
+#[test]
+fn a_finished_prefetch_is_not_cancelled() {
+    let mut h = fetching_ahead();
+    let file_id = file_id(&file_item(2, None));
+    h.input(Input::Download(DownloadInput::Done { file_id }));
+    assert_eq!(cancelled(&h.ui(UiCommand::Disconnect)), []);
+}
+
+#[test]
+fn an_item_added_while_i_was_away_is_prefetched() {
+    let mut h = played_locally(vec![]);
+    h.conn(ConnInput::Disconnected { reason: "reset".into() });
+    let items = vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))];
+    let welcome = welcome(items, playback(Some(1), 0, 0, true));
+    let back = h.conn(ConnInput::Connected { welcome, resumed: true });
+    assert_eq!(asked_next(&back), [ItemId(2)]);
+}

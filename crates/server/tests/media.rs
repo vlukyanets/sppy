@@ -340,3 +340,34 @@ async fn a_comeback_does_not_end_a_download_under_way() {
     assert_eq!(got, SIZE);
     server.shutdown().await;
 }
+
+/// What stands in a file's place since the scan is not sent: a link out of the shared
+/// folders leads to what nobody shared, and opening a pipe would wait for ever.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_took_a_files_place_since_the_scan_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, media) = media_server(dir.path()).await;
+    let (_c, w) =
+        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
+            .await;
+    let url = format!("https://{}/media/{}", server.local_addr, movie_id(&server, &media).0);
+    let status = async || {
+        let request = https().get(&url).bearer_auth(&w.session_token).send();
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), request).await;
+        answer.expect("an answer").unwrap().status()
+    };
+    assert_eq!(status().await, 200);
+
+    let film = media.path().join("Movie.mkv");
+    let private = dir.path().join("private");
+    std::fs::write(&private, b"private").unwrap();
+    std::fs::remove_file(&film).unwrap();
+    std::os::unix::fs::symlink(&private, &film).unwrap();
+    assert_eq!(status().await, 404, "a link out");
+
+    std::fs::remove_file(&film).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&film).status().unwrap().success());
+    assert_eq!(status().await, 404, "a pipe");
+    server.shutdown().await;
+}

@@ -10,7 +10,7 @@ use sppy_common::media::{is_subtitle, is_video};
 use sppy_common::natural::natural_cmp;
 use sppy_proto::{FileId, Fingerprint, LibraryNode, Subtitle};
 
-use super::{FingerprintCache, LibraryKey};
+use super::{FingerprintCache, LibraryKey, OutsideLinks, SharedPlaces};
 use crate::room::FileInfo;
 
 const MAX_DEPTH: usize = 32;
@@ -40,6 +40,7 @@ pub struct Library {
     roots: Vec<MediaRoot>,
     files: Vec<LibraryFile>,
     index: HashMap<FileId, usize>,
+    places: SharedPlaces,
 }
 
 /// First 16 hex chars of `blake3` keyed with `key` of `root_path + "\0" + relative_path`,
@@ -56,8 +57,14 @@ fn hidden(name: &str) -> bool {
 }
 
 impl Library {
+    /// [`Library::scan_links`] without the links that lead out of the shared folders.
     pub fn scan(key: &LibraryKey, roots: &[MediaRoot]) -> Library {
-        let mut lib = Library { roots: roots.to_vec(), ..Library::default() };
+        Library::scan_links(key, roots, OutsideLinks::LeftOut)
+    }
+
+    pub fn scan_links(key: &LibraryKey, roots: &[MediaRoot], links: OutsideLinks) -> Library {
+        let places = SharedPlaces::new(roots, links);
+        let mut lib = Library { roots: roots.to_vec(), places, ..Library::default() };
         for root in roots {
             if !root.path.is_dir() {
                 tracing::warn!("media folder {} is not a directory, skipping", root.path.display());
@@ -65,7 +72,7 @@ impl Library {
             }
             let mut found = Vec::new();
             let mut visited = std::collections::HashSet::new();
-            walk(key, root, &root.path, Path::new(""), 0, &mut visited, &mut found);
+            walk(key, root, &lib.places, &root.path, Path::new(""), 0, &mut visited, &mut found);
             found.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
             lib.files.extend(found);
         }
@@ -83,8 +90,14 @@ impl Library {
         self.files.retain(|f| kept.iter().any(|r| r.path == f.root));
         self.index = self.files.iter().enumerate().map(|(i, f)| (f.file_id.clone(), i)).collect();
         let changed = kept != self.roots || files != self.files.len();
+        self.places.keep(&kept);
         self.roots = kept;
         changed
+    }
+
+    /// Where its files may be opened.
+    pub fn shared_places(&self) -> &SharedPlaces {
+        &self.places
     }
 
     pub fn files(&self) -> impl Iterator<Item = &LibraryFile> {
@@ -246,18 +259,31 @@ struct SubCandidate {
     video: Option<String>,
 }
 
-fn subtitle_files(dir: &Path) -> Vec<PathBuf> {
+/// Whether a scan passes `entry` by: a link out of the shared folders. The log says so.
+fn leads_out(places: &SharedPlaces, entry: &fs::DirEntry) -> bool {
+    let out = entry.file_type().is_ok_and(|t| t.is_symlink()) && !places.holds(&entry.path());
+    if out {
+        tracing::warn!(
+            "{} is a link out of the shared folders, skipping (allow_outside_links = true \
+             in the config shares such links)",
+            entry.path().display()
+        );
+    }
+    out
+}
+
+fn subtitle_files(places: &SharedPlaces, dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
     rd.flatten()
+        .filter(|e| !hidden(&e.file_name().to_string_lossy()))
+        .filter(|e| e.path().is_file() && is_subtitle(&e.path()) && !leads_out(places, e))
         .map(|e| e.path())
-        .filter(|p| p.is_file() && is_subtitle(p))
-        .filter(|p| !p.file_name().is_some_and(|n| hidden(&n.to_string_lossy())))
         .collect()
 }
 
 /// Subtitles of a `Subs/` folder: loose files, and `Subs/<video name>/` folders.
-fn collect_subs_dir(subs_dir: &Path, out: &mut Vec<SubCandidate>) {
-    for path in subtitle_files(subs_dir) {
+fn collect_subs_dir(places: &SharedPlaces, subs_dir: &Path, out: &mut Vec<SubCandidate>) {
+    for path in subtitle_files(places, subs_dir) {
         let stem =
             normalize_name(&stem_of(&path.file_name().unwrap_or_default().to_string_lossy()));
         out.push(SubCandidate { path, stem, video: None });
@@ -265,11 +291,11 @@ fn collect_subs_dir(subs_dir: &Path, out: &mut Vec<SubCandidate>) {
     let Ok(rd) = fs::read_dir(subs_dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
-        if !p.is_dir() {
+        if !p.is_dir() || leads_out(places, &e) {
             continue;
         }
         let video = normalize_name(&e.file_name().to_string_lossy());
-        for path in subtitle_files(&p) {
+        for path in subtitle_files(places, &p) {
             let stem =
                 normalize_name(&stem_of(&path.file_name().unwrap_or_default().to_string_lossy()));
             out.push(SubCandidate { path, stem, video: Some(video.clone()) });
@@ -277,9 +303,11 @@ fn collect_subs_dir(subs_dir: &Path, out: &mut Vec<SubCandidate>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     key: &LibraryKey,
     root: &MediaRoot,
+    places: &SharedPlaces,
     dir: &Path,
     rel: &Path,
     depth: usize,
@@ -306,13 +334,18 @@ fn walk(
         }
         let path = entry.path();
         let Ok(meta) = fs::metadata(&path) else { continue };
+        if !(meta.is_dir() || is_video(&path) || is_subtitle(&path)) || leads_out(places, &entry) {
+            continue;
+        }
         if meta.is_dir() {
             if SUBTITLE_DIRS.contains(&name.to_lowercase().as_str()) {
-                collect_subs_dir(&path, &mut subs);
+                collect_subs_dir(places, &path, &mut subs);
             }
             if depth < MAX_DEPTH {
-                walk(key, root, &path, &rel.join(&name), depth + 1, visited, out);
+                walk(key, root, places, &path, &rel.join(&name), depth + 1, visited, out);
             }
+        } else if !meta.is_file() {
+            // A named pipe or a device: whoever opened it could wait for ever.
         } else if is_video(&path) {
             videos.push((name, path, meta));
         } else if is_subtitle(&path) {
@@ -551,8 +584,130 @@ mod tests {
 }
 
 #[cfg(all(test, unix))]
+mod pipe_tests {
+    use super::*;
+
+    /// Whoever asked for one, or read it for a fingerprint, would wait for ever.
+    #[test]
+    fn only_files_are_in_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("film.mkv"), b"x").unwrap();
+        for name in ["pipe.mkv", "film.srt"] {
+            let pipe = dir.path().join(name);
+            assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+        }
+        let root = MediaRoot { name: "M".into(), path: dir.path().to_path_buf() };
+        let lib = Library::scan(&LibraryKey::fixed(), &[root]);
+        let found: Vec<_> = lib.files().map(|f| (f.title.as_str(), f.subtitles.len())).collect();
+        assert_eq!(found, [("film", 0)]);
+    }
+}
+
+#[cfg(all(test, unix))]
 mod symlink_tests {
     use super::*;
+
+    use std::os::unix::fs::symlink;
+
+    fn root(name: &str, path: &Path) -> MediaRoot {
+        MediaRoot { name: name.into(), path: path.to_path_buf() }
+    }
+
+    fn found(lib: &Library) -> Vec<(String, usize)> {
+        lib.files()
+            .map(|f| (f.rel_path.to_string_lossy().into_owned(), f.subtitles.len()))
+            .collect()
+    }
+
+    /// A shared folder with links to a folder, a film and subtitles outside of it.
+    fn links_out() -> (tempfile::TempDir, tempfile::TempDir) {
+        let (shared, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (s, o) = (shared.path(), outside.path());
+        std::fs::write(s.join("film.mkv"), b"x").unwrap();
+        std::fs::create_dir(o.join("more")).unwrap();
+        for f in ["private.mkv", "more/other.mkv", "film.srt", "more/film.en.srt"] {
+            std::fs::write(o.join(f), b"x").unwrap();
+        }
+        symlink(o.join("private.mkv"), s.join("link.mkv")).unwrap();
+        symlink(o.join("more"), s.join("dir")).unwrap();
+        symlink(o.join("film.srt"), s.join("film.srt")).unwrap();
+        symlink(o.join("more"), s.join("Subs")).unwrap();
+        (shared, outside)
+    }
+
+    #[test]
+    fn links_out_of_the_shared_folders_are_left_out() {
+        let (shared, _outside) = links_out();
+        let lib = Library::scan(&LibraryKey::fixed(), &[root("M", shared.path())]);
+        assert_eq!(found(&lib), [("film.mkv".into(), 0)]);
+    }
+
+    #[test]
+    fn links_out_are_followed_when_the_owner_allows_it() {
+        let (shared, _outside) = links_out();
+        let roots = [root("M", shared.path())];
+        let lib = Library::scan_links(&LibraryKey::fixed(), &roots, OutsideLinks::Followed);
+        let films: Vec<String> = found(&lib).into_iter().map(|(name, _)| name).collect();
+        // `Subs` is the same folder as `dir`: looked through for films once.
+        assert_eq!(films.len(), 3, "{films:?}");
+        assert!(films.contains(&"link.mkv".into()), "{films:?}");
+        assert!(found(&lib).contains(&("film.mkv".into(), 2)));
+    }
+
+    /// What is shared anyway may be linked to, and a shared folder may be a link itself.
+    #[test]
+    fn links_within_the_shared_folders_are_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(b.join("film.mkv"), b"x").unwrap();
+        symlink(b.join("film.mkv"), a.join("same.mkv")).unwrap();
+        symlink(&b, dir.path().join("b-link")).unwrap();
+        let roots = [root("A", &a), root("B", &dir.path().join("b-link"))];
+        let lib = Library::scan(&LibraryKey::fixed(), &roots);
+        assert_eq!(found(&lib), [("same.mkv".into(), 0), ("film.mkv".into(), 0)]);
+    }
+
+    /// A shared folder that is a link may be pointed elsewhere by its owner.
+    #[test]
+    fn a_shared_folder_pointed_elsewhere_is_still_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, current) =
+            (dir.path().join("a"), dir.path().join("b"), dir.path().join("current"));
+        for d in [&a, &b] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("film.mkv"), b"x").unwrap();
+        }
+        symlink(&a, &current).unwrap();
+        let lib = Library::scan(&LibraryKey::fixed(), &[root("M", &current)]);
+        std::fs::remove_file(&current).unwrap();
+        symlink(&b, &current).unwrap();
+        assert!(lib.shared_places().may_open(&current.join("film.mkv")));
+        assert!(!lib.shared_places().may_open(&a.join("film.mkv")));
+    }
+
+    /// Changed since the scan: a file that is now a link out, or a pipe.
+    #[test]
+    fn what_a_file_became_since_the_scan_is_looked_at_again() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = dir.path().join("film.mkv");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::write(outside.path().join("private"), b"x").unwrap();
+        let roots = [root("M", dir.path())];
+        let strict = Library::scan(&LibraryKey::fixed(), &roots);
+        let lax = Library::scan_links(&LibraryKey::fixed(), &roots, OutsideLinks::Followed);
+        assert!(strict.shared_places().may_open(&file));
+        std::fs::remove_file(&file).unwrap();
+        symlink(outside.path().join("private"), &file).unwrap();
+        assert!(!strict.shared_places().may_open(&file));
+        assert!(lax.shared_places().may_open(&file));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!lax.shared_places().may_open(&file), "gone");
+        assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
+        assert!(!lax.shared_places().may_open(&file), "a pipe");
+    }
 
     #[test]
     fn symlink_loop_is_scanned_once() {

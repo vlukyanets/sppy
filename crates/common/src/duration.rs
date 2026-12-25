@@ -7,7 +7,6 @@
 //! Only headers and a few small windows are read, never the whole file. Sizes and loop
 //! counts are bounded, so a broken file gives `None` rather than a long read.
 
-use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -18,7 +17,7 @@ const MAX_HEADER_BYTES: u64 = 1 << 20;
 
 /// Duration in milliseconds, if the container header says it.
 pub fn duration_ms(path: &Path) -> Option<u64> {
-    let file = File::open(path).ok()?;
+    let file = crate::media::open_file(path).ok()?;
     let len = file.metadata().ok()?.len();
     from_reader(&mut BufReader::new(file), len)
 }

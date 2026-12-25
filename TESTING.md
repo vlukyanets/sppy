@@ -66,6 +66,9 @@ Run each instance with its own home so they do not share config and cache:
 3. A: Library → `+` a file; Playlist shows it; both mpv windows load it; **Play**.
 4. Subtitles appear in both players.
 5. Reorder (▲▼), add a second file, double-click it → both switch; remove an item.
+   While it plays, remove every item → both players pause, their windows stay open. Add
+   the files again and **Play**; B: **Disconnect** → B's player pauses, A's plays on.
+   Connect B again.
 6. Chat in both directions; messages and notices also appear as OSD in mpv.
    B: add a link to an unknown site (e.g. a direct `.mp4` on some server) → B plays it,
    A sees "B added a link to …" with Play / Always allow / Skip; mpv shows a hint. Skip →
@@ -301,6 +304,8 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    nothing. **Reset** → mpv is the player again (the mpv window opens), the fields show the
    defaults, `client.toml` keeps only the name, folders, servers, sites and addresses.
 3. **Reset to defaults**, then close Settings and open them again → the question is gone.
+4. Change *My offset* and add a media folder, close Settings with ✕ → opened again, they
+   show the old values. Then switch Stream/Preload and restart sppy: still the old values.
 
 ## Manual: yt-dlp settings
 
@@ -329,10 +334,13 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    (✕, confirm) → gone from both. A relative, missing or outside path (`/etc`,
    `/srv/media/..`) shows the reason. With `allow_remote_media_changes = false` the list
    is read-only.
-5. Set `motd = "Hello"` in `server.toml` and restart: everyone who joins sees *Hello* in
+5. In a shared folder: `ln -s /somewhere/else/film.mkv linked.mkv`, then rescan → it is
+   not in the Library, and the server's log names the link and `allow_outside_links`. Set
+   that to `true` in `server.toml` and restart → it is there and plays.
+6. Set `motd = "Hello"` in `server.toml` and restart: everyone who joins sees *Hello* in
    the chat, also with *events* unticked; a dropped connection that comes back does not
    show it again.
-6. Connect with `sppy://example.org/x` (a plain link of sppy before 0.7.0) → the app
+7. Connect with `sppy://example.org/x` (a plain link of sppy before 0.7.0) → the app
    says the address is invalid and tries nothing.
 
 ## Manual: headless server as a systemd service

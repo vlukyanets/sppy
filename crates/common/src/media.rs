@@ -27,9 +27,18 @@ pub fn is_subtitle(path: &Path) -> bool {
     has_ext(path, SUB_EXTS)
 }
 
+/// Open `path` if it is a file: to open a named pipe is to wait until someone writes into
+/// it, maybe for ever.
+pub(crate) fn open_file(path: &Path) -> io::Result<File> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
+    }
+    File::open(path)
+}
+
 /// Size + `blake3(first 1 MiB ‖ last 1 MiB)`; the whole file when it is under 2 MiB.
 pub fn fingerprint(path: &Path) -> io::Result<Fingerprint> {
-    let mut f = File::open(path)?;
+    let mut f = open_file(path)?;
     let size = f.metadata()?.len();
     let mut hasher = blake3::Hasher::new();
     if size <= 2 * EDGE {
@@ -61,6 +70,22 @@ mod tests {
         assert!(!is_video(std::path::Path::new("a/Movie.srt")));
         assert!(is_subtitle(std::path::Path::new("Movie.en.ass")));
         assert!(!is_video(std::path::Path::new("noext")));
+    }
+
+    /// Opening a named pipe waits until someone writes into it, maybe for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("x.mkv");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send((fingerprint(&pipe).is_err(), crate::duration::duration_ms(&pipe)));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(got.expect("it waits for the pipe"), (true, None));
     }
 
     #[test]

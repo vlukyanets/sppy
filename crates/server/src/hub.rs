@@ -86,6 +86,8 @@ pub enum HubInput {
 /// The shared folders and how they may change.
 pub struct Folders {
     pub roots: Vec<MediaRoot>,
+    /// What becomes of links that lead out of them.
+    pub links: crate::library::OutsideLinks,
     /// The host may change them over the protocol.
     pub editable: bool,
     /// Which folders the host may add.
@@ -353,6 +355,7 @@ impl Hub {
         self.scanning = true;
         let generation = self.scan_generation;
         let roots = self.folders.roots.clone();
+        let links = self.folders.links;
         let key = self.folders.key.clone();
         let data_dir = self.data_dir.clone();
         let tx = self.self_tx.clone();
@@ -360,7 +363,7 @@ impl Hub {
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             let scan = tokio::task::spawn_blocking(move || {
-                scan_with_fingerprints(&key, &roots, &data_dir)
+                scan_with_fingerprints(&key, &roots, links, &data_dir)
             });
             let library =
                 scan.await.inspect_err(|e| tracing::error!("library scan failed: {e}")).ok();
@@ -898,6 +901,7 @@ mod tests {
         let slot = RoomSlot::new(Room::new(config.clone()), PathBuf::new(), tokens);
         let folders = Folders {
             roots: Vec::new(),
+            links: Default::default(),
             editable: false,
             adding: Adding::NoMediaRoot,
             config_file: None,
