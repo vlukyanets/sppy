@@ -2911,6 +2911,17 @@ mod amplification {
         }
     }
 
+    /// A host clears what a troublemaker added, then removes them and changes the link: it
+    /// must change, or they are back at once.
+    #[test]
+    fn many_playlist_changes_leave_room_for_a_new_link() {
+        let mut r = room();
+        let h = host(&mut r);
+        let edit = Action::SetRepeat { repeat: Repeat::All };
+        while r.admit(0, h, &edit).is_ok() {}
+        assert_eq!(r.admit(0, h, &Action::RotateInvite), Ok(()));
+    }
+
     /// Each one moves every player in the room.
     #[test]
     fn playback_commands_too_fast_are_refused() {

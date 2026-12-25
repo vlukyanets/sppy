@@ -41,11 +41,10 @@ impl Room {
             | PlaylistShuffle
             | SetWatched { .. }
             | SetRepeat { .. }
-            | SetWait { .. }
-            // Each writes a file.
-            | RotateInvite
-            | AddMediaFolder { .. }
-            | RemoveMediaFolder { .. } => m.change_rate.try_take(now_ms),
+            | SetWait { .. } => m.change_rate.try_take(now_ms),
+            RotateInvite | AddMediaFolder { .. } | RemoveMediaFolder { .. } => {
+                m.server_change_rate.try_take(now_ms)
+            }
             Play { .. } | Pause { .. } | Seek { .. } | SetSpeed { .. } | StartWithoutWaiting => {
                 m.playback_rate.try_take(now_ms)
             }

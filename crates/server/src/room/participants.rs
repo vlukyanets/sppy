@@ -67,6 +67,7 @@ impl Room {
             disconnected_at: None,
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
+            server_change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
             playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
             report_rate: TokenBucket::new(now_ms, REPORT_BURST, REPORT_REFILL_MS),
             pending_report: None,
