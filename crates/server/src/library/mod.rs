@@ -2,8 +2,10 @@
 
 mod cache;
 mod key;
+mod places;
 mod scan;
 
 pub use cache::FingerprintCache;
 pub use key::LibraryKey;
+pub use places::{OutsideLinks, SharedPlaces};
 pub use scan::{Library, LibraryFile, file_id};

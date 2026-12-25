@@ -25,6 +25,8 @@ pub struct ServerConfig {
     pub stall_hold_secs: u32,
     pub resume_buffer_secs: u32,
     pub media: Vec<MediaRoot>,
+    /// Share also what symbolic links in the shared folders lead to outside of them.
+    pub allow_outside_links: bool,
     /// Let the host add and remove shared folders from the app (saved into this file).
     pub allow_remote_media_changes: bool,
     /// Folders added from the app must be inside this one. The headless server refuses
@@ -77,6 +79,7 @@ impl Default for ServerConfig {
             stall_hold_secs: 10,
             resume_buffer_secs: 10,
             media: Vec::new(),
+            allow_outside_links: false,
             allow_remote_media_changes: true,
             media_root: None,
             motd: None,
@@ -112,6 +115,7 @@ mod tests {
         assert_eq!(c.stall_hold_secs, 10);
         assert_eq!(c.resume_buffer_secs, 10);
         assert!(c.media.is_empty());
+        assert!(!c.allow_outside_links);
         assert!(c.allow_remote_media_changes);
         assert_eq!(c.ping_timeout_ms, 10_000);
         assert_eq!(c.motd, None);

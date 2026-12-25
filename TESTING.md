@@ -327,10 +327,13 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    (✕, confirm) → gone from both. A relative, missing or outside path (`/etc`,
    `/srv/media/..`) shows the reason. With `allow_remote_media_changes = false` the list
    is read-only.
-5. Set `motd = "Hello"` in `server.toml` and restart: everyone who joins sees *Hello* in
+5. In a shared folder: `ln -s /somewhere/else/film.mkv linked.mkv`, then rescan → it is
+   not in the Library, and the server's log names the link and `allow_outside_links`. Set
+   that to `true` in `server.toml` and restart → it is there and plays.
+6. Set `motd = "Hello"` in `server.toml` and restart: everyone who joins sees *Hello* in
    the chat, also with *events* unticked; a dropped connection that comes back does not
    show it again.
-6. Connect with `sppy://example.org/x` (a plain link of sppy before 0.7.0) → the app
+7. Connect with `sppy://example.org/x` (a plain link of sppy before 0.7.0) → the app
    says the address is invalid and tries nothing.
 
 ## Manual: headless server as a systemd service

@@ -39,6 +39,11 @@ allow_remote_media_changes = true
 # Folders added from the app must be inside this one; without it none can be added.
 # media_root = "/srv/media"
 
+# Share also what symbolic links in the shared folders lead to outside of them. Otherwise
+# such links are left out, and the log names them. On Windows, junctions and disks mounted
+# into a folder count as links too.
+allow_outside_links = false
+
 # Shared folders, under the name given. One [[media]] block per folder.
 # [[media]]
 # name = "Movies"
