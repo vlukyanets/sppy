@@ -1,15 +1,33 @@
 //! Text that participants send and everyone is shown: nicknames, chat, reported texts.
 
-/// Characters that change how text around them is shown without showing themselves:
-/// direction overrides, zero-width characters, the soft hyphen. They let one text pass
-/// for another (`host` and `host` with a zero-width space look the same).
+/// Characters that change how text around them is shown without showing themselves
+/// (direction overrides, zero-width characters, the soft hyphen, tags), or that are drawn as
+/// a blank (fillers). They let one text pass for another (`host` and `host` with a
+/// zero-width space look the same).
 pub fn is_invisible(c: char) -> bool {
     matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}'
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
+        | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
         | '\u{200B}'..='\u{200F}'
         | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2069}'
-        | '\u{FEFF}')
+        | '\u{2060}'..='\u{206F}'
+        | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}'
+        | '\u{FFF0}'..='\u{FFFB}'
+        | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// Whether `c` after `before` is a variation selector that changes nothing one can see.
+/// After a symbol it chooses the colour emoji (as phones type a heart): that one shows.
+fn is_idle_selector(before: Option<char>, c: char) -> bool {
+    let symbol =
+        |b: char| !b.is_ascii() && !b.is_alphanumeric() && !b.is_whitespace() && !is_selector(b);
+    is_selector(c) && !before.is_some_and(symbol)
+}
+
+fn is_selector(c: char) -> bool {
+    matches!(c, '\u{FE00}'..='\u{FE0F}')
 }
 
 /// The nickname `raw` stands for (trimmed), or `None` if it may not be one: empty, longer
@@ -18,9 +36,13 @@ pub fn is_invisible(c: char) -> bool {
 pub fn nickname(raw: &str) -> Option<&str> {
     let nick = raw.trim();
     let len = nick.chars().count();
-    let plain = !nick
-        .chars()
-        .any(|c| c.is_control() || is_invisible(c) || matches!(c, '\u{2028}' | '\u{2029}'));
+    let before = std::iter::once(None).chain(nick.chars().map(Some));
+    let plain = !nick.chars().zip(before).any(|(c, before)| {
+        c.is_control()
+            || is_invisible(c)
+            || is_idle_selector(before, c)
+            || matches!(c, '\u{2028}' | '\u{2029}')
+    });
     (plain && (1..=sppy_proto::MAX_NICKNAME_CHARS).contains(&len)).then_some(nick)
 }
 
@@ -43,8 +65,28 @@ mod tests {
     fn nicknames_are_plain_and_short() {
         assert_eq!(nickname("  bob "), Some("bob"));
         assert_eq!(nickname("Анна Мария"), Some("Анна Мария"));
+        assert_eq!(nickname("Bob \u{2764}\u{FE0F}"), Some("Bob \u{2764}\u{FE0F}"), "a red heart");
+        assert_eq!(nickname("Bob \u{2764}\u{FE0F}\u{FE0F}"), None);
         for bad in ["", "   ", "host\u{200B}", "\u{202E}tsoh", "bob\nalice: hi", "a\u{0}"] {
             assert_eq!(nickname(bad), None, "{bad:?}");
+        }
+        // Drawn as nothing or as a blank: `host` with one of them passes for `host`.
+        for c in [
+            '\u{034F}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{17B4}',
+            '\u{180B}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{FE0F}',
+            '\u{FFA0}',
+            '\u{FFF9}',
+            '\u{1D173}',
+            '\u{E0061}',
+            '\u{E0100}',
+        ] {
+            assert_eq!(nickname(&format!("host{c}")), None, "{c:?}");
         }
         assert_eq!(nickname(&"x".repeat(sppy_proto::MAX_NICKNAME_CHARS + 1)), None);
     }
