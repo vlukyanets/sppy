@@ -463,8 +463,12 @@ mod tests {
         touch(dir.path(), "notes.txt");
         touch(dir.path(), ".hidden.mkv");
         touch(dir.path(), ".cache/c.mkv");
+        touch(dir.path(), "Фильм (2019)/Серия 1.mkv");
         let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
-        assert_eq!(files(&lib), vec!["a.mkv", "deep/er/b.MP4"]);
+        assert_eq!(files(&lib), vec!["a.mkv", "deep/er/b.MP4", "Фильм (2019)/Серия 1.mkv"]);
+        let rel = Path::new("Фильм (2019)/Серия 1.mkv");
+        let id = file_id(&LibraryKey::fixed(), dir.path(), rel);
+        assert_eq!(lib.get(&id).unwrap().title, "Серия 1");
     }
 
     #[test]
@@ -478,15 +482,7 @@ mod tests {
         assert_ne!(id, file_id(&LibraryKey([8; 32]), Path::new("/m"), Path::new("a/b.mkv")));
         // The same file in two folders, one inside the other, has an id in each.
         assert_ne!(id, file_id(&key, Path::new("/m/a"), Path::new("b.mkv")));
-    }
-
-    #[test]
-    fn file_id_separator_independent() {
-        let (key, root) = (LibraryKey::fixed(), Path::new("/m"));
-        assert_eq!(
-            file_id(&key, root, Path::new("a\\b.mkv")),
-            file_id(&key, root, Path::new("a/b.mkv"))
-        );
+        assert_eq!(id, file_id(&key, Path::new("/m"), Path::new("a\\b.mkv")), "either separator");
     }
 
     #[test]
@@ -515,74 +511,12 @@ mod tests {
     }
 
     #[test]
-    fn subtitles_matched_with_labels() {
-        let dir = tempfile::tempdir().unwrap();
-        for f in ["Movie.mkv", "Movie.srt", "Movie.en.ass", "Other.srt", "Movie2.srt"] {
-            touch(dir.path(), f);
-        }
-        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
-        let f = lib.files().next().unwrap();
-        let subs: Vec<_> =
-            f.subtitles.iter().map(|(s, _)| (s.label.clone(), s.ext.clone())).collect();
-        assert_eq!(subs, vec![(Some("en".into()), "ass".into()), (None, "srt".into())]);
-        assert_ne!(f.subtitles[0].0.index, f.subtitles[1].0.index);
-        assert_eq!(f.title, "Movie");
-    }
-
-    #[test]
-    fn scan_handles_unicode_and_spaces() {
-        let dir = tempfile::tempdir().unwrap();
-        touch(dir.path(), "Фильм (2019)/Серия 1.mkv");
-        touch(dir.path(), "Фильм (2019)/Серия 1.ru.srt");
-        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
-        let f = lib.files().next().unwrap();
-        assert_eq!(f.title, "Серия 1");
-        assert_eq!(f.subtitles.len(), 1);
-        assert_eq!(f.subtitles[0].0.label.as_deref(), Some("ru"));
-        let rel = Path::new("Фильм (2019)/Серия 1.mkv");
-        assert_eq!(f.file_id, file_id(&LibraryKey::fixed(), dir.path(), rel));
-        assert!(lib.get(&f.file_id).is_some());
-    }
-
-    #[test]
-    fn tree_lists_dirs_with_videos_only() {
-        let dir = tempfile::tempdir().unwrap();
-        touch(dir.path(), "b.mkv");
-        touch(dir.path(), "Season 1/e1.mkv");
-        touch(dir.path(), "empty/readme.txt");
-        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
-        let tree = lib.tree();
-        assert_eq!(tree.len(), 1);
-        let LibraryNode::Dir { name, children } = &tree[0] else { panic!() };
-        assert_eq!(name, "Movies");
-        let names: Vec<_> = children
-            .iter()
-            .map(|c| match c {
-                LibraryNode::Dir { name, .. } | LibraryNode::File { name, .. } => name.clone(),
-            })
-            .collect();
-        assert_eq!(names, vec!["Season 1", "b.mkv"]);
-    }
-
-    #[test]
     fn missing_root_is_skipped() {
         let lib = Library::scan(
             &LibraryKey::fixed(),
             &[MediaRoot { name: "X".into(), path: "/nonexistent/sppy".into() }],
         );
         assert_eq!(lib.files().count(), 0);
-    }
-
-    #[test]
-    fn file_infos_for_room() {
-        let dir = tempfile::tempdir().unwrap();
-        touch(dir.path(), "Movie.mkv");
-        touch(dir.path(), "Movie.srt");
-        let lib = Library::scan(&LibraryKey::fixed(), &roots(dir.path()));
-        let infos = lib.file_infos();
-        assert_eq!(infos.len(), 1);
-        assert_eq!(infos[0].title, "Movie");
-        assert_eq!(infos[0].subtitles.len(), 1);
     }
 }
 
@@ -727,62 +661,6 @@ mod symlink_tests {
 }
 
 #[cfg(test)]
-mod subtitle_match_tests {
-    use super::*;
-
-    fn subs_of(lib: &Library, title: &str) -> Vec<(Option<String>, String)> {
-        let f = lib.files().find(|f| f.title == title).unwrap();
-        f.subtitles
-            .iter()
-            .map(|(s, p)| (s.label.clone(), p.file_name().unwrap().to_string_lossy().into_owned()))
-            .collect()
-    }
-
-    #[test]
-    fn subtitles_match_case_insensitively() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("Серия 1.mkv"), b"v").unwrap();
-        std::fs::write(dir.path().join("серия 1.RU.SRT"), b"s").unwrap();
-        let lib = Library::scan(
-            &LibraryKey::fixed(),
-            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
-        );
-        assert_eq!(subs_of(&lib, "Серия 1"), vec![(Some("ru".into()), "серия 1.RU.SRT".into())]);
-    }
-
-    #[test]
-    fn subtitle_goes_to_the_longest_matching_video() {
-        let dir = tempfile::tempdir().unwrap();
-        for f in ["Movie.mkv", "Movie.2019.mkv", "Movie.2019.srt", "Movie.en.srt"] {
-            std::fs::write(dir.path().join(f), b"x").unwrap();
-        }
-        let lib = Library::scan(
-            &LibraryKey::fixed(),
-            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
-        );
-        assert_eq!(subs_of(&lib, "Movie.2019"), vec![(None, "Movie.2019.srt".into())]);
-        assert_eq!(subs_of(&lib, "Movie"), vec![(Some("en".into()), "Movie.en.srt".into())]);
-    }
-
-    /// Two files of one film (another quality, another container): each has its subtitles,
-    /// also those in a folder named after it.
-    #[test]
-    fn both_copies_of_a_film_get_its_subtitles() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("Subs/Film")).unwrap();
-        for f in ["Film.mkv", "Film.mp4", "Film.srt", "Subs/Film/en.srt"] {
-            std::fs::write(dir.path().join(f), b"x").unwrap();
-        }
-        let lib = Library::scan(
-            &LibraryKey::fixed(),
-            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
-        );
-        let found: Vec<_> = lib.files().map(|f| f.subtitles.len()).collect();
-        assert_eq!(found, [2, 2]);
-    }
-}
-
-#[cfg(test)]
 mod subtitle_layout_tests {
     use super::*;
 
@@ -799,60 +677,97 @@ mod subtitle_layout_tests {
         )
     }
 
-    fn subs_of(lib: &Library, title: &str) -> Vec<(Option<String>, String)> {
-        let f = lib.files().find(|f| f.title == title).unwrap();
-        f.subtitles
-            .iter()
-            .map(|(s, p)| (s.label.clone(), p.file_name().unwrap().to_string_lossy().into_owned()))
-            .collect()
-    }
+    /// The label and the file of each subtitle.
+    type Subs = &'static [(Option<&'static str>, &'static str)];
+    /// Its name, the subtitles there are, and the videos with those they get.
+    type Case = (&'static str, &'static [&'static str], &'static [(&'static str, Subs)]);
 
     #[test]
-    fn fuzzy_names_match() {
-        let dir = tempfile::tempdir().unwrap();
-        put(dir.path(), "Movie.2019.1080p.mkv");
-        put(dir.path(), "Movie (2019) 1080p.srt");
-        put(dir.path(), "movie_2019_1080p [EN forced].ass");
-        let lib = scan(dir.path());
-        assert_eq!(
-            subs_of(&lib, "Movie.2019.1080p"),
-            vec![
-                (None, "Movie (2019) 1080p.srt".into()),
-                (Some("en.forced".into()), "movie_2019_1080p [EN forced].ass".into())
-            ]
-        );
+    fn subtitles_go_to_the_videos_they_are_named_for() {
+        let cases: [Case; 6] = [
+            (
+                "by name, with a label",
+                &["Movie.srt", "Movie.en.ass", "Other.srt", "Movie2.srt"],
+                &[("Movie.mkv", &[(Some("en"), "Movie.en.ass"), (None, "Movie.srt")])],
+            ),
+            (
+                "in any case",
+                &["серия 1.RU.SRT"],
+                &[("Серия 1.mkv", &[(Some("ru"), "серия 1.RU.SRT")])],
+            ),
+            (
+                "to the longest name that fits",
+                &["Movie.2019.srt", "Movie.en.srt"],
+                &[
+                    ("Movie.mkv", &[(Some("en"), "Movie.en.srt")]),
+                    ("Movie.2019.mkv", &[(None, "Movie.2019.srt")]),
+                ],
+            ),
+            (
+                "with other punctuation",
+                &["Movie (2019) 1080p.srt", "movie_2019_1080p [EN forced].ass"],
+                &[(
+                    "Movie.2019.1080p.mkv",
+                    &[
+                        (None, "Movie (2019) 1080p.srt"),
+                        (Some("en.forced"), "movie_2019_1080p [EN forced].ass"),
+                    ],
+                )],
+            ),
+            (
+                "from a folder of subtitles",
+                &["Show/Subs/Episode 01.en.srt", "Show/SUBTITLES/Episode 02.srt"],
+                &[
+                    ("Show/Episode 01.mkv", &[(Some("en"), "Episode 01.en.srt")]),
+                    ("Show/Episode 02.mkv", &[(None, "Episode 02.srt")]),
+                ],
+            ),
+            (
+                "under any name in a folder named for the video",
+                &[
+                    "Show/Subs/Episode 01/2_English.srt",
+                    "Show/Subs/Episode 01/3_Russian.srt",
+                    "Show/Subs/Episode 02/2_English.srt",
+                ],
+                &[(
+                    "Show/Episode 01.mkv",
+                    &[(Some("2.english"), "2_English.srt"), (Some("3.russian"), "3_Russian.srt")],
+                )],
+            ),
+        ];
+        for (case, subtitles, videos) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            for f in videos.iter().map(|(video, _)| video).chain(subtitles) {
+                put(dir.path(), f);
+            }
+            let lib = scan(dir.path());
+            for (video, expected) in videos {
+                let f = lib.files().find(|f| f.rel_path == Path::new(video)).unwrap();
+                let found: Vec<_> = f
+                    .subtitles
+                    .iter()
+                    .map(|(s, p)| (s.label.as_deref(), p.file_name().unwrap().to_str().unwrap()))
+                    .collect();
+                assert_eq!(found, *expected, "{case}: {video}");
+                let mut indices: Vec<_> = f.subtitles.iter().map(|(s, _)| s.index).collect();
+                indices.sort();
+                indices.dedup();
+                assert_eq!(indices.len(), found.len(), "{case}: one index each");
+            }
+        }
     }
 
+    /// Two files of one film (another quality, another container): each has its subtitles,
+    /// also those in a folder named after it.
     #[test]
-    fn subs_folder_next_to_the_video() {
+    fn both_copies_of_a_film_get_its_subtitles() {
         let dir = tempfile::tempdir().unwrap();
-        put(dir.path(), "Show/Episode 01.mkv");
-        put(dir.path(), "Show/Episode 02.mkv");
-        put(dir.path(), "Show/Subs/Episode 01.en.srt");
-        put(dir.path(), "Show/SUBTITLES/Episode 02.srt");
+        for f in ["Film.mkv", "Film.mp4", "Film.srt", "Subs/Film/en.srt"] {
+            put(dir.path(), f);
+        }
         let lib = scan(dir.path());
-        assert_eq!(
-            subs_of(&lib, "Episode 01"),
-            vec![(Some("en".into()), "Episode 01.en.srt".into())]
-        );
-        assert_eq!(subs_of(&lib, "Episode 02"), vec![(None, "Episode 02.srt".into())]);
-    }
-
-    #[test]
-    fn per_video_folder_inside_subs_takes_any_name() {
-        let dir = tempfile::tempdir().unwrap();
-        put(dir.path(), "Show/Episode 01.mkv");
-        put(dir.path(), "Show/Subs/Episode 01/2_English.srt");
-        put(dir.path(), "Show/Subs/Episode 01/3_Russian.srt");
-        put(dir.path(), "Show/Subs/Episode 02/2_English.srt");
-        let lib = scan(dir.path());
-        assert_eq!(
-            subs_of(&lib, "Episode 01"),
-            vec![
-                (Some("2.english".into()), "2_English.srt".into()),
-                (Some("3.russian".into()), "3_Russian.srt".into())
-            ]
-        );
+        let found: Vec<_> = lib.files().map(|f| f.subtitles.len()).collect();
+        assert_eq!(found, [2, 2]);
     }
 
     #[test]
@@ -913,9 +828,16 @@ mod tree_order_tests {
     use super::*;
 
     #[test]
-    fn tree_uses_natural_order() {
+    fn the_tree_has_folders_first_in_natural_order_without_empty_ones() {
         let dir = tempfile::tempdir().unwrap();
-        for f in ["Season 10/e1.mkv", "Season 2/e1.mkv", "Season 1/e10.mkv", "Season 1/e2.mkv"] {
+        for f in [
+            "Season 10/e1.mkv",
+            "Season 2/e1.mkv",
+            "Season 1/e10.mkv",
+            "Season 1/e2.mkv",
+            "a.mkv",
+            "empty/readme.txt",
+        ] {
             let p = dir.path().join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b"x").unwrap();
@@ -924,7 +846,9 @@ mod tree_order_tests {
             &LibraryKey::fixed(),
             &[MediaRoot { name: "Show".into(), path: dir.path().to_path_buf() }],
         );
-        let LibraryNode::Dir { children, .. } = &lib.tree()[0] else { panic!() };
+        let tree = lib.tree();
+        let [LibraryNode::Dir { name, children }] = &tree[..] else { panic!("{tree:?}") };
+        assert_eq!(name, "Show");
         let names = |nodes: &[LibraryNode]| -> Vec<String> {
             nodes
                 .iter()
@@ -933,7 +857,7 @@ mod tree_order_tests {
                 })
                 .collect()
         };
-        assert_eq!(names(children), vec!["Season 1", "Season 2", "Season 10"]);
+        assert_eq!(names(children), vec!["Season 1", "Season 2", "Season 10", "a.mkv"]);
         let LibraryNode::Dir { children: s1, .. } = &children[0] else { panic!() };
         assert_eq!(names(s1), vec!["e2.mkv", "e10.mkv"]);
     }

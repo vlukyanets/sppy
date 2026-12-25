@@ -69,16 +69,6 @@ async fn rooms_are_kept_apart() {
 }
 
 #[tokio::test]
-async fn a_room_added_while_the_server_runs_opens_at_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let late = rooms::add(dir.path(), "late").unwrap();
-    let (_c, w) = TestClient::join(server.local_addr, invite(&late), "ann").await;
-    assert_eq!(w.room.room_id, RoomId("late".into()));
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_session_resumes_in_its_room() {
     let dir = tempfile::tempdir().unwrap();
     let movies = rooms::add(dir.path(), "movies").unwrap();
@@ -314,46 +304,19 @@ async fn state_until_library(c: &mut TestClient) -> Vec<&'static str> {
 }
 
 #[tokio::test]
-async fn a_guest_gets_the_library_right_after_the_welcome() {
-    let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let server = start_server(dir.path(), with_a_movie(media.path())).await;
-    let (mut c, _) =
-        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "ann")
-            .await;
-    let ServerMsg::Library { roots } =
-        c.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await
-    else {
-        unreachable!()
-    };
-    assert!(matches!(&roots[..], [LibraryNode::Dir { name, .. }] if name == "Movies"), "{roots:?}");
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_host_gets_its_state_in_a_fixed_order() {
+async fn every_join_brings_its_state_in_a_fixed_order() {
     let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let server = start_server(dir.path(), with_a_movie(media.path())).await;
     let tokens = sppy_server::tokens::load(dir.path()).unwrap().expect("tokens");
-    let (mut c, _) = TestClient::join(server.local_addr, host(&tokens), "ann").await;
+    let (mut c, _) = TestClient::join(server.local_addr, host(&tokens), "host").await;
     assert_eq!(state_until_library(&mut c).await, ["InviteToken", "MediaFolders", "Library"]);
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_resumed_participant_gets_the_library_again() {
-    let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let server = start_server(dir.path(), with_a_movie(media.path())).await;
-    let (c, w) =
-        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "ann")
-            .await;
+    let guest = Auth::Invite { token: server.invite_token() };
+    let (mut c, w) = TestClient::join(server.local_addr, guest, "ann").await;
+    assert_eq!(state_until_library(&mut c).await, ["Library"]);
     drop(c);
-    let (mut again, _) = TestClient::join(
-        server.local_addr,
-        Auth::Resume { session_token: w.session_token.clone() },
-        "ann",
-    )
-    .await;
-    assert_eq!(state_until_library(&mut again).await, ["Library"]);
+    let back = Auth::Resume { session_token: w.session_token };
+    let (mut c, _) = TestClient::join(server.local_addr, back, "ann").await;
+    assert_eq!(state_until_library(&mut c).await, ["Library"], "again after a resume");
     server.shutdown().await;
 }
 
@@ -373,7 +336,8 @@ async fn a_room_added_while_the_server_runs_can_play_the_library() {
     let (mut c, _) = TestClient::join(server.local_addr, main, "main").await;
     c.recv_until(|m| matches!(m, ServerMsg::Library { roots } if roots.iter().any(|r| format!("{r:?}").contains("Movie.mkv")))).await;
     let late = rooms::add(dir.path(), "late").unwrap();
-    let (mut c, _) = TestClient::join(server.local_addr, host(&late), "ann").await;
+    let (mut c, w) = TestClient::join(server.local_addr, host(&late), "ann").await;
+    assert_eq!(w.room.room_id, RoomId("late".into()));
     let sources = vec![Source::File { file_id }];
     let req = c.req();
     c.send(ClientMsg::command(req, Action::PlaylistAdd { sources, after: None })).await;

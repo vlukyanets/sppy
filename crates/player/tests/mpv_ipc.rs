@@ -18,22 +18,7 @@ fn spawn_mpv(path: &IpcPath) -> tokio::process::Child {
 }
 
 #[tokio::test]
-async fn real_mpv_get_property() {
-    if !mpv_available() {
-        eprintln!("mpv not found, skipping");
-        return;
-    }
-    let path = new_ipc_path();
-    let _child = spawn_mpv(&path);
-    let (ipc, _events) = MpvIpc::connect(&path, Duration::from_secs(5)).await.expect("connect");
-    let v = ipc.command(vec![json!("get_property"), json!("mpv-version")]).await.unwrap();
-    assert!(v.as_str().unwrap().starts_with("mpv"), "{v}");
-    let err = ipc.command(vec![json!("get_property"), json!("no-such-property")]).await;
-    assert!(err.is_err());
-}
-
-#[tokio::test]
-async fn real_mpv_events_and_close() {
+async fn real_mpv_answers_sends_events_and_closes() {
     if !mpv_available() {
         eprintln!("mpv not found, skipping");
         return;
@@ -41,6 +26,10 @@ async fn real_mpv_events_and_close() {
     let path = new_ipc_path();
     let _child = spawn_mpv(&path);
     let (ipc, mut events) = MpvIpc::connect(&path, Duration::from_secs(5)).await.expect("connect");
+    let v = ipc.command(vec![json!("get_property"), json!("mpv-version")]).await.unwrap();
+    assert!(v.as_str().unwrap().starts_with("mpv"), "{v}");
+    let err = ipc.command(vec![json!("get_property"), json!("no-such-property")]).await;
+    assert!(err.is_err());
     ipc.command(vec![json!("observe_property"), json!(1), json!("pause")]).await.unwrap();
     // mpv sends events of its own (e.g. `idle`, started with --idle), so the property
     // change need not come first.

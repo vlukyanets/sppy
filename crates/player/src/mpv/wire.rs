@@ -74,60 +74,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_reply() {
-        let m = parse_line(r#"{"request_id":3,"error":"success","data":1.5}"#).unwrap();
-        assert_eq!(
-            m,
-            MpvIncoming::Reply { request_id: 3, error: "success".into(), data: json!(1.5) }
-        );
-    }
-
-    #[test]
-    fn parse_reply_without_data() {
-        let m = parse_line(r#"{"request_id":4,"error":"property unavailable"}"#).unwrap();
-        assert_eq!(
-            m,
-            MpvIncoming::Reply {
-                request_id: 4,
-                error: "property unavailable".into(),
-                data: json!(null)
-            }
-        );
-    }
-
-    #[test]
-    fn parse_property_change() {
-        let m =
-            parse_line(r#"{"event":"property-change","id":1,"name":"pause","data":true}"#).unwrap();
-        assert_eq!(
-            m,
-            MpvIncoming::Event {
-                event: "property-change".into(),
-                name: Some("pause".into()),
-                data: Some(json!(true)),
-                reason: None,
-            }
-        );
-    }
-
-    #[test]
-    fn parse_log_message() {
-        let m = parse_line(
-            r#"{"event":"log-message","prefix":"ytdl_hook","level":"error","text":"youtube-dl failed: x\n"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            m,
-            MpvIncoming::Log { prefix: "ytdl_hook".into(), text: "youtube-dl failed: x\n".into() }
-        );
-    }
-
-    #[test]
-    fn parse_end_file() {
-        let m = parse_line(r#"{"event":"end-file","reason":"eof","playlist_entry_id":1}"#).unwrap();
-        assert!(
-            matches!(m, MpvIncoming::Event { ref event, reason: Some(ref r), .. } if event == "end-file" && r == "eof")
-        );
+    fn each_kind_of_line_is_parsed() {
+        let reply = |request_id, error: &str, data| MpvIncoming::Reply {
+            request_id,
+            error: error.into(),
+            data,
+        };
+        let event =
+            |event: &str, name: Option<&str>, data, reason: Option<&str>| MpvIncoming::Event {
+                event: event.into(),
+                name: name.map(Into::into),
+                data,
+                reason: reason.map(Into::into),
+            };
+        for (line, parsed) in [
+            (r#"{"request_id":3,"error":"success","data":1.5}"#, reply(3, "success", json!(1.5))),
+            (
+                r#"{"request_id":4,"error":"property unavailable"}"#,
+                reply(4, "property unavailable", json!(null)),
+            ),
+            (
+                r#"{"event":"property-change","id":1,"name":"pause","data":true}"#,
+                event("property-change", Some("pause"), Some(json!(true)), None),
+            ),
+            (
+                r#"{"event":"end-file","reason":"eof","playlist_entry_id":1}"#,
+                event("end-file", None, None, Some("eof")),
+            ),
+            (
+                r#"{"event":"log-message","prefix":"ytdl_hook","level":"error","text":"youtube-dl failed: x\n"}"#,
+                MpvIncoming::Log {
+                    prefix: "ytdl_hook".into(),
+                    text: "youtube-dl failed: x\n".into(),
+                },
+            ),
+        ] {
+            assert_eq!(parse_line(line).unwrap(), parsed, "{line}");
+        }
     }
 
     #[test]

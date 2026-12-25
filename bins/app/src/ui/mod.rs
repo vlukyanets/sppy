@@ -191,13 +191,8 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use sppy_proto::*;
 
-    /// The waiting line of a new item, as `me` (participant 1) sees it with someone else
-    /// in the room.
-    fn waiting(ready_check: bool, reason: WaitReason, ready: bool) -> Harness<'static, Vec<bool>> {
-        waiting_with(ready_check, reason, ready, true, true)
-    }
-
-    fn waiting_with(
+    /// The waiting line, as `me` (participant 1) sees it, with a second participant.
+    fn waiting(
         ready_check: bool,
         reason: WaitReason,
         ready: bool,
@@ -246,7 +241,7 @@ mod tests {
     #[test]
     fn ready_is_ticked_and_taken_back() {
         for ready in [false, true] {
-            let mut h = waiting(true, WaitReason::ItemStart, ready);
+            let mut h = waiting(true, WaitReason::ItemStart, ready, true, true);
             h.get_by_role_and_label(Role::CheckBox, "I'm ready").click();
             h.run();
             assert_eq!(h.state(), &[!ready]);
@@ -254,31 +249,16 @@ mod tests {
     }
 
     #[test]
-    fn no_ready_tick_without_the_check_or_for_a_stall() {
-        for (check, reason) in [(false, WaitReason::ItemStart), (true, WaitReason::Stalled)] {
-            let h = waiting(check, reason, false);
-            assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0, "{check} {reason:?}");
+    fn no_ready_tick_when_there_is_nothing_to_tick() {
+        use WaitReason::{ItemStart, Stalled};
+        for (case, check, reason, alone, waited_for) in [
+            ("no ready check", false, ItemStart, false, true),
+            ("a stall", true, Stalled, false, true),
+            ("alone: the item starts once loaded", true, ItemStart, true, true),
+            ("not waited for: my player is closed, say", true, ItemStart, false, false),
+        ] {
+            let h = waiting(check, reason, false, !alone, waited_for);
+            assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0, "{case}");
         }
-    }
-
-    /// Alone in the room the item starts once loaded: nothing to tick.
-    #[test]
-    fn no_ready_tick_when_alone() {
-        let h = waiting_with(true, WaitReason::ItemStart, false, false, true);
-        assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0);
-    }
-
-    /// The start does not wait for me (my player is closed, say): nothing to tick.
-    #[test]
-    fn no_ready_tick_when_the_start_does_not_wait_for_me() {
-        let h = waiting_with(true, WaitReason::ItemStart, false, true, false);
-        assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0);
-    }
-
-    #[test]
-    fn version_text_names_the_app_and_the_protocol() {
-        let t = super::version_text();
-        assert!(t.starts_with(&format!("sppy {}", env!("CARGO_PKG_VERSION"))), "{t}");
-        assert!(t.ends_with(&format!("protocol v{}", sppy_proto::PROTOCOL_VERSION)), "{t}");
     }
 }

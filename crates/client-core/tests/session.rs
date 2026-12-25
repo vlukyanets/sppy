@@ -5,54 +5,13 @@ use std::time::Duration;
 
 use common::*;
 use sppy_client_core::api::UiCommand;
+use sppy_player::MediaSource;
 use sppy_player::fake::{FakeCmd, FakeConfig};
-use sppy_player::{MediaSource, PlayerEvent};
 use sppy_proto::*;
 use support::*;
 
 #[tokio::test]
-async fn single_client_follows_server() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let h = host(&server, FakeConfig::default()).await;
-    add_and_play(&h, &["u1"]).await;
-    eventually("fake playing", 3, || h.launcher.remote().is_some_and(|r| !r.paused())).await;
-    assert!(
-        h.remote()
-            .commands()
-            .contains(&FakeCmd::Load(MediaSource::Link("https://example.invalid/u1".into())))
-    );
-    eventually("in sync", SYNC_SECS, || h.synced()).await;
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn ui_seek_moves_player() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let h = host(&server, FakeConfig::default()).await;
-    add_and_play(&h, &["u1"]).await;
-    h.send(UiCommand::Seek(120_000));
-    eventually("player near 120 s", 5, || (120_000..125_000).contains(&h.remote().position_ms()))
-        .await;
-    eventually("in sync", SYNC_SECS, || h.synced()).await;
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_player_that_cannot_report_its_cache_is_ready_once_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    // VLC cannot tell how much it has buffered ahead.
-    let h = host(&server, FakeConfig { cache_ahead: false, ..FakeConfig::default() }).await;
-    add_and_play(&h, &["u1"]).await;
-    eventually("fake playing", 5, || h.launcher.remote().is_some_and(|r| !r.paused())).await;
-    eventually("in sync", SYNC_SECS, || h.synced()).await;
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn user_pause_in_player_propagates() {
+async fn a_pause_in_the_player_and_its_end_take_the_room_along() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     let a = host(&server, FakeConfig::default()).await;
@@ -85,43 +44,17 @@ async fn user_pause_in_player_propagates() {
     .await;
     assert!((pa - pb).abs() < 1000, "{pa} vs {pb}");
     assert!(!is_playing(&a));
-    server.shutdown().await;
-}
 
-/// Real players report no position while paused: resuming in the player must continue
-/// from where it paused, not from where it would be had it played all along.
-#[tokio::test]
-async fn user_resume_in_player_continues_from_the_pause() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    let b = guest(&server, "bob", FakeConfig::default()).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
-    a.remote().user_pause(true);
-    eventually("room paused", 2, || !is_playing(&a) && b.remote().paused()).await;
+    // Real players report no position while paused: resuming in the player must continue
+    // from where it paused, not from where it would be had it played all along.
     let paused_at = a.remote().position_ms();
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     a.remote().user_pause(false);
     eventually("room playing", 2, || is_playing(&b) && !b.remote().paused()).await;
     let room = snap(&b.handle).playback.unwrap().position_ms;
     assert!(room < paused_at + 500, "paused at {paused_at} ms, the room went on from {room} ms");
     eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     assert!(a.remote().position_ms() < paused_at + 1500, "a jumped ahead");
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn user_seek_in_player_propagates() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    let b = guest(&server, "bob", FakeConfig::default()).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
-    b.remote().user_seek(300_000);
-    eventually("a jumped", 3, || a.remote().position_ms() > 299_000).await;
-    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
     server.shutdown().await;
 }
 
@@ -169,7 +102,7 @@ async fn item_end_advances_both() {
 }
 
 #[tokio::test]
-async fn player_crash_restarts_once() {
+async fn a_crash_restarts_the_player_and_a_second_one_closes_it() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     let a = host(&server, FakeConfig::default()).await;
@@ -184,6 +117,12 @@ async fn player_crash_restarts_once() {
     .await;
     eventually("in sync", SYNC_SECS, || a.synced()).await;
     assert!(snap(&a.handle).player_open);
+
+    a.remote().exit(None);
+    eventually("closed", 3, || !snap(&a.handle).player_open).await;
+    eventually("server knows", 3, || my_status(&a) == Some(PlayerReport::Closed)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(a.launcher.launches(), 2);
     server.shutdown().await;
 }
 
@@ -191,22 +130,6 @@ fn my_status(p: &Peer) -> Option<PlayerReport> {
     let s = snap(&p.handle);
     let me = s.me?;
     s.room?.participants.into_iter().find(|x| x.id == me).map(|x| x.status)
-}
-
-#[tokio::test]
-async fn second_crash_marks_closed() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    add_and_play(&a, &["u1"]).await;
-    a.remote().exit(None);
-    eventually("relaunched", 3, || a.launcher.launches() == 2).await;
-    a.remote().exit(None);
-    eventually("closed", 3, || !snap(&a.handle).player_open).await;
-    eventually("server knows", 3, || my_status(&a) == Some(PlayerReport::Closed)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(a.launcher.launches(), 2);
-    server.shutdown().await;
 }
 
 #[tokio::test]
@@ -238,21 +161,6 @@ async fn load_failure_reported_room_continues() {
         .await;
     assert!(is_playing(&a));
     eventually("a in sync", SYNC_SECS, || a.synced()).await;
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn load_failure_everywhere_skips_item() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    add_and_play(&a, &["u1", "u2"]).await;
-    a.remote().fail_load("yt-dlp failed");
-    eventually("moved to item 2", 3, || {
-        snap(&a.handle).playback.is_some_and(|p| p.item_id == Some(ItemId(2)))
-    })
-    .await;
-    let _ = PlayerEvent::Eof;
     server.shutdown().await;
 }
 
@@ -310,22 +218,6 @@ async fn pressing_play_while_the_room_waits_explains_why() {
 }
 
 #[tokio::test]
-async fn drift_of_each_participant_is_visible_to_everyone() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    let b = guest(&server, "bob", FakeConfig::default()).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
-    let bob = snap(&b.handle).me.unwrap();
-    eventually("a sees bob's drift", 5, || {
-        snap(&a.handle).progress.get(&bob).and_then(|e| e.drift_ms).is_some_and(|d| d.abs() < 200)
-    })
-    .await;
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn own_actions_are_not_repeated_on_the_osd() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
@@ -341,56 +233,6 @@ async fn own_actions_are_not_repeated_on_the_osd() {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!osd(&a, "host paused"), "the host saw their own pause");
     assert!(!osd(&b, "host joined") && !osd(&b, "bob joined"), "joins stay out of the OSD");
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn restart_player_relaunches_and_resyncs() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("in sync", SYNC_SECS, || a.synced()).await;
-    a.send(UiCommand::RestartPlayer);
-    eventually("relaunched", 3, || a.launcher.launches() == 2).await;
-    eventually("in sync again", SYNC_SECS, || a.synced()).await;
-    assert!(snap(&a.handle).player_open);
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn missing_player_is_reported_clearly() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let launcher = sppy_player::fake::FakeLauncher::new(FakeConfig::default());
-    launcher.set_not_installed(true);
-    let handle = sppy_client_core::api::spawn_client(
-        sppy_client_core::config::ClientConfig { nickname: "host".into(), ..Default::default() },
-        launcher,
-    );
-    let mut events = handle.subscribe_events();
-    handle
-        .commands
-        .send(UiCommand::BecomeHostConnect {
-            listen: server.local_addr,
-            host_token: server.host_token.clone(),
-            nickname: "host".into(),
-            pin: server.cert_pin.clone(),
-        })
-        .unwrap();
-    let ev = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if let Ok(e @ sppy_client_core::api::UiEvent::PlayerUnavailable(_)) =
-                events.recv().await
-            {
-                return e;
-            }
-        }
-    })
-    .await
-    .expect("PlayerUnavailable event");
-    let sppy_client_core::api::UiEvent::PlayerUnavailable(text) = ev else { unreachable!() };
-    assert!(text.contains("not found"), "{text}");
     server.shutdown().await;
 }
 

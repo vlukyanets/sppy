@@ -108,31 +108,19 @@ fn a_library_item_is_looked_for_on_this_machine_first() {
     assert_eq!(loads(&effects), []);
 }
 
+/// One of my own files, found by its fingerprint, goes before the cache.
 #[test]
-fn a_cached_copy_is_played_locally() {
-    let mut h = preload();
-    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
-    let effects =
-        found(&mut h, 1, Located { cached: Some("/cache/x".into()), ..Located::default() });
-    assert_eq!(loads(&effects), [(MediaSource::Path("/cache/x".into()), vec![])]);
-    assert_eq!(statuses(&effects), [], "loading, as was said on joining");
-    assert_eq!(progress(&effects), [Delivery::Local]);
-}
-
-#[test]
-fn a_local_copy_found_by_fingerprint_wins_over_the_cache() {
-    let mut h = preload();
-    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
-    let effects = found(
-        &mut h,
-        1,
-        Located {
-            local: Some("/movies/a.mkv".into()),
-            cached: Some("/cache/x".into()),
-            ..Located::default()
-        },
-    );
-    assert_eq!(loads(&effects), [(MediaSource::Path("/movies/a.mkv".into()), vec![])]);
+fn a_copy_on_this_machine_is_played() {
+    for (local, played) in [(None, "/cache/x"), (Some("/movies/a.mkv"), "/movies/a.mkv")] {
+        let mut h = preload();
+        playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+        let local = local.map(PathBuf::from);
+        let cached = Some("/cache/x".into());
+        let effects = found(&mut h, 1, Located { local, cached, ..Located::default() });
+        assert_eq!(loads(&effects), [(MediaSource::Path(played.into()), vec![])]);
+        assert_eq!(statuses(&effects), [], "loading, as was said on joining");
+        assert_eq!(progress(&effects), [Delivery::Local]);
+    }
 }
 
 #[test]
@@ -188,15 +176,6 @@ fn a_failed_download_falls_back_to_streaming() {
     assert_eq!(downloads(&effects), []);
     assert_eq!(loads(&effects), [(MediaSource::Url(file_url(RELAY, &file_id(&item).0)), vec![])]);
     assert_eq!(progress(&effects), [Delivery::Stream]);
-}
-
-#[test]
-fn stream_mode_streams() {
-    let mut h = streaming();
-    let item = file_item(1, Some(fp(1)));
-    playing(&mut h, vec![item.clone()]);
-    let effects = found(&mut h, 1, Located::default());
-    assert_eq!(loads(&effects), [(MediaSource::Url(file_url(RELAY, &file_id(&item).0)), vec![])]);
 }
 
 #[test]
@@ -285,15 +264,19 @@ fn a_link_from_someone_else_asks_first() {
 }
 
 #[test]
-fn allowing_a_link_loads_it() {
-    let mut h = preload();
-    playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
-    let effects = h.ui(UiCommand::AllowLink(ItemId(1)));
-    assert_eq!(
-        loads(&effects),
-        [(MediaSource::Link("https://video.test/watch?v=1".into()), vec![])]
-    );
-    assert_eq!(h.snap().link_question, None);
+fn a_yes_loads_the_asked_link() {
+    for yes in
+        [UiCommand::AllowLink(ItemId(1)), UiCommand::SetTrustedSites(vec!["video.test".into()])]
+    {
+        let mut h = preload();
+        playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
+        let effects = h.ui(yes);
+        assert_eq!(
+            loads(&effects),
+            [(MediaSource::Link("https://video.test/watch?v=1".into()), vec![])]
+        );
+        assert_eq!(h.snap().link_question, None);
+    }
 }
 
 #[test]
@@ -306,14 +289,6 @@ fn skipping_a_link_fails_it() {
         [PlayerReport::Failed { message: "Skipped the link to video.test".into() }]
     );
     assert_eq!(h.snap().link_question, None);
-}
-
-#[test]
-fn trusting_the_site_loads_the_asked_link() {
-    let mut h = preload();
-    playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
-    let effects = h.ui(UiCommand::SetTrustedSites(vec!["video.test".into()]));
-    assert_eq!(loads(&effects).len(), 1);
 }
 
 #[test]

@@ -83,18 +83,6 @@ async fn preload_mode_loads_local_file_after_download() {
 }
 
 #[tokio::test]
-async fn preload_uses_completed_cache_entry() {
-    let (dir, media, cache) =
-        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let server = cached_only(dir.path(), media.path(), cache.path()).await;
-    let h = host_with(&server, FakeConfig::default(), preload_config(cache.path())).await;
-    h.send(UiCommand::PlaylistAdd(vec![Source::File { file_id: movie(&server, media.path()) }]));
-    eventually("cached file loaded", 5, || loaded_path(&h).is_some()).await;
-    assert_eq!(std::fs::read(loaded_path(&h).unwrap()).unwrap(), data());
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn preload_failure_falls_back_to_stream() {
     let (dir, media, cache) =
         (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

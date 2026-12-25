@@ -182,22 +182,6 @@ mod tests {
         assert!(FingerprintCache::load(dir.path()).is_empty());
     }
 
-    #[test]
-    fn fill_fingerprints_uses_cache_and_updates_library() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.mkv"), b"abc").unwrap();
-        let roots = [sppy_common::config::MediaRoot { name: "M".into(), path: dir.path().into() }];
-        let mut lib = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
-        let mut cache = FingerprintCache::default();
-        assert_eq!(lib.fill_metadata(&mut cache), 1);
-        assert_eq!(cache.len(), 1);
-        let f = lib.files().next().unwrap();
-        assert_eq!(f.fingerprint.as_ref().unwrap().size, 3);
-        let mut lib2 = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
-        assert_eq!(lib2.fill_metadata(&mut cache), 0, "served from cache");
-        assert!(lib2.files().next().unwrap().fingerprint.is_some());
-    }
-
     /// A minimal Matroska file whose header says 1.5 s.
     fn tiny_mkv() -> Vec<u8> {
         let el = |id: &[u8], payload: &[u8]| {
@@ -237,31 +221,6 @@ mod tests {
         assert_eq!(duration(&lib2, "a"), Some(1_500));
     }
 
-    #[test]
-    fn old_cache_entries_get_their_duration_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.mkv");
-        std::fs::write(&path, tiny_mkv()).unwrap();
-        let meta = std::fs::metadata(&path).unwrap();
-        let (secs, nanos) = split(meta.modified().unwrap());
-        let fp = sppy_common::media::fingerprint(&path).unwrap();
-        // An entry written before durations were cached.
-        let old = format!(
-            r#"[{{"path":{:?},"size":{},"mtime_secs":{secs},"mtime_nanos":{nanos},"fingerprint":{}}}]"#,
-            path.to_string_lossy(),
-            meta.len(),
-            serde_json::to_string(&fp).unwrap()
-        );
-        let data = tempfile::tempdir().unwrap();
-        std::fs::write(data.path().join("library-cache.json"), old).unwrap();
-        let mut cache = FingerprintCache::load(data.path());
-        let roots = [sppy_common::config::MediaRoot { name: "M".into(), path: dir.path().into() }];
-        let mut lib = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
-        assert_eq!(lib.fill_metadata(&mut cache), 1, "only the duration is read");
-        assert_eq!(lib.files().next().unwrap().duration_ms, Some(1_500));
-        assert_eq!(lib.files().next().unwrap().fingerprint.as_ref(), Some(&fp));
-    }
-
     /// Files an older parser could not read (MPEG-TS before it learned that) are read once
     /// more; files whose duration is known, or that the current parser read, are not.
     #[test]
@@ -274,7 +233,7 @@ mod tests {
         let fp = sppy_common::media::fingerprint(&path).unwrap();
         let entry = |extra: &str| {
             format!(
-                r#"[{{"path":{:?},"size":{},"mtime_secs":{secs},"mtime_nanos":{nanos},"fingerprint":{},"probed":true{extra}}}]"#,
+                r#"[{{"path":{:?},"size":{},"mtime_secs":{secs},"mtime_nanos":{nanos},"fingerprint":{}{extra}}}]"#,
                 path.to_string_lossy(),
                 meta.len(),
                 serde_json::to_string(&fp).unwrap()
@@ -288,11 +247,16 @@ mod tests {
             let mut lib =
                 crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
             let read = lib.fill_metadata(&mut cache);
-            (read, lib.files().next().unwrap().duration_ms)
+            let file = lib.files().next().unwrap();
+            assert_eq!(file.fingerprint.as_ref(), Some(&fp), "from the cache");
+            (read, file.duration_ms)
         };
-        assert_eq!(fill(entry("")), (1, Some(1_500)), "an older parser found nothing");
-        let current = format!(r#","parser":{DURATION_PARSER}"#);
+        assert_eq!(fill(entry("")), (1, Some(1_500)), "from before durations were cached");
+        let old = r#","probed":true"#;
+        assert_eq!(fill(entry(old)), (1, Some(1_500)), "an older parser found nothing");
+        let current = format!(r#"{old},"parser":{DURATION_PARSER}"#);
         assert_eq!(fill(entry(&current)), (0, None), "the current one found nothing");
-        assert_eq!(fill(entry(r#","duration_ms":7"#)), (0, Some(7)), "known");
+        let known = format!(r#"{old},"duration_ms":7"#);
+        assert_eq!(fill(entry(&known)), (0, Some(7)), "known");
     }
 }

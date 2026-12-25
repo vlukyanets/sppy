@@ -169,17 +169,15 @@ mod connect_tests {
     use super::*;
 
     #[test]
-    fn unspecified_listen_connects_via_loopback() {
-        let a: SocketAddr = "0.0.0.0:8740".parse().unwrap();
-        assert_eq!(local_connect_addr(a), "127.0.0.1:8740".parse::<SocketAddr>().unwrap());
-        let b: SocketAddr = "[::]:8740".parse().unwrap();
-        assert_eq!(local_connect_addr(b), "[::1]:8740".parse::<SocketAddr>().unwrap());
-    }
-
-    #[test]
-    fn specific_listen_address_is_used_as_is() {
-        let a: SocketAddr = "100.64.1.2:9000".parse().unwrap();
-        assert_eq!(local_connect_addr(a), a);
+    fn the_host_connects_to_where_its_server_listens() {
+        for (listen, connect) in [
+            ("0.0.0.0:8740", "127.0.0.1:8740"),
+            ("[::]:8740", "[::1]:8740"),
+            ("100.64.1.2:9000", "100.64.1.2:9000"),
+        ] {
+            let connect: SocketAddr = connect.parse().unwrap();
+            assert_eq!(local_connect_addr(listen.parse().unwrap()), connect);
+        }
     }
 }
 

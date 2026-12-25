@@ -96,17 +96,26 @@ async fn until_final(
 }
 
 #[tokio::test]
-async fn downloads_whole_file() {
+async fn a_file_arrives_whole_with_progress_and_subtitles() {
     let dir = tempfile::tempdir().unwrap();
     let data = content(300_000);
     let (addr, _) = start(dir.path(), &data, 0).await;
     let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
     let dest = dir.path().join("out/a");
-    dl.enqueue(job("a", format!("http://{addr}/f"), dest.clone()), Priority::Current);
-    let (ev, _) = until_final(&mut rx).await;
+    let subtitle = dir.path().join("a.sub0.srt");
+    let mut j = job("a", format!("http://{addr}/f"), dest.clone());
+    j.subs = vec![(format!("http://{addr}/full"), subtitle.clone())];
+    dl.enqueue(j, Priority::Current);
+    let (ev, seen) = until_final(&mut rx).await;
     assert_eq!(ev, DownloadEvent::Done { file_id: FileId("a".into()) });
     assert_eq!(std::fs::read(&dest).unwrap(), data);
     assert!(!dest.with_extension("part").exists());
+    assert_eq!(std::fs::read(&subtitle).unwrap(), data);
+    let last = seen.iter().rev().find_map(|e| match e {
+        DownloadEvent::Progress { bytes, total, .. } => Some((*bytes, *total)),
+        _ => None,
+    });
+    assert_eq!(last, Some((300_000, 300_000)), "final progress is always reported: {seen:?}");
 }
 
 #[tokio::test]
@@ -161,21 +170,6 @@ async fn fails_after_5_attempts() {
 }
 
 #[tokio::test]
-async fn reports_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = content(100_000);
-    let (addr, _) = start(dir.path(), &data, 0).await;
-    let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
-    dl.enqueue(job("a", format!("http://{addr}/f"), dir.path().join("a")), Priority::Current);
-    let (_, seen) = until_final(&mut rx).await;
-    let last = seen.iter().rev().find_map(|e| match e {
-        DownloadEvent::Progress { bytes, total, .. } => Some((*bytes, *total)),
-        _ => None,
-    });
-    assert_eq!(last, Some((100_000, 100_000)), "final progress is always reported: {seen:?}");
-}
-
-#[tokio::test]
 async fn current_priority_before_prefetch() {
     let dir = tempfile::tempdir().unwrap();
     let data = content(1_000);
@@ -189,19 +183,6 @@ async fn current_priority_before_prefetch() {
     let (second, _) = until_final(&mut rx).await;
     assert_eq!(first, DownloadEvent::Done { file_id: FileId("c".into()) });
     assert_eq!(second, DownloadEvent::Done { file_id: FileId("p".into()) });
-}
-
-#[tokio::test]
-async fn downloads_subtitles_with_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = content(1_000);
-    let (addr, _) = start(dir.path(), &data, 0).await;
-    let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
-    let mut j = job("a", format!("http://{addr}/f"), dir.path().join("a"));
-    j.subs = vec![(format!("http://{addr}/full"), dir.path().join("a.sub0.srt"))];
-    dl.enqueue(j, Priority::Current);
-    until_final(&mut rx).await;
-    assert_eq!(std::fs::read(dir.path().join("a.sub0.srt")).unwrap(), data);
 }
 
 fn files(dir: &Path) -> Vec<(String, u64)> {
@@ -229,30 +210,20 @@ async fn stops_when_the_server_sends_more_than_announced() {
 }
 
 #[tokio::test]
-async fn refuses_a_file_bigger_than_the_cache() {
-    let dir = tempfile::tempdir().unwrap();
-    let (addr, srv) = start(dir.path(), &content(100_000), 0).await;
-    let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
-    let mut j = job("a", format!("http://{addr}/f"), dir.path().join("a"));
-    j.max_bytes = 50_000;
-    dl.enqueue(j, Priority::Current);
-    let (last, _) = until_final(&mut rx).await;
-    assert_eq!(last, DownloadEvent::Failed { file_id: FileId("a".into()), attempts: 1 });
-    assert!(!dir.path().join("a").exists() && !dir.path().join("a.part").exists());
-    assert_eq!(srv.ranges.lock().unwrap().len(), 1, "a size refusal is not retried");
-}
-
-#[tokio::test]
-async fn refuses_a_size_other_than_the_fingerprint_says() {
-    let dir = tempfile::tempdir().unwrap();
-    let (addr, _) = start(dir.path(), &content(100_000), 0).await;
-    let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
-    let mut j = job("a", format!("http://{addr}/f"), dir.path().join("a"));
-    j.total_hint = Some(99_999);
-    dl.enqueue(j, Priority::Current);
-    let (last, _) = until_final(&mut rx).await;
-    assert_eq!(last, DownloadEvent::Failed { file_id: FileId("a".into()), attempts: 1 });
-    assert!(!dir.path().join("a").exists());
+async fn a_file_of_a_wrong_size_is_refused_at_once() {
+    // Bigger than the cache, or not what the fingerprint says.
+    for (max_bytes, total_hint) in [(50_000, None), (u64::MAX, Some(99_999))] {
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, srv) = start(dir.path(), &content(100_000), 0).await;
+        let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
+        let mut j = job("a", format!("http://{addr}/f"), dir.path().join("a"));
+        (j.max_bytes, j.total_hint) = (max_bytes, total_hint);
+        dl.enqueue(j, Priority::Current);
+        let (last, _) = until_final(&mut rx).await;
+        assert_eq!(last, DownloadEvent::Failed { file_id: FileId("a".into()), attempts: 1 });
+        assert!(!dir.path().join("a").exists() && !dir.path().join("a.part").exists());
+        assert_eq!(srv.ranges.lock().unwrap().len(), 1, "a size refusal is not retried");
+    }
 }
 
 /// A part left from what the file held before (the host replaced it) is not finished with

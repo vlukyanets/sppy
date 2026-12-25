@@ -50,30 +50,22 @@ async fn state_survives_restart() {
     server.shutdown().await;
 }
 
+/// A state that cannot be read, also text in another encoding (a file edited by hand, or
+/// damaged), is kept aside: the next save would write over it.
 #[tokio::test]
-async fn corrupt_state_renamed() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("state.json"), "{").unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let (_c, w) =
-        TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
-            .await;
-    assert!(w.playlist.is_empty());
-    assert!(dir.path().join("state.json.bad").exists());
-    assert!(!dir.path().join("state.json").exists());
-    server.shutdown().await;
-}
-
-/// Text in another encoding (a file edited by hand, or damaged) is kept aside like any
-/// other that cannot be read: the next save would write over it.
-#[tokio::test]
-async fn a_state_that_is_not_utf8_is_kept_aside() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("state.json"), b"{\"playlist\": \"\xff\xfe\"}").unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    server.shutdown().await;
-    let kept = std::fs::read(dir.path().join("state.json.bad")).unwrap();
-    assert!(kept.contains(&0xff));
+async fn a_state_that_cannot_be_read_is_kept_aside() {
+    for bad in [&b"{"[..], b"{\"playlist\": \"\xff\xfe\"}"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("state.json"), bad).unwrap();
+        let server = start_server(dir.path(), test_config()).await;
+        let (_c, w) =
+            TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
+                .await;
+        assert!(w.playlist.is_empty());
+        assert!(!dir.path().join("state.json").exists(), "{bad:?}");
+        assert_eq!(std::fs::read(dir.path().join("state.json.bad")).unwrap(), bad);
+        server.shutdown().await;
+    }
 }
 
 /// A playlist saved by a server that made its file ids another way (an older version,

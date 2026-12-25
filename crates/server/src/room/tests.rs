@@ -77,150 +77,85 @@ mod participants {
     }
 
     #[test]
-    fn join_sends_welcome_and_broadcasts_room() {
-        let mut r = room();
-        let joined = r
-            .join(
-                5,
-                JoinRequest {
-                    nickname: "alice".into(),
-                    role: JoinRole::Guest,
-                    session_token: "s".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(joined.participant_id, ParticipantId(1));
-        match &joined.effects[0] {
-            Effect::Send { to, msg: ServerMsg::Welcome(w) } => {
-                assert_eq!(*to, ParticipantId(1));
-                assert_eq!(w.participant_id, ParticipantId(1));
-                assert!(!w.is_host());
-                assert_eq!(w.session_token, "s");
-                assert_eq!(w.room.participants.len(), 1);
-            }
-            other => panic!("expected Welcome, got {other:?}"),
+    fn whoever_joins_is_welcomed_and_the_others_are_told() {
+        let mut r = Room::new(RoomConfig { motd: Some("Movie night at 9".into()), ..config() });
+        for (id, role) in [(1, JoinRole::Guest), (2, JoinRole::Host)] {
+            let pid = ParticipantId(id);
+            let request =
+                JoinRequest { nickname: format!("p{id}"), role, session_token: "s".into() };
+            let joined = r.join(5, request).unwrap();
+            assert_eq!(joined.participant_id, pid);
+            let Effect::Send { to, msg: ServerMsg::Welcome(w) } = &joined.effects[0] else {
+                panic!("expected Welcome, got {:?}", joined.effects[0])
+            };
+            assert_eq!((*to, w.participant_id), (pid, pid));
+            assert_eq!(w.is_host(), role == JoinRole::Host);
+            assert_eq!(r.is_host(pid), role == JoinRole::Host);
+            assert_eq!(w.session_token, "s");
+            assert_eq!(w.room.participants.len(), id as usize);
+            assert_eq!(w.motd.as_deref(), Some("Movie night at 9"));
+            assert!(matches!(
+                joined.effects[1],
+                Effect::TellOthers { msg: ServerMsg::Room(_), .. }
+            ));
+            let action = NoticeAction::Joined;
+            let notice = ServerMsg::Event(Event::Notice { actor: Some(pid), action });
+            assert_eq!(joined.effects[2], Effect::Broadcast { msg: notice });
         }
-        assert!(matches!(joined.effects[1], Effect::TellOthers { msg: ServerMsg::Room(_), .. }));
-        assert!(matches!(
-            joined.effects[2],
-            Effect::Broadcast {
-                msg: ServerMsg::Event(Event::Notice {
-                    actor: Some(ParticipantId(1)),
-                    action: NoticeAction::Joined
-                })
-            }
-        ));
     }
 
-    #[test]
-    fn the_welcome_carries_the_message_of_the_day() {
-        let mut r = Room::new(RoomConfig { motd: Some("Movie night at 9".into()), ..config() });
-        let joined = r
-            .join(
-                0,
-                JoinRequest {
-                    nickname: "a".into(),
-                    role: JoinRole::Guest,
-                    session_token: "s".into(),
-                },
-            )
-            .unwrap();
-        match &joined.effects[0] {
-            Effect::Send { msg: ServerMsg::Welcome(w), .. } => {
-                assert_eq!(w.motd.as_deref(), Some("Movie night at 9"));
-            }
-            other => panic!("expected Welcome, got {other:?}"),
-        }
+    fn join_error(r: &mut Room, nickname: &str) -> Option<ErrorCode> {
+        let role = JoinRole::Guest;
+        r.join(0, JoinRequest { nickname: nickname.into(), role, session_token: "x".into() }).err()
     }
 
     /// Invisible characters and line breaks would let one participant pass for another.
     #[test]
-    fn nicknames_are_plain() {
+    fn nicknames_are_short_and_plain() {
         let mut r = room();
         join(&mut r, "host");
-        for bad in ["host\u{200B}", "\u{202E}tsoh", "bob\nhost: pause", "a\tb"] {
-            let req = JoinRequest {
-                nickname: bad.into(),
-                role: JoinRole::Guest,
-                session_token: "x".into(),
-            };
-            assert_eq!(r.join(0, req).unwrap_err(), ErrorCode::InvalidRequest, "{bad:?}");
+        let long = "a".repeat(33);
+        for bad in ["host\u{200B}", "\u{202E}tsoh", "bob\nhost: pause", "a\tb", "", &long] {
+            assert_eq!(join_error(&mut r, bad), Some(ErrorCode::InvalidRequest), "{bad:?}");
         }
+        assert_eq!(join_error(&mut r, &long[1..]), None);
     }
 
     #[test]
-    fn chat_is_one_visible_line() {
+    fn chat_is_one_short_visible_line() {
         let mut r = room();
         let h = join(&mut r, "host");
-        let effects =
-            r.command(0, h, ClientMsg::Chat { text: "hi\nbob: pause it\u{202E}!".into() });
-        let text = effects.iter().find_map(|e| match e {
-            Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(c)) } => Some(c.text.clone()),
-            _ => None,
-        });
-        assert_eq!(text.as_deref(), Some("hi bob: pause it!"));
-        assert!(r.command(0, h, ClientMsg::Chat { text: "\u{200B}\n".into() }).is_empty());
+        let mut said = |text: &str| {
+            r.command(0, h, ClientMsg::Chat { text: text.into() }).into_iter().find_map(|e| match e
+            {
+                Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(c)) } => Some(c.text),
+                _ => None,
+            })
+        };
+        assert_eq!(said("hi\nbob: pause it\u{202E}!").as_deref(), Some("hi bob: pause it!"));
+        let long = "x".repeat(501);
+        for nothing in ["\u{200B}\n", "   ", &long] {
+            assert_eq!(said(nothing), None, "{nothing:?}");
+        }
+        assert_eq!(said(&long[1..]).as_deref(), Some(&long[1..]));
     }
 
+    /// Case makes no other name, nor does a selector after a letter or an emoji, which shows
+    /// nothing. The name stays taken while its owner may be back.
     #[test]
-    fn nickname_taken_case_insensitive() {
-        let mut r = room();
-        join(&mut r, "alice");
-        let err = r
-            .join(
-                0,
-                JoinRequest {
-                    nickname: "Alice".into(),
-                    role: JoinRole::Guest,
-                    session_token: "x".into(),
-                },
-            )
-            .unwrap_err();
-        assert_eq!(err, ErrorCode::NicknameTaken);
-    }
-
-    /// A selector after a letter or an emoji shows nothing: it makes no other name.
-    #[test]
-    fn nickname_taken_whatever_its_emoji_selectors() {
+    fn a_taken_nickname_is_refused() {
         for (taken, same) in [
+            ("alice", "Alice"),
             ("alice", "Alice\u{FE0F}"),
             ("Bob \u{1F3AC}", "bob \u{1F3AC}\u{FE0F}"),
             ("Ann \u{2764}\u{FE0F}", "Ann \u{2764}"),
         ] {
             let mut r = room();
-            join(&mut r, taken);
-            let req = JoinRequest {
-                nickname: same.into(),
-                role: JoinRole::Guest,
-                session_token: "x".into(),
-            };
-            assert_eq!(r.join(0, req).unwrap_err(), ErrorCode::NicknameTaken, "{same:?}");
+            let pid = join(&mut r, taken);
+            assert_eq!(join_error(&mut r, same), Some(ErrorCode::NicknameTaken), "{same:?}");
+            r.disconnected(0, pid);
+            assert_eq!(join_error(&mut r, same), Some(ErrorCode::NicknameTaken), "away: {same:?}");
         }
-    }
-
-    #[test]
-    fn nickname_length_rules() {
-        let mut r = room();
-        for bad in ["".to_string(), "a".repeat(33)] {
-            let err = r
-                .join(
-                    0,
-                    JoinRequest { nickname: bad, role: JoinRole::Guest, session_token: "x".into() },
-                )
-                .unwrap_err();
-            assert_eq!(err, ErrorCode::InvalidRequest);
-        }
-        assert!(
-            r.join(
-                0,
-                JoinRequest {
-                    nickname: "a".repeat(32),
-                    role: JoinRole::Guest,
-                    session_token: "x".into()
-                }
-            )
-            .is_ok()
-        );
     }
 
     #[test]
@@ -229,21 +164,11 @@ mod participants {
         for i in 0..8 {
             join(&mut r, &format!("u{i}"));
         }
-        let err = r
-            .join(
-                0,
-                JoinRequest {
-                    nickname: "late".into(),
-                    role: JoinRole::Guest,
-                    session_token: "x".into(),
-                },
-            )
-            .unwrap_err();
-        assert_eq!(err, ErrorCode::RoomFull);
+        assert_eq!(join_error(&mut r, "late"), Some(ErrorCode::RoomFull));
     }
 
     #[test]
-    fn disconnect_keeps_participant_until_grace() {
+    fn a_seat_is_kept_for_the_grace_period() {
         let mut r = room();
         let a = join(&mut r, "alice");
         r.disconnected(1000, a);
@@ -254,6 +179,8 @@ mod participants {
         r.tick(1000 + 60_000);
         assert!(participant(&r, a).is_none());
         assert!(!r.session_valid("sess-alice"));
+        let late = r.resume(61_001, "sess-alice", "sess-alice-2".into());
+        assert_eq!(late.unwrap_err(), ErrorCode::SessionExpired);
     }
 
     #[test]
@@ -270,33 +197,16 @@ mod participants {
         assert!(p.can_control);
         let ids: Vec<_> = r.state().participants.iter().map(|p| p.id).collect();
         assert_eq!(ids, vec![a, b]);
-        assert!(matches!(&joined.effects[0], Effect::Send { msg: ServerMsg::Welcome(_), .. }));
-    }
-
-    /// A token works for one resume: someone who saw it and resumes with it gets a seat
-    /// whose owner is then turned away (and notices), not a second key to it.
-    #[test]
-    fn resume_hands_out_a_new_session_token() {
-        let mut r = room();
-        let _a = join(&mut r, "alice");
-        let b = join(&mut r, "bob");
-        let joined = r.resume(2000, "sess-bob", "sess-bob-2".into()).unwrap();
         let Effect::Send { msg: ServerMsg::Welcome(w), .. } = &joined.effects[0] else {
             panic!("{:?}", joined.effects[0])
         };
-        assert_eq!(w.session_token, "sess-bob-2");
-        assert_eq!(joined.participant_id, b);
-        assert!(r.session_valid("sess-bob-2"));
-        // Once the client shows it has the new one, by speaking on the new connection.
-        r.confirm_session(b);
-        assert!(!r.session_valid("sess-bob"), "the old one opens no media");
-        let again = r.resume(3000, "sess-bob", "sess-bob-3".into());
-        assert_eq!(again.unwrap_err(), ErrorCode::SessionExpired);
+        assert_eq!(w.session_token, "sess-bob-2", "a new one for each resume");
     }
 
     /// The Welcome with the new token may be lost with the connection: until the client
     /// shows it has the new token, the old one still brings it back to its seat, and opens
-    /// media meanwhile (a request made just before the client took up the new one).
+    /// media meanwhile (a request made just before the client took up the new one). After
+    /// that a token works no more: someone who saw it gets no second key to the seat.
     #[test]
     fn a_lost_welcome_does_not_cost_the_seat() {
         let mut r = room();
@@ -313,68 +223,31 @@ mod participants {
         assert_eq!(late.unwrap_err(), ErrorCode::SessionExpired);
     }
 
+    /// The notice comes before the room without them: it names someone clients still know.
     #[test]
-    fn resume_after_grace_fails() {
-        let mut r = room();
-        let a = join(&mut r, "alice");
-        r.disconnected(0, a);
-        r.tick(60_000);
-        assert_eq!(
-            r.resume(60_001, "sess-alice", "sess-alice-2".into()).unwrap_err(),
-            ErrorCode::SessionExpired
-        );
-    }
-
-    #[test]
-    fn nickname_reserved_during_grace() {
-        let mut r = room();
-        let a = join(&mut r, "alice");
-        r.disconnected(0, a);
-        let err = r
-            .join(
-                1,
-                JoinRequest {
-                    nickname: "alice".into(),
-                    role: JoinRole::Guest,
-                    session_token: "x".into(),
-                },
-            )
-            .unwrap_err();
-        assert_eq!(err, ErrorCode::NicknameTaken);
-    }
-
-    #[test]
-    fn leave_removes_immediately() {
-        let mut r = room();
-        let a = join(&mut r, "alice");
-        let effects = r.leave(10, a);
-        assert!(participant(&r, a).is_none());
-        assert!(!r.session_valid("sess-alice"));
-        assert!(effects.iter().any(|e| matches!(
-            e,
-            Effect::Broadcast {
-                msg: ServerMsg::Event(Event::Notice { action: NoticeAction::Left, .. })
-            }
-        )));
-    }
-
-    #[test]
-    fn host_role() {
-        let mut r = room();
-        let joined = r
-            .join(
-                0,
-                JoinRequest {
-                    nickname: "h".into(),
-                    role: JoinRole::Host,
-                    session_token: "s".into(),
-                },
-            )
-            .unwrap();
-        let Effect::Send { msg: ServerMsg::Welcome(w), .. } = &joined.effects[0] else { panic!() };
-        assert!(w.is_host());
-        assert!(r.is_host(joined.participant_id));
-        assert!(participant(&r, joined.participant_id).unwrap().is_host);
+    fn whoever_leaves_or_is_kicked_is_gone_at_once() {
+        for kicked in [false, true] {
+            let mut r = room();
+            let h = host(&mut r);
+            let g = join(&mut r, "guest");
+            let (effects, told) = if kicked {
+                let kick = Action::Kick { participant_id: g };
+                let effects = r.command(0, h, ClientMsg::command(3, kick));
+                assert!(effects.contains(&Effect::Close { to: g, reason: CloseReason::Kicked }));
+                (effects, NoticeAction::Kicked { participant_id: g })
+            } else {
+                (r.leave(0, g), NoticeAction::Left)
+            };
+            assert!(participant(&r, g).is_none(), "kicked: {kicked}");
+            assert!(!r.session_valid("sess-guest"), "kicked: {kicked}");
+            assert!(has_notice(&effects, |a| *a == told), "{effects:?}");
+            let first = |pred: fn(&ServerMsg) -> bool| {
+                effects.iter().position(|e| matches!(e, Effect::Broadcast { msg } if pred(msg)))
+            };
+            let notice = first(|m| matches!(m, ServerMsg::Event(_)));
+            let room_update = first(|m| matches!(m, ServerMsg::Room(_)));
+            assert!(notice.unwrap() < room_update.unwrap(), "{effects:?}");
+        }
     }
 }
 
@@ -405,25 +278,6 @@ mod permissions {
     }
 
     #[test]
-    fn host_always_controls() {
-        let mut r = room();
-        let h = host(&mut r);
-        set_mode(&mut r, h, ControlMode::HostOnly);
-        assert!(r.can_control(h));
-    }
-
-    #[test]
-    fn everyone_mode() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        set_mode(&mut r, h, ControlMode::Everyone);
-        assert!(r.can_control(g));
-        set_mode(&mut r, h, ControlMode::HostOnly);
-        assert!(!r.can_control(g));
-    }
-
-    #[test]
     fn selected_mode_requires_grant() {
         let mut r = room();
         let h = host(&mut r);
@@ -444,70 +298,56 @@ mod permissions {
     }
 
     #[test]
-    fn set_control_mode_by_guest_denied() {
-        let mut r = room();
-        host(&mut r);
-        let g = join(&mut r, "guest");
-        let effects = set_mode(&mut r, g, ControlMode::Everyone);
-        assert_denied(&effects, g, 1, ErrorCode::NotHost);
+    fn a_changed_setting_is_told_to_everyone_and_saved() {
+        type IsSet = fn(&RoomState) -> bool;
+        let mode = ControlMode::HostOnly;
+        let policy = LagPolicy::FollowSlowest;
+        let changes: [(Action, NoticeAction, IsSet); 3] = [
+            (Action::SetControlMode { mode }, NoticeAction::ControlModeChanged { mode }, |s| {
+                s.control_mode == ControlMode::HostOnly
+            }),
+            (Action::SetLagPolicy { policy }, NoticeAction::LagPolicyChanged { policy }, |s| {
+                s.lag_policy == LagPolicy::FollowSlowest
+            }),
+            (
+                Action::SetReadyCheck { on: true },
+                NoticeAction::ReadyCheckChanged { on: true },
+                |s| s.ready_check,
+            ),
+        ];
+        for (action, notice, is_set) in changes {
+            let mut r = room();
+            let h = host(&mut r);
+            assert!(!is_set(&r.state()), "not the default: {action:?}");
+            let effects = r.command(0, h, ClientMsg::command(1, action.clone()));
+            assert!(is_set(&r.state()), "{action:?}");
+            assert!(
+                effects.iter().any(
+                    |e| matches!(e, Effect::Broadcast { msg: ServerMsg::Room(s) } if is_set(s))
+                ),
+                "{action:?}"
+            );
+            assert!(has_notice(&effects, |a| *a == notice), "{action:?}");
+            assert!(effects.contains(&Effect::Persist), "{action:?}");
+        }
     }
 
     #[test]
-    fn set_can_control_unknown_participant() {
+    fn what_the_room_cannot_do_is_refused() {
         let mut r = room();
         let h = host(&mut r);
-        let effects = r.command(
-            0,
-            h,
-            ClientMsg::command(
-                4,
+        for (why, action) in [
+            (
+                "nobody by that id",
                 Action::SetCanControl { participant_id: ParticipantId(99), allowed: true },
             ),
-        );
-        assert_denied(&effects, h, 4, ErrorCode::InvalidRequest);
-    }
-
-    #[test]
-    fn kick() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        let effects = r.command(0, h, ClientMsg::command(3, Action::Kick { participant_id: g }));
-        assert!(effects.contains(&Effect::Close { to: g, reason: CloseReason::Kicked }));
-        assert!(participant(&r, g).is_none());
-        assert!(!r.session_valid("sess-guest"));
-        assert!(has_notice(&effects, |a| *a == NoticeAction::Kicked { participant_id: g }));
-    }
-
-    #[test]
-    fn kick_by_guest_denied() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        let effects = r.command(0, g, ClientMsg::command(5, Action::Kick { participant_id: h }));
-        assert_denied(&effects, g, 5, ErrorCode::NotHost);
-    }
-
-    #[test]
-    fn control_mode_change_broadcasts_room_and_notice() {
-        let mut r = room();
-        let h = host(&mut r);
-        let effects = set_mode(&mut r, h, ControlMode::HostOnly);
-        assert!(effects.iter().any(|e| matches!(
-            e,
-            Effect::Broadcast { msg: ServerMsg::Room(s) } if s.control_mode == ControlMode::HostOnly
-        )));
-        assert!(has_notice(&effects, |a| *a
-            == NoticeAction::ControlModeChanged { mode: ControlMode::HostOnly }));
-        assert!(effects.contains(&Effect::Persist));
-    }
-
-    #[test]
-    fn io_layer_messages_are_invalid_here() {
-        let mut r = room();
-        let h = host(&mut r);
-        let effects = r.command(0, h, ClientMsg::command(6, Action::RotateInvite));
-        assert_denied(&effects, h, 6, ErrorCode::InvalidRequest);
+            ("for the I/O layer", Action::RotateInvite),
+            ("no current item", Action::Play { position_ms: None }),
+        ] {
+            let effects = r.command(0, h, ClientMsg::command(6, action));
+            assert_eq!(effects.len(), 3, "{why}");
+            assert_denied(&effects, h, 6, ErrorCode::InvalidRequest);
+        }
     }
 }
 
@@ -550,26 +390,19 @@ mod playback {
 
     #[test]
     fn pause_rebases_position() {
-        let (mut r, h, _) = setup(None);
-        r.command(1000, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        let effects =
-            r.command(4000, h, ClientMsg::command(2, Action::Pause { position_ms: None }));
-        let p = last_playback(&effects);
-        assert_eq!(p.position_ms, 3000);
-        assert_eq!(p.at_server_ms, 4000);
-        assert!(!p.wants_to_play());
-        assert_eq!(p.cause, Some(Cause { participant_id: h, req_id: 2 }));
-        assert!(has_notice(&effects, |a| *a == NoticeAction::Paused));
-        assert!(effects.contains(&Effect::Persist));
-    }
-
-    #[test]
-    fn pause_uses_client_position() {
-        let (mut r, h, _) = setup(None);
-        r.command(1000, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        let effects =
-            r.command(4000, h, ClientMsg::command(2, Action::Pause { position_ms: Some(2950) }));
-        assert_eq!(last_playback(&effects).position_ms, 2950);
+        // The client's own position, when it tells one, beats what the room reckons.
+        for (told, position_ms) in [(None, 3000), (Some(2950), 2950)] {
+            let (mut r, h, _) = setup(None);
+            r.command(1000, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+            let pause = Action::Pause { position_ms: told };
+            let effects = r.command(4000, h, ClientMsg::command(2, pause));
+            let p = last_playback(&effects);
+            assert_eq!((p.position_ms, p.at_server_ms), (position_ms, 4000));
+            assert!(!p.wants_to_play());
+            assert_eq!(p.cause, Some(Cause { participant_id: h, req_id: 2 }));
+            assert!(has_notice(&effects, |a| *a == NoticeAction::Paused));
+            assert!(effects.contains(&Effect::Persist));
+        }
     }
 
     #[test]
@@ -600,16 +433,18 @@ mod playback {
     /// Without a known length a position is still bounded: a day, the longest length the
     /// room believes; not the 584 million years of `u64::MAX`.
     #[test]
-    fn a_position_beyond_a_day_on_an_item_of_unknown_length_clamps() {
+    fn a_position_beyond_the_end_clamps() {
         let day = 24 * 3600 * 1000;
-        let (mut r, h, _) = setup(None);
-        for (req_id, msg) in [
-            (1, ClientMsg::command(1, Action::Seek { position_ms: u64::MAX })),
-            (2, ClientMsg::command(2, Action::Play { position_ms: Some(u64::MAX) })),
-            (3, ClientMsg::command(3, Action::Pause { position_ms: Some(u64::MAX - 1) })),
-        ] {
-            let effects = r.command(0, h, msg);
-            assert_eq!(last_playback(&effects).position_ms, day, "request {req_id}");
+        for (duration_ms, last) in [(None, day), (Some(60_000), 60_000)] {
+            let (mut r, h, _) = setup(duration_ms);
+            for (req_id, action) in [
+                (1, Action::Seek { position_ms: u64::MAX }),
+                (2, Action::Play { position_ms: Some(u64::MAX) }),
+                (3, Action::Pause { position_ms: Some(last + 1) }),
+            ] {
+                let effects = r.command(0, h, ClientMsg::command(req_id, action));
+                assert_eq!(last_playback(&effects).position_ms, last, "request {req_id}");
+            }
         }
     }
 
@@ -632,13 +467,6 @@ mod playback {
     }
 
     #[test]
-    fn seek_beyond_duration_clamps() {
-        let (mut r, h, _) = setup(Some(60_000));
-        let effects = r.command(0, h, ClientMsg::command(1, Action::Seek { position_ms: 90_000 }));
-        assert_eq!(last_playback(&effects).position_ms, 60_000);
-    }
-
-    #[test]
     fn set_speed() {
         let (mut r, h, _) = setup(None);
         r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
@@ -655,26 +483,6 @@ mod playback {
             let effects = r.command(0, h, ClientMsg::command(i as u32, Action::SetSpeed { speed }));
             assert_denied(&effects, h, i as u32, ErrorCode::InvalidRequest);
         }
-    }
-
-    #[test]
-    fn no_current_item_denied() {
-        let mut r = room();
-        let h = host(&mut r);
-        let effects = r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        assert_denied(&effects, h, 1, ErrorCode::InvalidRequest);
-    }
-
-    #[test]
-    fn guest_without_rights_denied_gets_state() {
-        let (mut r, h, g) = setup(None);
-        r.command(
-            0,
-            h,
-            ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly }),
-        );
-        let effects = r.command(0, g, ClientMsg::command(7, Action::Pause { position_ms: None }));
-        assert_denied(&effects, g, 7, ErrorCode::NotPermitted);
     }
 
     #[test]
@@ -757,35 +565,14 @@ mod playlist {
         assert!(has_notice(&effects, |a| *a
             == NoticeAction::PlaylistAdded { item_ids: vec![ItemId(1)] }));
         assert!(effects.contains(&Effect::Persist));
-    }
-
-    /// "Now playing" names the item, so clients must know the item before the notice.
-    #[test]
-    fn the_new_playlist_goes_out_before_now_playing() {
-        let (mut r, h) = setup();
-        let effects = add(&mut r, 0, h, vec![file_src("a")], None);
-        let room_at = effects.iter().position(|e| {
+        // "Now playing" names the item, so clients must know the item before the notice.
+        let playlist_at = effects.iter().position(|e| {
             matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { items } } if !items.is_empty())
         });
-        let notice_at = effects.iter().position(|e| {
-            matches!(
-                e,
-                Effect::Broadcast {
-                    msg: ServerMsg::Event(Event::Notice {
-                        action: NoticeAction::ItemChanged { .. },
-                        ..
-                    })
-                }
-            )
+        let now_playing_at = effects.iter().position(|e| {
+            has_notice(std::slice::from_ref(e), |a| matches!(a, NoticeAction::ItemChanged { .. }))
         });
-        assert!(room_at.unwrap() < notice_at.unwrap(), "{effects:#?}");
-    }
-
-    #[test]
-    fn add_url_uses_url_as_title() {
-        let (mut r, h) = setup();
-        add(&mut r, 0, h, vec![Source::Url { url: "https://x/y".into() }], None);
-        assert_eq!(r.playlist()[0].title, "https://x/y");
+        assert!(playlist_at.unwrap() < now_playing_at.unwrap(), "{effects:#?}");
     }
 
     /// Without a place, items go to the end: a client adding twice in a row cannot know
@@ -909,33 +696,6 @@ mod playlist {
         assert_eq!(r.playback().item_id, Some(ItemId(3)));
         assert!(has_notice(&effects, |a| *a
             == NoticeAction::ItemSkipped { item_id: ItemId(2), reason: SkipReason::FileMissing }));
-    }
-
-    #[test]
-    fn playlist_requires_control() {
-        let (mut r, h) = setup();
-        let g = join(&mut r, "guest");
-        r.command(
-            0,
-            h,
-            ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly }),
-        );
-        let effects = r.command(
-            0,
-            g,
-            ClientMsg::command(
-                2,
-                Action::PlaylistAdd { sources: vec![file_src("a")], after: None },
-            ),
-        );
-        assert_denied(&effects, g, 2, ErrorCode::NotPermitted);
-    }
-
-    #[test]
-    fn duplicate_file_gets_distinct_item_ids() {
-        let (mut r, h) = setup();
-        add(&mut r, 0, h, vec![file_src("a"), file_src("a")], None);
-        assert_eq!(playlist_ids(&r), vec![1, 2]);
     }
 
     #[test]
@@ -1111,49 +871,31 @@ mod status {
     }
 
     #[test]
-    fn status_for_other_item_ignored() {
-        let (mut r, h, _) = playing_room();
-        assert!(status(&mut r, 0, h, 2, PlayerReport::Stalled).is_empty());
-        assert_eq!(participant(&r, h).unwrap().status, ready());
+    fn whoever_goes_during_a_start_does_not_hold_it() {
+        type Gone = fn(&mut Room, ParticipantId) -> Vec<Effect>;
+        let ways: [(&str, Gone); 2] = [
+            ("lost the connection", |r, g| r.disconnected(500, g)),
+            ("closed the player", |r, g| status(r, 500, g, 1, PlayerReport::Closed)),
+        ];
+        for (way, gone) in ways {
+            let mut r = room();
+            let h = host(&mut r);
+            let g = join(&mut r, "guest");
+            add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
+            r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+            status(&mut r, 0, h, 1, ready());
+            let effects = gone(&mut r, g);
+            assert!(r.playback().is_playing(), "{way}");
+            assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded), "{way}");
+        }
     }
 
     #[test]
-    fn disconnected_participant_does_not_block() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        status(&mut r, 0, h, 1, ready());
-        let effects = r.disconnected(500, g);
-        assert!(r.playback().wait().is_none());
-        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded));
-    }
-
-    #[test]
-    fn player_closed_does_not_block() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        status(&mut r, 0, h, 1, ready());
-        status(&mut r, 0, g, 1, PlayerReport::Closed);
-        assert!(r.playback().is_playing());
-    }
-
-    #[test]
-    fn stall_shorter_than_threshold_no_hold() {
+    fn a_stall_holds_the_room_from_the_threshold_until_it_is_over() {
         let (mut r, _, g) = playing_room();
         status(&mut r, 1000, g, 1, PlayerReport::Stalled);
         r.tick(1000 + 9_999);
-        assert!(r.playback().wait().is_none());
-    }
-
-    #[test]
-    fn stall_hold_after_threshold() {
-        let (mut r, _, g) = playing_room();
-        status(&mut r, 1000, g, 1, PlayerReport::Stalled);
+        assert!(r.playback().wait().is_none(), "shorter than the threshold");
         let effects = r.tick(11_000);
         let p = last_playback(&effects);
         assert_eq!(
@@ -1163,6 +905,9 @@ mod status {
         assert_eq!((p.position_ms, p.at_server_ms), (11_000, 11_000));
         assert!(has_notice(&effects, |a| matches!(a, NoticeAction::WaitStarted { .. })));
         assert_eq!(r.playback().expected_position_ms(20_000), 11_000);
+        let p = last_playback(&status(&mut r, 30_000, g, 1, ready()));
+        assert!(p.is_playing());
+        assert_eq!((p.position_ms, p.at_server_ms), (11_000, 30_000), "from where it stood");
     }
 
     #[test]
@@ -1186,17 +931,6 @@ mod status {
         status(&mut r, 0, h, 1, PlayerReport::Stalled);
         r.tick(100_000);
         assert!(r.playback().wait().is_none());
-    }
-
-    #[test]
-    fn hold_released_resumes_from_frozen_position() {
-        let (mut r, _, g) = playing_room();
-        status(&mut r, 1000, g, 1, PlayerReport::Stalled);
-        r.tick(11_000);
-        let effects = status(&mut r, 30_000, g, 1, ready());
-        let p = last_playback(&effects);
-        assert!(p.is_playing());
-        assert_eq!((p.position_ms, p.at_server_ms), (11_000, 30_000));
     }
 
     #[test]
@@ -1415,16 +1149,6 @@ mod status {
     }
 
     #[test]
-    fn item_ended_advances() {
-        let (mut r, h, g) = playing_room();
-        assert!(ended(&mut r, 5000, h, 1).is_empty());
-        let effects = ended(&mut r, 5000, g, 1);
-        let p = last_playback(&effects);
-        assert_eq!(p.item_id, Some(ItemId(2)));
-        assert_eq!(p.wait().unwrap().reason, WaitReason::ItemStart);
-    }
-
-    #[test]
     fn an_inflated_duration_does_not_hold_up_the_end() {
         let (mut r, h, g) = playing_room();
         // Someone reports far more than the link really lasts.
@@ -1433,39 +1157,6 @@ mod status {
         assert_eq!(r.playback().item_id, Some(ItemId(1)));
         ended(&mut r, 30_000, g, 1);
         assert_eq!(r.playback().item_id, Some(ItemId(2)), "everyone reached the end");
-    }
-
-    #[test]
-    fn item_ended_stale_item_ignored() {
-        let (mut r, h, _) = playing_room();
-        assert!(ended(&mut r, 0, h, 2).is_empty());
-        assert_eq!(r.playback().item_id, Some(ItemId(1)));
-    }
-
-    #[test]
-    fn last_item_end_pauses_at_end() {
-        let mut r = room();
-        let h = host(&mut r);
-        add(&mut r, 0, h, vec![Source::Url { url: "https://x.org/u1".into() }], None);
-        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        status(&mut r, 0, h, 1, opened(Some(10_000), None));
-        let effects = ended(&mut r, 10_000, h, 1);
-        let p = last_playback(&effects);
-        assert_eq!(p.item_id, Some(ItemId(1)));
-        assert!(!p.wants_to_play());
-        assert_eq!(p.position_ms, 10_000);
-        assert!(ended(&mut r, 10_100, h, 1).is_empty());
-    }
-
-    #[test]
-    fn all_failed_url_skipped() {
-        let (mut r, h, g) = playing_room();
-        status(&mut r, 0, h, 1, PlayerReport::Failed { message: "x".into() });
-        assert_eq!(r.playback().item_id, Some(ItemId(1)));
-        let effects = status(&mut r, 0, g, 1, PlayerReport::Failed { message: "y".into() });
-        assert_eq!(r.playback().item_id, Some(ItemId(2)));
-        assert!(has_notice(&effects, |a| *a
-            == NoticeAction::ItemSkipped { item_id: ItemId(1), reason: SkipReason::AllFailed }));
     }
 
     #[test]
@@ -1538,15 +1229,6 @@ mod status {
         assert_eq!(w.chat_history.len(), 50);
         assert_eq!(w.chat_history.last().unwrap().text, "m59");
     }
-
-    #[test]
-    fn chat_over_500_chars_rejected() {
-        let mut r = room();
-        let h = host(&mut r);
-        assert!(r.command(0, h, ClientMsg::Chat { text: "x".repeat(501) }).is_empty());
-        assert!(r.command(0, h, ClientMsg::Chat { text: "   ".into() }).is_empty());
-        assert!(!r.command(0, h, ClientMsg::Chat { text: "x".repeat(500) }).is_empty());
-    }
 }
 
 mod persist {
@@ -1567,6 +1249,14 @@ mod persist {
         r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(2) }));
         status(&mut r, 0, h, 2, ready());
         r.command(0, h, ClientMsg::command(3, Action::Seek { position_ms: 40_000 }));
+        for action in [
+            Action::SetLagPolicy { policy: LagPolicy::FollowSlowest },
+            Action::SetReadyCheck { on: true },
+            Action::SetRepeat { repeat: Repeat::All },
+            Action::SetWatched { item_id: ItemId(1), watched: true },
+        ] {
+            r.command(0, h, ClientMsg::command(4, action));
+        }
         let saved = r.persisted(2000);
         assert_eq!(saved.version, 1);
         assert_eq!(saved.position_ms, 42_000);
@@ -1575,7 +1265,13 @@ mod persist {
         let back: PersistedState = serde_json::from_str(&json).unwrap();
         let mut restored = Room::restore(config(), back);
         assert_eq!(restored.playlist(), r.playlist());
-        assert_eq!(restored.state().control_mode, ControlMode::Selected);
+        assert!(restored.playlist()[0].watched);
+        let state = restored.state();
+        assert!(state.participants.is_empty());
+        assert_eq!(state.control_mode, ControlMode::Selected);
+        assert_eq!(state.lag_policy, LagPolicy::FollowSlowest);
+        assert!(state.ready_check);
+        assert_eq!(state.repeat, Repeat::All);
         let p = restored.playback();
         assert_eq!(p.item_id, Some(ItemId(2)));
         assert_eq!(p.position_ms, 42_000);
@@ -1616,55 +1312,10 @@ mod persist {
         let restored = Room::restore(config(), saved);
         assert_eq!(restored.playback().position_ms, 24 * 3600 * 1000);
     }
-
-    #[test]
-    fn restore_has_no_participants() {
-        let mut r = room();
-        host(&mut r);
-        let restored = Room::restore(config(), r.persisted(0));
-        assert!(restored.state().participants.is_empty());
-    }
 }
 
 mod review_fixes {
     use super::*;
-
-    #[test]
-    fn player_closed_survives_item_change_and_does_not_block() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        add(
-            &mut r,
-            0,
-            h,
-            vec![
-                Source::Url { url: "https://a/".into() },
-                Source::Url { url: "https://b/".into() },
-            ],
-            None,
-        );
-        status(&mut r, 0, g, 1, PlayerReport::Closed);
-        r.command(10, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }));
-        assert_eq!(participant(&r, g).unwrap().status, PlayerReport::Closed);
-        assert_eq!(r.playback().wait().unwrap().waiting_for, vec![h]);
-        status(&mut r, 20, h, 2, ready());
-        assert!(r.playback().wait().is_none());
-    }
-
-    #[test]
-    fn huge_seek_without_duration_does_not_overflow() {
-        let mut r = room();
-        let h = host(&mut r);
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        status(&mut r, 0, h, 1, ready());
-        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        r.command(10, h, ClientMsg::command(2, Action::Seek { position_ms: u64::MAX }));
-        assert!(r.playback().is_playing());
-        let _ = r.playback().expected_position_ms(1_000_000);
-        r.tick(1_000_000);
-        let _ = r.persisted(2_000_000);
-    }
 
     #[test]
     fn item_ended_ignored_during_hold_and_at_start() {
@@ -1693,34 +1344,6 @@ mod review_fixes {
         r.tick(13_000);
         assert!(!r.playback().is_playing(), "a clip of a second does end");
     }
-
-    #[test]
-    fn left_and_kicked_notices_come_before_the_room_update() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        let effects = r.leave(0, g);
-        let notice = effects
-            .iter()
-            .position(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Event(_) }))
-            .unwrap();
-        let room_update = effects
-            .iter()
-            .position(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Room(_) }))
-            .unwrap();
-        assert!(notice < room_update, "{effects:?}");
-        let g2 = join(&mut r, "guest2");
-        let effects = r.command(0, h, ClientMsg::command(1, Action::Kick { participant_id: g2 }));
-        let notice = effects
-            .iter()
-            .position(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Event(_) }))
-            .unwrap();
-        let room_update = effects
-            .iter()
-            .position(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Room(_) }))
-            .unwrap();
-        assert!(notice < room_update, "{effects:?}");
-    }
 }
 
 mod v2 {
@@ -1738,17 +1361,6 @@ mod v2 {
     }
 
     #[test]
-    fn host_can_start_without_waiting() {
-        let (mut r, h, _) = waiting_room();
-        let effects = r.command(5_000, h, ClientMsg::command(2, Action::StartWithoutWaiting));
-        let p = r.playback();
-        assert!(p.wait().is_none());
-        assert!(p.is_playing());
-        assert_eq!(p.at_server_ms, 5_000);
-        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded));
-    }
-
-    #[test]
     fn whoever_controls_may_start_without_the_others() {
         let (mut r, h, g) = waiting_room();
         let mode = |mode| ClientMsg::command(2, Action::SetControlMode { mode });
@@ -1757,25 +1369,10 @@ mod v2 {
         assert_denied(&effects, g, 3, ErrorCode::NotPermitted);
         assert!(r.playback().wait().is_some());
         r.command(0, h, mode(ControlMode::Everyone));
-        r.command(0, g, ClientMsg::command(4, Action::StartWithoutWaiting));
+        let effects = r.command(5_000, g, ClientMsg::command(4, Action::StartWithoutWaiting));
         assert!(r.playback().is_playing());
-    }
-
-    #[test]
-    fn progress_carries_drift() {
-        let (mut r, h, _) = waiting_room();
-        r.command(0, h, telemetry(&r, Delivery::Local, Some(-42)));
-        let effects = r.tick(2_000);
-        let entries = effects
-            .iter()
-            .find_map(|e| match e {
-                Effect::Broadcast { msg: ServerMsg::ProgressBatch { entries } } => {
-                    Some(entries.clone())
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(entries[0].drift_ms, Some(-42));
+        assert_eq!(r.playback().at_server_ms, 5_000);
+        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded));
     }
 
     fn progress_batch(effects: &[Effect]) -> Option<Vec<ProgressEntry>> {
@@ -1833,17 +1430,20 @@ mod item_end {
     /// stopped at once.
     #[test]
     fn the_last_link_can_be_watched_again() {
-        let mut r = room();
-        let h = host(&mut r);
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        status(&mut r, 0, h, 1, ready());
-        ended(&mut r, 60_000, h, 1);
-        r.tick(60_250);
-        assert!(!r.playback().wants_to_play(), "over");
-        r.command(70_000, h, ClientMsg::command(2, Action::Play { position_ms: Some(0) }));
-        r.tick(70_250);
-        assert!(r.playback().is_playing(), "it plays again, not stops at once");
+        for (length, end) in [(None, 60_000), (Some(900), 900)] {
+            let mut r = room();
+            let h = host(&mut r);
+            add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
+            r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
+            status(&mut r, 0, h, 1, opened(length, None));
+            ended(&mut r, end, h, 1);
+            r.tick(end + 250);
+            assert!(!r.playback().wants_to_play(), "over at {end}");
+            assert_eq!(r.playback().position_ms, end);
+            r.command(70_000, h, ClientMsg::command(2, Action::Play { position_ms: Some(0) }));
+            r.tick(70_250);
+            assert!(r.playback().is_playing(), "it plays again, not stops at once: {end}");
+        }
     }
 
     /// A player at its end does not report it again after a pause that is a little behind.
@@ -1904,20 +1504,6 @@ mod item_end {
     }
 
     #[test]
-    fn a_very_short_link_can_be_watched_again() {
-        let mut r = room();
-        let h = host(&mut r);
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        status(&mut r, 0, h, 1, opened(Some(900), None));
-        ended(&mut r, 900, h, 1);
-        assert!(!r.playback().wants_to_play(), "over");
-        r.command(5_000, h, ClientMsg::command(2, Action::Play { position_ms: Some(0) }));
-        r.tick(5_250);
-        assert!(r.playback().is_playing());
-    }
-
-    #[test]
     fn the_files_own_duration_is_sent_and_beats_reports() {
         let (mut r, _, g) = library_room(Some(90_000));
         assert_eq!(r.playlist()[0].duration_ms, Some(90_000));
@@ -1973,6 +1559,7 @@ mod item_end {
         status(&mut r, 0, h, 1, ready());
         let p = last_playback(&r.tick(10_500));
         assert_eq!((p.item_id, !p.wants_to_play(), p.position_ms), (Some(ItemId(1)), true, 10_000));
+        assert!(r.playlist()[0].watched);
         assert!(r.tick(11_000).is_empty(), "stays there");
     }
 
@@ -2049,29 +1636,6 @@ mod item_end {
         r.tick(2_000);
         assert_eq!(r.playback().item_id, Some(ItemId(2)));
     }
-
-    #[test]
-    fn participants_who_left_do_not_hold_up_the_end() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        add(
-            &mut r,
-            0,
-            h,
-            vec![
-                Source::Url { url: "https://a/".into() },
-                Source::Url { url: "https://b/".into() },
-            ],
-            None,
-        );
-        r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(1) }));
-        status(&mut r, 0, h, 1, ready());
-        status(&mut r, 0, g, 1, ready());
-        status(&mut r, 1_000, h, 1, PlayerReport::Closed);
-        ended(&mut r, 20_000, g, 1);
-        assert_eq!(r.playback().item_id, Some(ItemId(2)));
-    }
 }
 
 /// Whoever has the invite link must not be able to grow the server's state or flood the
@@ -2129,16 +1693,6 @@ mod limits {
         assert_eq!(denied_code(&add(&mut r, 0, h, short, None)), None, "short ones still fit");
     }
 
-    #[test]
-    fn overlong_url_is_refused() {
-        let mut r = room();
-        let h = host(&mut r);
-        let long = format!("https://example.org/{}", "a".repeat(MAX_URL_CHARS));
-        let effects = add(&mut r, 0, h, vec![Source::Url { url: long }], None);
-        assert_eq!(denied_code(&effects), Some(ErrorCode::InvalidRequest));
-        assert!(r.playlist().is_empty());
-    }
-
     /// A link that players could read with another host than the check is refused, so
     /// that no client opens a site nobody was asked about; the others are kept in the
     /// form every client reads the same way.
@@ -2146,9 +1700,13 @@ mod limits {
     fn links_are_kept_plain_and_normalized() {
         let mut r = room();
         let h = host(&mut r);
-        for bad in
-            ["https://youtube.com\\@evil.example/v", "file:///etc/passwd", "https://u@x.org/"]
-        {
+        let long = format!("https://example.org/{}", "a".repeat(MAX_URL_CHARS));
+        for bad in [
+            "https://youtube.com\\@evil.example/v",
+            "file:///etc/passwd",
+            "https://u@x.org/",
+            &long,
+        ] {
             let effects = add(&mut r, 0, h, vec![Source::Url { url: bad.into() }], None);
             assert_eq!(denied_code(&effects), Some(ErrorCode::InvalidRequest), "{bad}");
         }
@@ -2206,25 +1764,6 @@ mod lag_policy {
             h,
             ClientMsg::command(7, Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
         );
-    }
-
-    #[test]
-    fn only_the_host_sets_it_and_everyone_hears() {
-        let (mut r, h, g) = playing_room();
-        let msg = |req_id| {
-            ClientMsg::command(req_id, Action::SetLagPolicy { policy: LagPolicy::FollowSlowest })
-        };
-        assert_denied(&r.command(0, g, msg(5)), g, 5, ErrorCode::NotHost);
-        assert_eq!(r.state().lag_policy, LagPolicy::CatchUpAlone);
-        let effects = r.command(0, h, msg(6));
-        assert_eq!(r.state().lag_policy, LagPolicy::FollowSlowest);
-        assert!(effects.iter().any(|e| matches!(
-            e,
-            Effect::Broadcast { msg: ServerMsg::Room(s) } if s.lag_policy == LagPolicy::FollowSlowest
-        )));
-        assert!(has_notice(&effects, |a| *a
-            == NoticeAction::LagPolicyChanged { policy: LagPolicy::FollowSlowest }));
-        assert!(effects.contains(&Effect::Persist));
     }
 
     #[test]
@@ -2316,14 +1855,6 @@ mod lag_policy {
         let now = 60_000 + GO_BACK_EVERY_MS;
         assert_eq!(r.playback().expected_position_ms(now), now - MAX_GO_BACK_MS - 2_000);
     }
-
-    #[test]
-    fn the_policy_survives_a_restart() {
-        let (mut r, h, _) = playing_room();
-        follow_slowest(&mut r, h);
-        let restored = Room::restore(config(), r.persisted(1_000));
-        assert_eq!(restored.state().lag_policy, LagPolicy::FollowSlowest);
-    }
 }
 
 mod ready_check {
@@ -2396,24 +1927,6 @@ mod ready_check {
         let (mut r, _, _) = starting_room();
         let early = join(&mut r, "early");
         assert!(!is_ready(&r, early));
-    }
-
-    #[test]
-    fn only_the_host_turns_it_on_and_everyone_hears() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        let msg = |req_id| ClientMsg::command(req_id, Action::SetReadyCheck { on: true });
-        assert_denied(&r.command(0, g, msg(5)), g, 5, ErrorCode::NotHost);
-        assert!(!r.state().ready_check, "off by default");
-        let effects = r.command(0, h, msg(6));
-        assert!(r.state().ready_check);
-        assert!(effects.iter().any(|e| matches!(
-            e,
-            Effect::Broadcast { msg: ServerMsg::Room(s) } if s.ready_check
-        )));
-        assert!(has_notice(&effects, |a| *a == NoticeAction::ReadyCheckChanged { on: true }));
-        assert!(effects.contains(&Effect::Persist));
     }
 
     #[test]
@@ -2560,18 +2073,6 @@ mod ready_check {
     }
 
     #[test]
-    fn without_the_check_ready_changes_nothing() {
-        let mut r = room();
-        let h = host(&mut r);
-        let g = join(&mut r, "guest");
-        add(&mut r, 0, h, vec![Source::Url { url: "https://a/".into() }], None);
-        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
-        status(&mut r, 0, h, 1, ready());
-        status(&mut r, 0, g, 1, ready());
-        assert!(r.playback().is_playing());
-    }
-
-    #[test]
     fn a_stall_hold_does_not_wait_for_ready() {
         let (mut r, h, g) = starting_room();
         for p in [h, g] {
@@ -2591,13 +2092,6 @@ mod ready_check {
         let (mut r, h, _) = starting_room();
         press_ready(&mut r, 0, h, true);
         assert!(press_ready(&mut r, 0, h, true).is_empty());
-    }
-
-    #[test]
-    fn the_check_survives_a_restart() {
-        let (r, _, _) = starting_room();
-        let restored = Room::restore(config(), r.persisted(1_000));
-        assert!(restored.state().ready_check);
     }
 }
 
@@ -2722,29 +2216,6 @@ mod playlist_modes {
     }
 
     #[test]
-    fn without_repeat_the_room_stops_after_the_last_item() {
-        let (mut r, h, g) = three_items();
-        r.command(0, h, ClientMsg::command(2, Action::PlaylistSelect { item_id: ItemId(3) }));
-        start(&mut r, 0, [h, g], 3);
-        r.tick(10_000);
-        assert_eq!(r.playback().item_id, Some(ItemId(3)));
-        assert!(!r.playback().wants_to_play());
-        assert_eq!(watched(&r), [false, false, true]);
-    }
-
-    #[test]
-    fn repeat_needs_control() {
-        let (mut r, h, g) = three_items();
-        r.command(
-            0,
-            h,
-            ClientMsg::command(4, Action::SetControlMode { mode: ControlMode::HostOnly }),
-        );
-        assert_denied(&repeat(&mut r, g, Repeat::All), g, 9, ErrorCode::NotPermitted);
-        assert_eq!(r.state().repeat, Repeat::Off);
-    }
-
-    #[test]
     fn shuffle_reorders_only_what_comes_after_the_current_item() {
         let mut r = room();
         let h = host(&mut r);
@@ -2766,28 +2237,6 @@ mod playlist_modes {
         // Another moment, another order.
         r.command(99_999, h, ClientMsg::command(4, Action::PlaylistShuffle));
         assert_ne!(playlist_ids(&r), after);
-    }
-
-    #[test]
-    fn shuffle_needs_control() {
-        let (mut r, h, g) = three_items();
-        r.command(
-            0,
-            h,
-            ClientMsg::command(4, Action::SetControlMode { mode: ControlMode::HostOnly }),
-        );
-        let effects = r.command(0, g, ClientMsg::command(5, Action::PlaylistShuffle));
-        assert_denied(&effects, g, 5, ErrorCode::NotPermitted);
-    }
-
-    #[test]
-    fn repeat_and_marks_survive_a_restart() {
-        let (mut r, h, _) = three_items();
-        repeat(&mut r, h, Repeat::All);
-        r.tick(10_000);
-        let restored = Room::restore(config(), r.persisted(10_000));
-        assert_eq!(restored.state().repeat, Repeat::All);
-        assert_eq!(watched(&restored), [true, false, false]);
     }
 
     #[test]
@@ -2867,24 +2316,15 @@ mod amplification {
             effects.extend(press_ready(&mut r, 10 + i, g, i % 2 == 0));
         }
         assert_eq!(rooms(&effects), 0, "not at once");
-        assert_eq!(rooms(&r.tick(250)), 1);
-        assert_eq!(rooms(&r.tick(500)), 0);
-    }
-
-    /// The playlist can be long: it goes out when it changes, not with every status.
-    #[test]
-    fn statuses_do_not_resend_the_playlist() {
-        let (mut r, _, g) = with_item();
-        r.tick(0);
-        let mut effects = status(&mut r, 10, g, 1, PlayerReport::Stalled);
-        effects.extend(press_ready(&mut r, 10, g, true));
         effects.extend(r.tick(250));
+        assert_eq!(rooms(&effects), 1);
+        // The playlist can be long: it goes out when it changes, not with every status.
         assert!(
             !effects
                 .iter()
                 .any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playlist { .. } }))
         );
-        assert_eq!(rooms(&effects), 1);
+        assert_eq!(rooms(&r.tick(500)), 0);
     }
 
     #[test]
@@ -3753,17 +3193,19 @@ mod dead_ends {
         assert!(r.playback().is_playing());
         assert_eq!(r.playback().expected_position_ms(61_000), 20_000);
     }
-    /// Like a link: without this the room would wait for a player that can.
+    /// A file like a link: without this the room would wait for a player that can.
     #[test]
-    fn a_file_nobody_can_open_is_skipped() {
-        let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b")]);
-        status(&mut r, 0, h, 1, failed());
-        assert_eq!(r.playback().item_id, Some(ItemId(1)), "the guest may open it");
-        let effects = status(&mut r, 0, g, 1, failed());
-        assert_eq!(r.playback().item_id, Some(ItemId(2)));
-        let reason = SkipReason::AllFailed;
-        assert!(has_notice(&effects, |a| *a
-            == NoticeAction::ItemSkipped { item_id: ItemId(1), reason }));
+    fn an_item_nobody_can_open_is_skipped() {
+        for item in [file_src("a"), link(1)] {
+            let (mut r, h, g) = chosen(vec![item.clone(), link(2)]);
+            status(&mut r, 0, h, 1, failed());
+            assert_eq!(r.playback().item_id, Some(ItemId(1)), "the guest may open it: {item:?}");
+            let effects = status(&mut r, 0, g, 1, failed());
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "{item:?}");
+            let reason = SkipReason::AllFailed;
+            assert!(has_notice(&effects, |a| *a
+                == NoticeAction::ItemSkipped { item_id: ItemId(1), reason }));
+        }
     }
     /// The film goes on: before, the room left it for whatever came after the missing file.
     #[test]

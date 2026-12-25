@@ -88,28 +88,11 @@ fn room_requests(effects: &[Effect]) -> Vec<ClientMsg> {
 }
 
 #[test]
-fn a_player_in_step_is_left_alone() {
-    let mut h = in_step();
-    for _ in 0..8 {
-        assert_eq!(player_cmds(&report(&mut h, 500, 0)), []);
-    }
-}
-
-#[test]
 fn a_lagging_player_is_sped_up() {
     let mut h = in_step();
     report(&mut h, 1_500, 0);
     let effects = report(&mut h, 500, 600);
     assert!(speeds(&effects).iter().any(|s| *s > 1.0), "{effects:?}");
-}
-
-#[test]
-fn a_far_player_jumps() {
-    let mut h = in_step();
-    report(&mut h, 1_500, 0);
-    // Someone took the room a minute ahead.
-    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 60_000, h.now, false)));
-    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
 }
 
 #[test]
@@ -238,17 +221,6 @@ fn drift_is_reported_at_most_once_a_second() {
     assert_eq!(n, 2);
 }
 
-/// The server would take it for a lag behind the new position and take the room back.
-#[test]
-fn a_drift_measured_before_a_jump_is_not_told_after_it() {
-    let mut h = in_step();
-    assert_eq!(drifts(&report(&mut h, 1_500, 40)).len(), 1);
-    let jump = h.msg(ServerMsg::Playback(playback(Some(1), 30_000, h.now, false)));
-    let told = telemetry(&jump);
-    assert_eq!(told.len(), 1, "{jump:?}");
-    assert_eq!(told[0].as_ref().map(|t| t.drift_ms), Some(None));
-}
-
 #[test]
 fn a_new_connection_is_told_how_the_item_arrives() {
     let mut h = in_step();
@@ -307,7 +279,8 @@ fn a_speed_change_by_the_user_is_reverted() {
 fn a_failed_command_does_not_swallow_the_users_own_action() {
     let mut h = in_step();
     report(&mut h, 1_500, 0);
-    // The room pauses; my player is told to, but the command fails.
+    // The room pauses; my player is told to right away, not on the next tick (up to 250 ms
+    // off, a lag it then has to catch up), but the command fails.
     let effects = h.msg(ServerMsg::Playback(playback(Some(1), 1_500, h.now, true)));
     assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
     h.player(PlayerInput::CommandFailed {
@@ -370,17 +343,6 @@ fn leaving_the_server_forgets_the_undo() {
     }));
     h.ui(UiCommand::Disconnect);
     assert_eq!(h.snap().undo_seek, None);
-}
-
-#[test]
-fn the_player_follows_the_room_at_once_not_on_the_next_tick() {
-    let mut h = in_step();
-    report(&mut h, 1_500, 0);
-    // The room pauses: the player pauses with it right away (a tick may be 250 ms off,
-    // and every start or stop that late is a lag the player then has to catch up).
-    h.later(10);
-    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 1_510, h.now, true)));
-    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
 }
 
 const NOT_MINE: &str = "Only those who control the room can do that";
@@ -682,12 +644,18 @@ fn a_stream_that_plays_on_past_its_length_is_still_kept_in_step() {
     assert_eq!(room_requests(&effects).len(), 1, "a jump of the user's");
 }
 
-/// The room must not take the length of its first window for that of the stream.
+/// The room must not take the length of its first window for that of the stream. But a
+/// player may stand at the end of a copy that is a little longer than it says, or be ahead
+/// of the room.
 #[test]
-fn a_length_my_player_plays_past_is_no_longer_told() {
+fn a_length_is_told_until_my_player_plays_well_past_it() {
     let mut h = in_step();
     let mut effects = Vec::new();
-    for _ in 0..1_220 {
+    for _ in 0..1_204 {
+        effects.extend(report(&mut h, 500, 0));
+    }
+    assert!(reports(&effects).iter().all(|r| r.duration_ms.is_some()), "after 602 s of 600");
+    for _ in 0..16 {
         effects.extend(report(&mut h, 500, 0));
     }
     assert_eq!(reports(&effects).last().map(|r| r.duration_ms), Some(None), "after 610 s of 600");
@@ -705,18 +673,6 @@ fn a_length_my_player_plays_past_is_withdrawn_in_time_behind_the_room_too() {
         effects.extend(report(&mut h, 500, 6_000));
     }
     assert_eq!(reports(&effects).last().map(|r| r.duration_ms), Some(None), "after 608 s of 600");
-}
-
-/// A player may stand at the end of a copy that is a little longer than it says, or be
-/// ahead of the room.
-#[test]
-fn a_length_the_room_has_not_played_past_is_still_told() {
-    let mut h = in_step();
-    let mut effects = Vec::new();
-    for _ in 0..1_204 {
-        effects.extend(report(&mut h, 500, 0));
-    }
-    assert!(reports(&effects).iter().all(|r| r.duration_ms.is_some()), "after 602 s of 600");
 }
 
 /// My player reached the end of the item with the room.

@@ -79,30 +79,15 @@ fn library_roots(m: &ServerMsg) -> Option<Vec<String>> {
 }
 
 #[tokio::test]
-async fn host_sees_the_folders_on_join() {
-    let s = setup(true).await;
-    let mut h = host(&s).await;
-    let m = h.recv_until(is_folders).await;
-    assert_eq!(
-        m,
-        ServerMsg::MediaFolders {
-            folders: vec![MediaFolder {
-                name: "Movies".into(),
-                path: path_str(&s.movies),
-                available: true,
-            }],
-            editable: true,
-            adding: FolderAdding::Within { root: path_str(s.base.path()) },
-        }
-    );
-    s.server.shutdown().await;
-}
-
-#[tokio::test]
 async fn host_adds_and_removes_folders_and_the_config_keeps_them() {
     let s = setup(true).await;
     let mut h = host(&s).await;
-    h.recv_until(is_folders).await;
+    let shared = MediaFolder { name: "Movies".into(), path: path_str(&s.movies), available: true };
+    let adding = FolderAdding::Within { root: path_str(s.base.path()) };
+    assert_eq!(
+        h.recv_until(is_folders).await,
+        ServerMsg::MediaFolders { folders: vec![shared], editable: true, adding }
+    );
     h.send(ClientMsg::command(1, Action::AddMediaFolder { path: path_str(&s.series), name: None }))
         .await;
     let series_name = s.series.file_name().unwrap().to_string_lossy().into_owned();
@@ -215,7 +200,9 @@ async fn the_embedding_app_replaces_the_folders_directly() {
     let server = start_server(dir.path(), cfg).await;
     let auth = Auth::Host { token: server.host_token.clone() };
     let (mut h, _) = TestClient::join(server.local_addr, auth, "h").await;
-    h.recv_until(is_folders).await;
+    // It shares the app user's folders: no `media_root` needed.
+    let m = h.recv_until(is_folders).await;
+    assert!(matches!(m, ServerMsg::MediaFolders { adding: FolderAdding::Anywhere, .. }));
     server.set_media_folders(vec![MediaRoot { name: "TV".into(), path: series.path().into() }]);
     let m = h.recv_until(is_folders).await;
     assert_eq!(folder_names(&m), ["TV".to_owned()]);
@@ -278,16 +265,4 @@ async fn folders_outside_the_media_root_are_refused() {
     let m = h.recv_until(is_folders).await;
     assert_eq!(folder_names(&m), ["Movies".to_owned(), "Series".to_owned()]);
     s.server.shutdown().await;
-}
-
-/// The app's own server shares the app user's folders: no `media_root` needed.
-#[tokio::test]
-async fn the_embedded_server_may_add_anywhere() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let auth = Auth::Host { token: server.host_token.clone() };
-    let (mut h, _) = TestClient::join(server.local_addr, auth, "h").await;
-    let m = h.recv_until(is_folders).await;
-    assert!(matches!(m, ServerMsg::MediaFolders { adding: FolderAdding::Anywhere, .. }));
-    server.shutdown().await;
 }

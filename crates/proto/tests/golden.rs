@@ -378,11 +378,3 @@ fn roundtrip_all() {
         assert_eq!(back, msg, "{name}");
     }
 }
-
-#[test]
-fn seek_wire_format() {
-    assert_eq!(
-        encode(&ClientMsg::command_in(RunId(5), 7, Action::Seek { position_ms: 120000 })),
-        r#"{"type":"Command","req_id":7,"run":5,"action":{"kind":"Seek","position_ms":120000}}"#
-    );
-}

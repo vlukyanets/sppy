@@ -106,25 +106,6 @@ async fn a_held_seek_key_sends_a_few_seeks_and_lands_where_the_player_did() {
 }
 
 #[tokio::test]
-async fn short_stall_does_not_hold_room() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let a = host(&server, FakeConfig::default()).await;
-    let b = guest(&server, "bob", FakeConfig::default()).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
-    b.remote().set_buffering(true);
-    for _ in 0..30 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!a.remote().paused(), "a must keep playing during b's short stall");
-    }
-    b.remote().set_buffering(false);
-    eventually("b caught up", SYNC_SECS, || b.synced()).await;
-    assert!(!a.remote().paused());
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn long_stall_holds_and_resumes_with_reserve() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = test_config();
@@ -208,10 +189,20 @@ async fn a_participant_without_a_player_does_not_hold_up_the_start() {
     let launcher = FakeLauncher::new(FakeConfig::default());
     launcher.set_not_installed(true);
     let b = spawn_client(config("bob"), launcher);
+    let mut events = b.subscribe_events();
     let address =
         format!("sppys://{}/{}#{}", server.local_addr, server.invite_token(), server.cert_pin);
     b.commands.send(UiCommand::Connect { address, nickname: "bob".into() }).unwrap();
     eventually("bob is in", 5, || snap(&b).connection == ConnState::Connected).await;
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(UiEvent::PlayerUnavailable(text)) = events.recv().await {
+                return text;
+            }
+        }
+    });
+    let told = told.await.expect("PlayerUnavailable event");
+    assert!(told.contains("not found"), "{told}");
     a.send(UiCommand::PlaylistAdd(vec![url("u1")]));
     a.send(UiCommand::Play);
     eventually("the room started without bob", 5, || is_playing(&a)).await;

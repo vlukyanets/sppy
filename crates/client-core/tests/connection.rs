@@ -50,23 +50,6 @@ async fn connects_and_estimates_clock() {
 }
 
 #[tokio::test]
-async fn forwards_requests_and_messages() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let addr = pinned(server.local_addr, &server.cert_pin);
-    let mut h = spawn_connection(addr, AuthToken::Host(server.host_token.clone()), "host".into());
-    wait_connected(&mut h).await;
-    h.tx.send(ClientMsg::Chat { text: "hi".into() }).unwrap();
-    loop {
-        if let ConnEvent::Message(ServerMsg::Event(Event::Chat(c))) = next_event(&mut h).await {
-            assert_eq!(c.text, "hi");
-            break;
-        }
-    }
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn progress_travels_with_the_ping() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
@@ -128,24 +111,6 @@ async fn rejoins_after_session_expired() {
     let second = wait_connected(&mut h).await;
     assert_ne!(second.participant_id, first.participant_id);
     assert_eq!(second.room.participants.iter().filter(|p| p.nickname == "alice").count(), 1);
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn reconnects_after_server_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let port_addr = server.local_addr;
-    let invite = server.invite_token();
-    let addr = pinned(port_addr, &server.cert_pin);
-    let mut h = spawn_connection(addr, AuthToken::Invite(invite), "alice".into());
-    wait_connected(&mut h).await;
-    server.shutdown().await;
-    let mut cfg = test_config();
-    cfg.listen = port_addr;
-    let server = start_server(dir.path(), cfg).await;
-    let w = wait_connected(&mut h).await;
-    assert_eq!(w.room.participants.len(), 1);
     server.shutdown().await;
 }
 

@@ -191,9 +191,19 @@ fn a_guest_without_rights_changes_nothing() {
     r.command(0, h, ClientMsg::command(1, Action::SetControlMode { mode: ControlMode::HostOnly }));
     let before = (r.playlist().to_vec(), r.playback(), r.state());
     for (i, action) in requests(ItemId(1), g, 5_000).into_iter().enumerate() {
-        let refused = match action.right() {
-            Right::Control => ErrorCode::NotPermitted,
-            Right::Host => ErrorCode::NotHost,
+        use Action::*;
+        // Written out, not asked of `Action::right`: that is what is tested.
+        let refused = match action {
+            SetControlMode { .. }
+            | SetLagPolicy { .. }
+            | SetReadyCheck { .. }
+            | SetCanControl { .. }
+            | Kick { .. }
+            | RotateInvite
+            | RescanLibrary
+            | AddMediaFolder { .. }
+            | RemoveMediaFolder { .. } => ErrorCode::NotHost,
+            _ => ErrorCode::NotPermitted,
         };
         // Far enough apart for the limits not to answer first.
         let effects = r.command(1_000 * i as u64, g, ClientMsg::command(7, action.clone()));

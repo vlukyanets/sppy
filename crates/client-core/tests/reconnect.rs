@@ -52,35 +52,6 @@ async fn streamed_file_keeps_its_url_after_server_restart() {
     server.shutdown().await;
 }
 
-#[tokio::test]
-async fn closed_player_not_reopened_after_reconnect() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start_server(dir.path(), test_config()).await;
-    let proxy = Proxy::start(server.local_addr).await;
-    let a = host(&server, FakeConfig::default()).await;
-    let launcher = sppy_player::fake::FakeLauncher::new(FakeConfig::default());
-    let handle = sppy_client_core::api::spawn_client(config("bob"), launcher.clone());
-    let b = Peer { handle, launcher };
-    b.send(UiCommand::Connect {
-        address: format!("sppys://{}/{}#{}", proxy.addr, server.invite_token(), server.cert_pin),
-        nickname: "bob".into(),
-    });
-    eventually("b connected", 5, || snap(&b.handle).connection == ConnState::Connected).await;
-    add_and_play(&a, &["u1"]).await;
-    eventually("b playing", SYNC_SECS, || b.synced()).await;
-    b.remote().exit(Some(0));
-    eventually("b closed", 3, || !snap(&b.handle).player_open).await;
-    proxy.cut();
-    eventually("b lost the connection", 10, || {
-        matches!(snap(&b.handle).connection, ConnState::Reconnecting { .. })
-    })
-    .await;
-    eventually("b back", 10, || snap(&b.handle).connection == ConnState::Connected).await;
-    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-    assert_eq!(b.launcher.launches(), 1, "a player the user closed stays closed");
-    server.shutdown().await;
-}
-
 /// The server's message of the day greets a join once, not every reconnect.
 #[tokio::test]
 async fn the_message_of_the_day_is_shown_once_per_join() {

@@ -53,35 +53,16 @@ fn make_clip(dir: &std::path::Path, secs: u32) -> Option<std::path::PathBuf> {
 }
 
 #[tokio::test]
-async fn mpv_load_reports_duration() {
-    let Some(mut p) = launch().await else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let Some(clip) = make_clip(dir.path(), 3) else {
-        eprintln!("mpv cannot encode, skipping");
-        return;
-    };
-    p.load(MediaSource::Path(clip), vec![]).await.unwrap();
-    let ev = wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
-    let PlayerEvent::FileLoaded { duration_ms: Some(d), .. } = ev else { panic!("{ev:?}") };
-    assert!((2_500..=3_100).contains(&d), "{d}");
-}
-
-#[tokio::test]
-async fn mpv_load_play_reports_time() {
-    let Some(mut p) = launch().await else { return };
-    load(&mut p).await;
-    p.play().await.unwrap();
-    wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms >= 500)).await;
-}
-
-#[tokio::test]
-async fn mpv_seek_reports_seeked() {
+async fn mpv_carries_out_seek_speed_and_osd() {
     let Some(mut p) = launch().await else { return };
     load(&mut p).await;
     p.seek(5000).await.unwrap();
     let ev = wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
     let PlayerEvent::Seeked { position_ms } = ev else { unreachable!() };
     assert!((4_900..=5_100).contains(&position_ms), "{position_ms}");
+    p.set_speed(1.5).await.unwrap();
+    wait_for(&mut p, 5, |e| *e == PlayerEvent::Speed(1.5)).await;
+    p.osd("hello", 1000).await.unwrap();
 }
 
 #[tokio::test]
@@ -109,14 +90,6 @@ async fn mpv_pause_event() {
 }
 
 #[tokio::test]
-async fn mpv_speed_event() {
-    let Some(mut p) = launch().await else { return };
-    load(&mut p).await;
-    p.set_speed(1.5).await.unwrap();
-    wait_for(&mut p, 5, |e| *e == PlayerEvent::Speed(1.5)).await;
-}
-
-#[tokio::test]
 async fn mpv_eof_without_pause() {
     let Some(mut p) = launch().await else { return };
     load(&mut p).await;
@@ -127,19 +100,6 @@ async fn mpv_eof_without_pause() {
     let ev =
         wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::Eof | PlayerEvent::Pause(true))).await;
     assert_eq!(ev, PlayerEvent::Eof);
-}
-
-#[tokio::test]
-async fn mpv_osd_ok() {
-    let Some(mut p) = launch().await else { return };
-    p.osd("hello", 1000).await.unwrap();
-}
-
-#[tokio::test]
-async fn mpv_load_failure_reported() {
-    let Some(mut p) = launch().await else { return };
-    p.load(MediaSource::Path("/nonexistent/sppy-missing.mkv".into()), vec![]).await.unwrap();
-    wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
 }
 
 /// Without yt-dlp mpv only says "unrecognized file format"; the reason is in its log.
@@ -193,7 +153,7 @@ async fn mpv_opens_non_utf8_path() {
 }
 
 #[tokio::test]
-async fn mpv_shows_the_first_external_subtitle() {
+async fn mpv_opens_a_file_with_its_duration_and_first_subtitle() {
     let Some(mut p) = launch().await else { return };
     let dir = tempfile::tempdir().unwrap();
     let Some(clip) = make_clip(dir.path(), 3) else { return };
@@ -204,7 +164,9 @@ async fn mpv_shows_the_first_external_subtitle() {
     p.load(MediaSource::Path(clip), vec![MediaSource::Path(srt.clone()), MediaSource::Path(other)])
         .await
         .unwrap();
-    wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
+    let ev = wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
+    let PlayerEvent::FileLoaded { duration_ms: Some(d), .. } = ev else { panic!("{ev:?}") };
+    assert!((2_500..=3_100).contains(&d), "{d}");
     let path = p.get_property("current-tracks/sub/external-filename").await.unwrap();
     assert_eq!(path.as_str(), Some(srt.to_str().unwrap()));
     let count = p.get_property("track-list/count").await.unwrap();

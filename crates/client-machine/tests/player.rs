@@ -106,14 +106,6 @@ fn a_player_closed_by_the_user_is_not_reopened_on_reconnect() {
 }
 
 #[test]
-fn a_crash_restarts_the_player() {
-    let mut h = Harness::new();
-    h.joined_with_player(empty_welcome());
-    let effects = h.player(PlayerInput::Gone { code: Some(139) });
-    assert_eq!(launches(&effects), 1);
-}
-
-#[test]
 fn a_second_crash_within_a_minute_closes_it() {
     let mut h = Harness::new();
     h.joined_with_player(empty_welcome());

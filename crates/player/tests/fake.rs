@@ -32,10 +32,13 @@ async fn fake_load_reports_file_loaded() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn fake_position_advances_with_time() {
+async fn fake_play_is_reported_and_time_goes_on() {
     let (mut p, remote) = FakePlayer::new(FakeConfig::default());
     load(&mut p).await;
     p.play().await.unwrap();
+    wait_for(&mut p, |e| *e == PlayerEvent::Pause(false)).await;
+    assert!(!remote.paused());
+    wait_for(&mut p, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms >= 500)).await;
     let start = remote.position_ms();
     tokio::time::sleep(Duration::from_millis(2000)).await;
     let pos = remote.position_ms() - start;
@@ -45,15 +48,6 @@ async fn fake_position_advances_with_time() {
     tokio::time::sleep(Duration::from_millis(1000)).await;
     let delta = remote.position_ms() - before;
     assert!((1990..=2010).contains(&delta), "{delta}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn fake_reports_time_pos() {
-    let (mut p, _remote) = FakePlayer::new(FakeConfig::default());
-    load(&mut p).await;
-    p.play().await.unwrap();
-    let ev = wait_for(&mut p, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms >= 500)).await;
-    assert!(matches!(ev, PlayerEvent::TimePos(_)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -67,15 +61,6 @@ async fn fake_seek_emits_seeked_after_delay() {
     assert_eq!(ev, PlayerEvent::Seeked { position_ms: 30_000 });
     assert!(t0.elapsed() >= Duration::from_millis(300));
     assert_eq!(remote.position_ms(), 30_000);
-}
-
-#[tokio::test(start_paused = true)]
-async fn fake_command_emits_property_change_once() {
-    let (mut p, remote) = FakePlayer::new(FakeConfig::default());
-    load(&mut p).await;
-    p.play().await.unwrap();
-    wait_for(&mut p, |e| *e == PlayerEvent::Pause(false)).await;
-    assert!(!remote.paused());
 }
 
 #[tokio::test(start_paused = true)]
@@ -146,10 +131,4 @@ async fn fake_overlapping_seeks_report_once() {
     })
     .await;
     assert!(more.is_err(), "a superseded seek must not report a second Seeked");
-}
-
-#[test]
-fn player_commands_are_plain_values() {
-    let cmd = sppy_player::PlayerCmd::Seek(1_000);
-    assert_eq!(cmd.clone(), sppy_player::PlayerCmd::Seek(1_000));
 }

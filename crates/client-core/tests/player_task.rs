@@ -25,7 +25,7 @@ async fn next_but_positions(rx: &mut UnboundedReceiver<PlayerTaskEvent>) -> Play
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_command_that_never_answers_is_reported_as_timed_out() {
+async fn a_command_that_never_answers_times_out_and_the_next_ones_run() {
     let (player, remote) = FakePlayer::new(FakeConfig::default());
     let (task, mut rx) = spawn_player_task(player, COMMAND_TIMEOUT);
     remote.hang(true);
@@ -34,15 +34,6 @@ async fn a_command_that_never_answers_is_reported_as_timed_out() {
         PlayerTaskEvent::CommandFailed { cmd: PlayerCmd::Play, timed_out: true, .. } => {}
         other => panic!("{other:?}"),
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn commands_after_a_timeout_still_run() {
-    let (player, remote) = FakePlayer::new(FakeConfig::default());
-    let (task, mut rx) = spawn_player_task(player, COMMAND_TIMEOUT);
-    remote.hang(true);
-    task.send(PlayerCmd::Play);
-    assert!(matches!(next_but_positions(&mut rx).await, PlayerTaskEvent::CommandFailed { .. }));
     remote.hang(false);
     task.send(PlayerCmd::SetSpeed(1.5));
     assert_eq!(next_but_positions(&mut rx).await, PlayerTaskEvent::Event(PlayerEvent::Speed(1.5)));
