@@ -374,25 +374,28 @@ fn walk(
         videos.iter().map(|(name, _, _)| normalize_name(&stem_of(name))).collect();
     // A subtitle belongs to the video whose normalized name it equals or starts with
     // (followed by a separator); the longest such name wins, so `Movie.2019.srt` goes to
-    // `Movie.2019.mkv` rather than to `Movie.mkv` with label "2019".
+    // `Movie.2019.mkv` rather than to `Movie.mkv` with label "2019". Copies of one film
+    // (`Movie.mkv` and `Movie.mp4`) all get it.
     let mut per_video: Vec<Vec<(Option<String>, PathBuf)>> = vec![Vec::new(); videos.len()];
     for sub in subs {
         if let Some(target) = &sub.video {
-            if let Some(vi) = video_stems.iter().position(|v| v == target) {
-                per_video[vi].push((Some(sub.stem.clone()).filter(|s| !s.is_empty()), sub.path));
+            let label = Some(sub.stem).filter(|s| !s.is_empty());
+            for (matched, _) in per_video.iter_mut().zip(&video_stems).filter(|(_, v)| *v == target)
+            {
+                matched.push((label.clone(), sub.path.clone()));
             }
             continue;
         }
         let best = video_stems
             .iter()
-            .enumerate()
-            .filter(|(_, v)| {
+            .filter(|v| {
                 !v.is_empty() && (sub.stem == **v || sub.stem.starts_with(&format!("{v}.")))
             })
-            .max_by_key(|(_, v)| v.len());
-        if let Some((vi, v)) = best {
-            let rest = sub.stem.get(v.len() + 1..).unwrap_or_default().to_owned();
-            per_video[vi].push(((!rest.is_empty()).then_some(rest), sub.path));
+            .max_by_key(|v| v.len());
+        let Some(best) = best else { continue };
+        let label = sub.stem.get(best.len() + 1..).filter(|l| !l.is_empty()).map(str::to_owned);
+        for (matched, _) in per_video.iter_mut().zip(&video_stems).filter(|(_, v)| *v == best) {
+            matched.push((label.clone(), sub.path.clone()));
         }
     }
     for ((name, path, meta), matched) in videos.into_iter().zip(per_video) {
@@ -759,6 +762,23 @@ mod subtitle_match_tests {
         );
         assert_eq!(subs_of(&lib, "Movie.2019"), vec![(None, "Movie.2019.srt".into())]);
         assert_eq!(subs_of(&lib, "Movie"), vec![(Some("en".into()), "Movie.en.srt".into())]);
+    }
+
+    /// Two files of one film (another quality, another container): each has its subtitles,
+    /// also those in a folder named after it.
+    #[test]
+    fn both_copies_of_a_film_get_its_subtitles() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Subs/Film")).unwrap();
+        for f in ["Film.mkv", "Film.mp4", "Film.srt", "Subs/Film/en.srt"] {
+            std::fs::write(dir.path().join(f), b"x").unwrap();
+        }
+        let lib = Library::scan(
+            &LibraryKey::fixed(),
+            &[MediaRoot { name: "M".into(), path: dir.path().to_path_buf() }],
+        );
+        let found: Vec<_> = lib.files().map(|f| f.subtitles.len()).collect();
+        assert_eq!(found, [2, 2]);
     }
 }
 

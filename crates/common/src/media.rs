@@ -6,8 +6,10 @@ use std::path::Path;
 
 use sppy_proto::Fingerprint;
 
-pub const VIDEO_EXTS: &[&str] =
-    &["mkv", "mp4", "avi", "webm", "mov", "m4v", "ts", "wmv", "flv", "mpg", "mpeg", "ogv"];
+pub const VIDEO_EXTS: &[&str] = &[
+    "mkv", "mp4", "avi", "webm", "mov", "m4v", "ts", "m2ts", "mts", "wmv", "flv", "mpg", "mpeg",
+    "ogv",
+];
 pub const SUB_EXTS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx"];
 
 /// Bytes hashed from each end of the file.
@@ -67,6 +69,8 @@ mod tests {
     #[test]
     fn extension_checks() {
         assert!(is_video(std::path::Path::new("a/Movie.MKV")));
+        assert!(is_video(std::path::Path::new("a/00001.m2ts")));
+        assert!(is_video(std::path::Path::new("a/00001.MTS")));
         assert!(!is_video(std::path::Path::new("a/Movie.srt")));
         assert!(is_subtitle(std::path::Path::new("Movie.en.ass")));
         assert!(!is_video(std::path::Path::new("noext")));

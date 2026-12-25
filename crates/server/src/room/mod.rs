@@ -112,6 +112,9 @@ struct Member {
     disconnected_at: Option<u64>,
     chat_rate: TokenBucket,
     change_rate: TokenBucket,
+    /// Of the link and the folders: each writes a file. Apart from the playlist's, so that a
+    /// host who has just cleared it can still change the link.
+    server_change_rate: TokenBucket,
     playback_rate: TokenBucket,
     report_rate: TokenBucket,
     /// The last report over the limit: applied once the limit allows.

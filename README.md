@@ -1,310 +1,177 @@
 # sppy
 
-Synchronized video watching for small groups — a Syncplay alternative written in Rust.
+Watch videos together, in sync: a Syncplay alternative for small groups, written in Rust.
 
-A server keeps the authoritative playback state; every participant runs their own
-player (mpv or VLC) that sppy keeps in sync. Media comes from the server's library
-(streamed or preloaded into a local cache), from a matching copy on the participant's
-own disk, or from any URL the player can open.
+A server keeps the playback state; everyone runs their own player (mpv or VLC), which sppy
+keeps in sync. Videos come from the server's library, from a matching copy on your own disk,
+or from any link the player can open.
 
-Status: early development. Works with mpv and VLC 3 on Linux and Windows; participants
-in one room may use different players. Everyone in a room needs a version of sppy with the
-same protocol; the app tells you when they differ.
+Status: early development. Works on Linux and Windows. Participants in one room may use
+different players, but need versions of sppy with the same protocol; the app says when they
+differ.
+
+- [Install](#install)
+- [Host from the app](#quick-start-host-from-the-app)
+- [Headless server](#headless-server)
+- [Encryption](#encryption)
+- [Keeping in sync](#keeping-in-sync)
+- [How it works](#how-it-works)
+- [Delivery modes](#delivery-modes), [subtitles](#subtitles), [privacy](#privacy), [license](#license)
 
 ## Install
 
-sppy needs three things on every participant's computer: the sppy app, a video player
-that sppy drives (mpv or VLC), and yt-dlp if you want to watch links from YouTube and
-other sites.
+You need sppy, a player (mpv or VLC), and yt-dlp for links to video sites.
 
 ### 1. The app
 
-**Windows.** From [Releases](https://github.com/vlukyanets/sppy/releases) download
-`sppy-…-windows-x86_64.msi` and run it. It installs for your account only, needs no
-administrator rights, adds sppy to the Start menu and updates an older install; remove
-sppy in *Settings → Apps*. Or take `sppy-…-windows-x86_64.zip` and unpack it anywhere.
+**Windows.** Run `sppy-…-windows-x86_64.msi` from
+[Releases](https://github.com/vlukyanets/sppy/releases). It installs for your account only,
+without administrator rights, and updates an older install. Or unpack
+`sppy-…-windows-x86_64.zip` anywhere. sppy is not code-signed, so Windows may show *Windows
+protected your PC*: click **More info**, check the file name, then **Run anyway**.
 
-sppy is not signed with a code signing certificate, so for a file downloaded with a
-browser Windows may show *Windows protected your PC* (SmartScreen) with an unknown
-publisher. Click **More info**, check that the file is `sppy-…-windows-x86_64.msi` (or
-`sppy.exe`), then **Run anyway**. Windows asks only on the first run of each downloaded
-file. To make sure the file is the one from Releases, compare its checksum (below).
+**Linux.** On Arch Linux: `paru -S sppy` (AUR). Elsewhere unpack
+`sppy-…-linux-x86_64.tar.gz` from [Releases](https://github.com/vlukyanets/sppy/releases)
+and run `sppy`.
 
-**Linux.** On Arch Linux and its derivatives sppy is in the AUR: `paru -S sppy` (or any
-other AUR helper). Elsewhere download `sppy-…-linux-x86_64.tar.gz` from
-[Releases](https://github.com/vlukyanets/sppy/releases), unpack it and run `sppy`.
-
-The window is drawn with OpenGL on Linux (any Mesa or vendor driver) and with Direct3D 12
-or Vulkan on Windows; nothing else is needed for it. The app can host a room by itself:
-the server is needed only for an always-on machine (see [Headless server](#headless-server)).
-
-To check a download: `sha256sum -c SHA256SUMS --ignore-missing` (Linux) or
-`Get-FileHash <file>` in PowerShell, compared with the line in `SHA256SUMS`.
+To check a download: `sha256sum -c SHA256SUMS --ignore-missing`, or `Get-FileHash <file>` in
+PowerShell compared with the line in `SHA256SUMS`.
 
 ### 2. A player
-
-sppy does not play video itself: it starts a player and keeps it in sync. Choose one in
-⚙ Settings → *Player*. Participants in one room may use different players.
 
 | | Windows | Linux |
 |---|---|---|
 | [mpv](https://mpv.io) (default) | `winget install mpv` | `mpv` from your distribution |
 | [VLC](https://www.videolan.org/vlc/) 3 | the regular installer | `vlc` from your distribution |
 
-sppy looks for `mpv` in `PATH` and for VLC also in `Program Files`. If yours is somewhere
-else, enter the full path to `mpv.exe` / `vlc.exe` (or `mpv` / `vlc`) in Settings → *Player*,
-right under the player choice. Each player keeps its own path and extra arguments.
+Choose one in ⚙ Settings → *Player*. If sppy does not find it, enter its full path there.
 
-### 3. yt-dlp, for links from YouTube and other sites
+### 3. yt-dlp, for links to video sites
 
-Files from the library and from your own disk play without it. A link to a page on a
-video site (YouTube, Vimeo, Twitch and others) needs [yt-dlp](https://github.com/yt-dlp/yt-dlp),
-whichever player you use: it finds the video behind the page.
+Links to pages of YouTube, Vimeo, Twitch and others need
+[yt-dlp](https://github.com/yt-dlp/yt-dlp), with either player; files play without it.
 
-- **Windows:** `winget install yt-dlp.yt-dlp`, then **restart sppy**: programs started
-  before the install do not see it yet. mpv also finds `yt-dlp.exe` put next to `mpv.exe`.
-- **Arch Linux:** `sudo pacman -S yt-dlp` (it brings the JavaScript runtime that YouTube
-  needs along with it).
-- **Other Linux:** yt-dlp from your distribution, if it is recent; otherwise the
-  standalone build from its releases page, somewhere in `PATH`.
+- **Windows:** `winget install yt-dlp.yt-dlp`, then restart sppy.
+- **Arch Linux:** `sudo pacman -S yt-dlp`.
+- **Other Linux:** your distribution's package if it is recent, else the standalone build
+  from its releases page, in `PATH`.
 
-Video sites change often, and an old yt-dlp stops working with them: keep it updated
-(`winget upgrade yt-dlp.yt-dlp`, or your package manager). For YouTube, yt-dlp also needs a
-JavaScript runtime; if it says so in its error, install [Deno](https://deno.com)
-(`winget install DenoLand.Deno` on Windows).
+Keep it updated: sites change often. For YouTube it also needs a JavaScript runtime such as
+[Deno](https://deno.com) (`winget install DenoLand.Deno`; on Arch it comes with the package).
+⚙ Settings → *yt-dlp* has its path, the best quality to pick and more options, e.g.
+`--cookies-from-browser firefox` for videos that need you signed in.
 
-⚙ Settings → *yt-dlp* has its settings, for either player: the path to yt-dlp if it is not
-found by itself, the best quality to pick (*Up to 1080p*, *720p* or *480p* for a slow
-connection or computer) and more yt-dlp options in their long form, e.g.
-`--cookies-from-browser firefox` for videos that need you signed in. yt-dlp also reads its
-own config file (`~/.config/yt-dlp/config`, `%APPDATA%\yt-dlp\config.txt` on Windows).
+### If a video does not open
 
-### 4. Check it
+- *mpv / VLC / yt-dlp not found*: install it, or set its path in ⚙ Settings.
+- *The player could not open the media: yt-dlp: …*: yt-dlp's own reason follows; most often
+  it is too old. `yt-dlp <the link>` in a terminal shows more.
+- *VLC could not open the media in 30 s*: the link's or the host's server does not answer.
+- The player crashed or stopped answering: sppy starts it again. If that happens twice within
+  a minute it stays closed until you click **Open player**.
 
-`sppy --version` prints the version (`sppy --help` the options). Run sppy, click
-**Become host**, add a YouTube link to the playlist and press **Play**. The player window
-opens and the video starts. If not:
+### Updates
 
-- *mpv not found* (or *VLC not found*): install the player, or enter its path in
-  ⚙ Settings → *Player*.
-- *yt-dlp is not installed or not found*: install it (step 3), or set its path in
-  ⚙ Settings → *yt-dlp*.
-- *The player could not open the media: yt-dlp: …* on a link: yt-dlp's own reason
-  follows; often it is too old (`yt-dlp -U`, or update it with your package manager). Run
-  `yt-dlp <the link>` in a terminal to see more.
-- *VLC could not open the media in 30 s*: VLC was still opening it (a server that takes
-  the connection and never answers). Check that the link or the host's server works.
-- The player crashed, or stopped answering for 5 s: sppy closes it, starts it again and
-  opens the item where the room is. If that happens again within a minute, the player
-  stays closed: **Open player** starts it.
+Only an install made by the Windows installer updates itself: ⚙ Settings → *Updates* →
+**Check now**, then **Install and restart** (the download is checked against `SHA256SUMS`).
+*Check for updates when sppy starts* is off by default. Everything else is updated the way it
+was installed. Update together with your friends: different protocol versions cannot join.
 
-**Updates.** Installed with the Windows installer, sppy updates itself: ⚙ Settings →
-*Updates* → **Check now** asks GitHub whether a newer sppy is out; tick *Check for updates
-when sppy starts* to have it asked at every start (off by default). Only the app's
-version is sent. **Install and restart** downloads the new installer, checks it against
-the release's `SHA256SUMS`, closes sppy, installs it and starts the new version. Anywhere
-else (the AUR, an unpacked archive, a build from source) sppy does not look for updates:
-update it the way you installed it. Update before your friends do (or together): a
-different protocol version cannot join. When a server refuses sppy as too old, the app
-says so and offers the update right there (**Check for updates**, then **Install and
-restart**; elsewhere a link to the release). A server that is older than the app asks
-for the host to update it.
+### VLC compared with mpv
 
-### VLC
-
-Like Syncplay, sppy controls VLC through a small Lua interface module: it puts `sppy.lua`
-into VLC's Lua folder (`~/.local/share/vlc/lua/intf` on Linux,
-`%APPDATA%\vlc\lua\intf` on Windows) and starts VLC with it. The module talks to sppy
-over a local connection only. Compared with mpv:
-
-- Web links go through yt-dlp first, as with mpv (video and audio that a site serves
-  separately are played together). Without yt-dlp, VLC tries its own scripts, which know
-  fewer sites.
-- VLC cannot tell how much it has buffered ahead, so a streamed item counts as ready as
-  soon as VLC has opened it.
-- At the end of an item VLC's window goes black instead of keeping the last frame.
+sppy controls VLC through a small module, `sppy.lua`, which it puts into VLC's Lua folder
+(`~/.local/share/vlc/lua/intf`, `%APPDATA%\vlc\lua\intf` on Windows). VLC cannot tell how much
+it has buffered, so a streamed item counts as ready once it is open, and at the end of an
+item its window goes black instead of keeping the last frame.
 
 ### Build from source
 
 ```sh
-cargo fetch --locked
-cargo build --profile dist -p sppy-app -p sppy-server-cli
+cargo fetch --locked       # the build collects the libraries' licenses offline
+cargo build --profile dist -p sppy-app -p sppy-server-cli   # into target/dist
 ```
-
-builds both programs into `target/dist` (`--release` builds faster but bigger). The
-fetch comes first: the build collects the license texts of every library offline, from
-packages already downloaded.
 
 ## Quick start: host from the app
 
-1. Run `sppy`, enter a nickname, open ⚙ Settings → *My media folders* and add a folder.
-   Save, then click **Become host**. While you host, your media folders are the library
-   everyone picks from, and you play them straight from your disk. Only you choose them,
-   in your Settings: nobody can share other folders of your computer from their app.
-   Links in them that lead to other places are left out, unless `client.toml` has
+1. Enter a nickname, add a folder in ⚙ Settings → *My media folders*, Save, and click
+   **Become host**. Your folders are now the library everyone picks from. Only you can
+   change them. Links in them that lead elsewhere are left out, unless `client.toml` has
    `allow_outside_links = true` under `[host]`.
-2. Click **Copy invite link** and send it to your friends (`sppys://host:8740/<token>#<pin>`, encrypted: see [Encryption](#encryption)).
-   The list next to it picks the address in the link: one of this computer's
-   addresses (LAN, VPN such as Tailscale) or the *Public address* from Settings.
-3. Friends paste the link into **Invite link**, enter a nickname and click **Connect**.
-   With ⚙ Settings → *Invite links* → **Register this app for sppys:// links**
-   (Linux, Windows), clicking such a link in a browser or messenger opens sppy with the
-   link filled in; if sppy is already open, the link goes to that window. It never joins
-   by itself.
-4. Add files from **Library** (or a URL) and press **Play**. Pause and seek either in the
-   window or directly in the player — everyone follows. Someone clicked the wrong spot?
-   For 30 s after a jump, **Back to 12:34** under the transport takes the room back.
-5. To remove someone, the host opens ⋯ next to their name in *Participants* → **Remove
-   from the room…**. What they were downloading or streaming stops too. They can come back with the invite link they have, unless *Also change the invite link* is
-   ticked: then everyone still in the room stays, and newcomers need the new link.
-6. **Stop hosting** (top right) leaves the room and stops the server; if others are still
-   in the room, the app asks first.
+2. Pick the address others can reach you at (LAN, a VPN such as Tailscale, or your *Public
+   address*) and send them the link from **Copy invite link**.
+3. Friends paste it into **Invite link**, enter a nickname and click **Connect** (**Cancel**,
+   or **Disconnect** after a few seconds, gives up while the address does not answer).
+   ⚙ Settings → *Invite links* can make sppy open such links when they are clicked; it never
+   joins by itself.
+4. Add files from **Library**, or a link, and press **Play**. Pause and seek in the window or
+   in the player: everyone follows. For 30 s after a jump, **Back to …** undoes it.
+5. To remove someone: ⋯ next to their name → **Remove from the room…**. Tick *Also change the
+   invite link*, or they can come back with the one they have.
+6. **Stop hosting** leaves the room and stops the server.
 
-When you leave the room or are removed from it, or the last item is taken off the
-playlist, your player pauses where it is; its window stays open. It pauses as well
-while the next item is still being downloaded. With *Catching up* set to leave your player
-alone it plays on.
+**The playlist.** When an item ends, the next one starts. An item nobody can open, or a file
+that is gone, is skipped. What comes in place of a skipped or removed item plays only if the
+room was playing; otherwise it waits for **Play**. Items played to the end get a ✓.
+**Repeat all**, **Repeat one** and **Shuffle** are above the playlist.
 
-When an episode ends the room moves on to the next one by itself. For library files the
-server knows their length (read from MKV, WebM, MP4, MOV and AVI headers, or from the
-timestamps of MPEG-TS/M2TS files), so this happens
-even if nobody has a player open; the next one then waits for someone to open theirs. For links and other formats the room moves on once every
-participant's player has reached the end. An item that no player in the room can open is
-skipped, and so is a file that is gone. If only files that are gone are left after the end of
-an item, the room pauses there. A library file that has begun to play is never skipped: if
-every player loses it, the room stays on it, as when everyone closes the player. Choosing a
-file that is gone by hand changes nothing.
+**Links.** Those to well-known video sites (YouTube, Vimeo, Twitch and a few others) play right
+away. For any other site added by someone else the app asks first, as your player would
+connect to it: **Play**, **Always allow** or **Skip**. Only plain `http` and `https` links are
+opened.
 
-An item played to its end gets a ✓ (hover over an item to set or clear it by hand). Above
-the playlist, **Repeat all** starts again from the first item after the last one (passing over what
-cannot be opened, once round at most), **Repeat
-one** plays the same item again, and **Shuffle** puts the items after the current one in a
-random order. The marks and the repeat mode survive a server restart.
-
-A link someone else added plays right away if it leads to a well-known video site
-(YouTube, Vimeo, Twitch, Dailymotion, Rutube, VK Video, Bilibili, SoundCloud). For any
-other site the app asks first, since your player would connect to it: **Play** once,
-**Always allow** the site (listed in Settings, where ✕ takes it back), or **Skip** and let
-the room go on without you. Only plain `http` and `https` links are ever opened: the server
-refuses links with spaces, backslashes or a user name in them (`https://youtube.com\@other.site`),
-which a player could read as a link to another site than the one asked about.
+**Your player** pauses, and stays open, when you leave or are removed, when the playlist
+becomes empty, and while the next item is being downloaded.
 
 ## Headless server
+
+For a machine that is always on. In Windows, `sppy-server-…-windows-x86_64.msi` installs it
+for your account, on your `PATH` and in the Start menu; it does not start with Windows.
 
 ```sh
 sppy-server                       # runs and prints the invite and host links
 sppy-server print-tokens          # prints the links without running the server
+sppy-server rotate-invite         # a new invite link; also rotate-host-token, rotate-cert
 ```
 
+The **host link** makes whoever opens it the host, who controls the room and the shared
+folders: keep it private. Give the **invite link** to everyone else.
+
+The config is optional:
+
 ```toml
-# ~/.config/sppy/server.toml
-listen = "0.0.0.0:8740"
-public_address = "mybox.tailnet.ts.net:8740"   # optional, for invite links
-max_participants = 8
-resume_grace_secs = 60
-stall_hold_secs = 10        # 0 = never pause the room for a buffering participant
-resume_buffer_secs = 10
-motd = "Movie night on Fridays at 9"   # optional, shown in the chat of everyone who joins
-
-# The host can add and remove folders from the app (Settings → Server folders);
-# they are saved into this file. Folders can be added only inside media_root, and
-# none without it. Set allow_remote_media_changes to false to allow changes only here.
-# media_root = "/srv/media"
-# allow_remote_media_changes = true
-
-# Symbolic links that lead out of the shared folders are left out (the log names them);
-# this shares what they lead to as well.
-# allow_outside_links = true
+# ~/.config/sppy/server.toml   (%APPDATA%\sppy\config\server.toml on Windows)
+public_address = "mybox.example.org:8740"   # put into the links
+# Lets the host add folders inside this one from the app (Settings → Server folders).
+media_root = "/srv/media"
 
 [[media]]
 name = "Movies"
 path = "/srv/media/movies"
 ```
 
-The config is optional: without it the server listens on port 8740 with the defaults
-above. [server.toml.example](examples/server.toml.example) lists every setting with its default and
-what it does. The first start creates the tokens; every start prints the links to join.
-
-Invite link: `sppys://mybox.tailnet.ts.net:8740/<invite token>#<pin>`, encrypted with the
-server's own certificate (see [Encryption](#encryption)). Connecting with the host link
-instead (the host token in place of the invite token) makes you the host: you control the
-room and manage the shared folders in ⚙ Settings → *Server folders*. Keep that link private. Other commands: `rotate-invite`, `rotate-host-token`,
-`rotate-cert` (see [Encryption](#encryption)).
-State (tokens, the certificate, playlist, position) lives in `~/.local/share/sppy/server/`.
-
-### On Windows
-
-From [Releases](https://github.com/vlukyanets/sppy/releases) download
-`sppy-server-…-windows-x86_64.msi` and run it. Like the app's installer it installs for
-your account only and needs no administrator rights. It puts `sppy-server` on your PATH
-(open a new terminal to use it) and adds *sppy server* to the Start menu, which runs the
-server in a console that stays open, so the links and any error can be read. It does not
-start the server with Windows. A newer MSI updates the install; remove it in *Settings →
-Apps*. The config is `%APPDATA%\sppy\config\server.toml`, the state is in
-`%APPDATA%\sppy\data\server`.
+[server.toml.example](examples/server.toml.example) lists every setting with its default.
+Tokens, the certificate, the playlist and the position are kept in
+`~/.local/share/sppy/server/` (`%APPDATA%\sppy\data\server` on Windows).
 
 ### Several rooms
 
-One server can hold several rooms, each with its own links, people, playlist and position;
-all of them share the media folders. The first one is the main room; add others with:
+Each room has its own links, people and playlist; all share the media folders.
 
 ```sh
-sppy-server room add movies       # prints the room's invite and host links
-sppy-server room list             # every other room with its links
+sppy-server room add movies       # prints the room's links
+sppy-server room list
 sppy-server room remove movies    # its links stop working, its playlist is gone
-sppy-server print-tokens --room movies   # also rotate-invite / rotate-host-token --room
+sppy-server print-tokens --room movies   # also rotate-invite, rotate-host-token
 ```
 
-A running server takes these commands up at once: it opens a new room as soon as someone
-uses its link, closes a removed one (everyone in it is disconnected), and after
-`rotate-invite` or `rotate-host-token` the new link works and the old one no longer lets
-anyone in (those already in the room stay). Only `rotate-cert` needs a restart. The host of a room controls that room; only the main room's
-host link changes the server's media folders (⚙ Settings → *Server folders*). The app
-shows the room's name at the top. *Become host* in the app always has one room.
-
-Built-in limits keep one participant from spoiling the room for the others:
-
-- the playlist holds up to 1000 items, and up to 1 MiB of links and titles (a thousand
-  ordinary links fit; a thousand of the longest allowed do not);
-- a participant's player can lengthen an item once (the room takes the longest length
-  reported);
-- the title and length of a link are taken only from the players of those who may control
-  the room: until one of them has opened it, the link shows as its address;
-- chat allows a burst of 10 messages, then one a second;
-- playlist changes and *Don't wait* allow a burst of 20, then about three a second ("Too
-  many changes at once"); so do the reports a player makes of itself and Ready, of which
-  the last one always counts, only a little later;
-- play, pause, seek, speed changes and *Start without them* allow a burst of 10, then five a second, since each
-  one moves every player in the room (a seek key held down in the player sends the room
-  its latest position four times a second);
-- a participant may come back after a lost connection 10 times at once, then every two
-  seconds, and 20 guests may join a room at once, then one a second (the app tries again
-  by itself): each gets the playlist and the library whole;
-- texts players report (a failure, a link's title) are cut to 200 characters;
-- a nickname or a chat message is one line without invisible characters, so that nobody
-  can pass for someone else;
-- a connection that floods the server with messages or stops reading is dropped;
-- a client that sends what the server cannot read is disconnected (and logged), and after
-  three times in a minute loses its place in the room;
-- connections that have not shown a token yet (a TLS handshake, a WebSocket before it
-  joins, a request for media without a valid token) may be 128 at once, 32 from one
-  address (fewer if `max_connections_per_ip` is lower, any number with 0); when there
-  are 128, the oldest of them is closed to let a new one in, so strangers from many
-  addresses cannot keep out someone with a link;
-- once a connection has shown a token it is counted apart: one address may have 64 such
-  connections (`max_connections_per_ip`), the server 512 in all; one past those limits
-  still works, but counts as one that has not shown a token and may be closed like one;
-  a request's headers must arrive within 10 seconds;
-- an IPv6 address counts as its /64 for every per-address limit.
-
-The app does not trust the server's files either: it follows no redirects of theirs and
-refuses a playlist or other text in place of a video, so a host cannot have your player
-connect to somewhere else.
+A running server takes these up at once; only `rotate-cert` needs a restart. New links do not
+disconnect those already in the room. Only the host of the main room, the one without a name,
+changes the shared folders. A room whose files cannot be read is named in the log and in
+`room list`; the others open without it.
 
 ### As a service (systemd)
 
-[contrib/systemd](contrib/systemd) has a unit that runs the server at boot as user
-`sppy`, with its config and state in `/var/lib/sppy-server`:
+[contrib/systemd](contrib/systemd) has a unit that runs `/usr/bin/sppy-server` as user `sppy`:
 
 ```sh
 sudo install -Dm644 contrib/systemd/sppy-server.sysusers /etc/sysusers.d/sppy-server.conf
@@ -314,12 +181,9 @@ sudo systemctl enable --now sppy-server
 journalctl -u sppy-server -b       # the invite and host links
 ```
 
-The unit expects the server at `/usr/bin/sppy-server`; change `ExecStart` if it is
-elsewhere. The config is `/var/lib/sppy-server/server.toml` (start from
-[server.toml.example](examples/server.toml.example), then `sudo systemctl restart sppy-server`). The
-user `sppy` must be able to read the media folders: `/srv/media` with the usual
-permissions works, a home folder usually needs `setfacl -R -m u:sppy:rX <folder>`.
-Commands such as `room add` run as that user, with the same paths:
+The config is `/var/lib/sppy-server/server.toml`. The user `sppy` must be able to read the
+media folders (for a home folder: `setfacl -R -m u:sppy:rX <folder>`). Other commands run as
+that user, with the same paths:
 
 ```sh
 sudo -u sppy sppy-server --config /var/lib/sppy-server/server.toml \
@@ -331,57 +195,50 @@ sudo -u sppy sppy-server --config /var/lib/sppy-server/server.toml \
 ```sh
 mkdir sppy                                    # server.toml and data/ go here
 docker run -d --name sppy --restart unless-stopped --user "$(id -u):$(id -g)" \
-  -p 8740:8740 -v ./sppy:/sppy -v /srv/media:/media:ro ghcr.io/vlukyanets/sppy-server:0.5
+  -p 8740:8740 -v ./sppy:/sppy -v /srv/media:/media:ro ghcr.io/vlukyanets/sppy-server:latest
 docker logs sppy                              # the invite and host links
 ```
 
-The image is published with every release: `:0.5.0` for an exact version, `:0.5` for the
-latest 0.5.x, `:latest` for the latest release. To build it yourself instead:
-`docker build -f sppy-server.Dockerfile -t sppy-server .` and run `sppy-server` in place
-of the `ghcr.io/…` name.
+- Set `public_address` in `sppy/server.toml`: the container does not know its outside address.
+  Media folders are listed by their path inside, e.g. `/media/movies`.
+- Tags: `:X.Y.Z`, `:X.Y` and `:latest`. To build it yourself:
+  `docker build -f sppy-server.Dockerfile -t sppy-server .`
+- Rootless Podman: `--userns=keep-id` instead of `--user`. With SELinux add `:Z` to the
+  `./sppy` volume and `:ro,z` to the media.
+- Without `--user` it runs as user 10001, which suits a named volume (`-v sppy:/sppy`).
 
-The server in the image runs as user 10001, which cannot write to a folder of yours:
-`--user "$(id -u):$(id -g)"` runs it as you, so it writes `./sppy` and reads your media.
-Rootless Podman maps users differently: there use `--userns=keep-id` instead of `--user`
-(with the same `--user`, Podman's user would not be you on the host and could not write
-`./sppy`). With SELinux (Fedora and the like), add `:Z` to the `./sppy` volume and `:ro,z`
-to the media.
+### Limits
 
-Inside the container the config is `/sppy/server.toml` and the state is `/sppy/data/`.
-Media folders are listed by their path inside the container (`path = "/media/movies"`,
-`media_root = "/media"`). The container does not know the address others reach it at:
-set `public_address` in `server.toml` (then `docker restart sppy`), or the printed links
-carry the container's own address. `docker stop` stops the server cleanly; the playlist
-and position stay in `/sppy/data/`. Without `--user`, the server runs as user 10001, which
-suits a named volume (`-v sppy:/sppy`).
+Limits keep one participant, or a stranger, from spoiling the room for the others: on the rate
+of messages, chat, playlist and playback changes and joins, on the size of the playlist (1000
+items, 1 MiB) and on open connections (`max_connections_per_ip`, 64 by default, and 512 in
+all). Nicknames and chat cannot have invisible characters, so nobody passes for someone else.
+The app does not trust the server either: it follows none of its redirects and refuses a
+playlist in place of a video.
 
 ## Encryption
 
-Invite links are encrypted: `sppys://host:8740/<token>#<pin>`. The server (the
-app's own while hosting, or `sppy-server`) makes a certificate of its own on the first
-start and keeps it with its tokens; the part after `#` pins it. The app checks the
-server's certificate against the link, so no domain, certificate authority or proxy is
-needed, and nobody between you and the server can read the token, the chat or the video,
-or pass for the server. A link pinning another certificate does not connect: the app
-says so. The player gets the video from the app (over `127.0.0.1`), which fetches it over
-the encrypted connection. The addresses the player sees carry no token: the app adds it to
-its own requests, so player titles, histories and logs, and a proxy's access log, never
-show it.
+Every connection is encrypted. A link is `sppys://host:8740/<token>#<pin>`: the server makes
+its own certificate, and the part after `#` pins it. So no domain or certificate authority is
+needed, and nobody in between can read the traffic or pass for the server. The player gets the
+video from the app over `127.0.0.1`, and never sees the token.
 
-If the server's key may have leaked (its data folder was copied, say), `sppy-server
-rotate-cert` makes a new certificate and prints the new links; restart the server, then
-hand them out: links with the old pin no longer connect. The tokens stay the same.
-
-Every connection is encrypted: the servers take nothing else, and the app opens only
-`sppys://` links. The plain `sppy://` links of sppy before 0.7.0 no longer work: ask the
-host for a new link.
+If the server's key may have leaked, run `sppy-server rotate-cert`, restart the server and
+hand out the new links. Links that start with `sppy://` (before 0.7.0) no longer work.
 
 ### Behind a TLS proxy
 
-A proxy with a real certificate (a domain of your own) works too: links then look like
-`sppys://watch.example.org:443/<token>`, checked the usual way, without a pin.
+A proxy with a real certificate works too. The links then have no pin:
+`sppys://watch.example.org:443/<token>` (write the port out: the default is 8740). In
+`server.toml`:
 
-With [Caddy](https://caddyserver.com), which gets the certificate by itself:
+```toml
+listen = "127.0.0.1:8740"    # only the proxy reaches it
+public_address = "sppys://watch.example.org:443"
+max_connections_per_ip = 0   # everyone comes from the proxy's address
+```
+
+[Caddy](https://caddyserver.com):
 
 ```
 watch.example.org {
@@ -393,7 +250,7 @@ watch.example.org {
 }
 ```
 
-With nginx (WebSocket upgrade, and no buffering for video):
+nginx:
 
 ```nginx
 location / {
@@ -406,103 +263,52 @@ location / {
 }
 ```
 
-The proxy reaches the server over TLS as well. It does not check the server's own
-certificate (`tls_insecure_skip_verify`; nginx does not check by default), which is safe
-while both are on the same machine. In `server.toml` listen only locally, so that nobody
-bypasses the proxy, and put the
-`sppys://` address into the invite links (with the scheme written out, they carry no pin):
-
-```toml
-listen = "127.0.0.1:8740"
-public_address = "sppys://watch.example.org:443"
-max_connections_per_ip = 0   # everyone comes from the proxy's address
-```
-
-Links then look like `sppys://watch.example.org:443/<token>`. The port has to be written
-out: without one, sppy uses 8740.
+Neither checks the server's own certificate, which is safe while both are on one machine.
 
 ## Keeping in sync
 
-The server keeps the room's position; each player follows it. Drifts under 100 ms are left
-alone while the room plays. When it pauses, everyone's picture is brought to the frame the
-pause was made on: a player more than 40 ms away jumps there once (*Pause band*).
-⚙ Settings → *Catching up* picks how your player gets back when it drifts further:
+The server keeps the room's position and each player follows it. ⚙ Settings → *Catching up*
+picks how yours gets back when it is more than 100 ms (*Dead band*) off:
 
-- **Speed up or slow down** (default) — a few percent faster or slower until it is back
-  (the pitch stays); a jump only when it is more than 1.5 s off.
-- **Jump** — no change of tempo; the player jumps to the room once it is half a second off
-  (`jump_threshold_ms` in `client.toml`). Players that cannot change speed
-  always do this.
-- **Leave my player alone** — sppy opens the items but does not play, pause or move your
-  player, and what you do in it does not reach the room.
+- **Speed up or slow down** (default): by a few percent; it jumps only when more than 1.5 s off.
+- **Jump**: no change of tempo; it jumps once half a second off.
+- **Leave my player alone**: sppy opens the items but does not play, pause or move your player,
+  and what you do in it does not reach the room.
 
-Of the thresholds only *Dead band* is in ⚙ Settings → *Sync*; the others are set in
-`client.toml` (`[advanced]`). Values there that are out of
-their limits or contradict each other are set back to their defaults on start, and the app
-says which. Settings it does not know (a typo, a name from an older version) are ignored and
-named in the log: `unknown setting player.path ignored`. If the file cannot be read at all
-(one value of the wrong kind is enough), sppy says so, starts with the default settings and
-keeps your file as `client.toml.bad` beside it. Every setting, with its default
-and what it does, is in [client.toml.example](examples/client.toml.example).
+**My offset** (⚙ Settings → *Sync*) keeps your player that many ms ahead of the room, or behind
+it when negative: for a copy with a shorter intro (`-5000` for 5 s) or a screen that shows
+everything late. Nobody else is affected.
 
-**Reset to defaults** at the bottom of ⚙ Settings puts the player, yt-dlp, sync, downloads
-and the hosting address back the way they were after installing, and saves. Your name, saved
-servers, media folders, trusted sites and invite addresses stay.
+**Bluetooth headphones** put your player about 250 ms behind after every start and jump, and it
+spends some seconds catching up. To let it be, raise *Dead band* to 300–400 ms.
 
-**My offset** (⚙ Settings → *Sync*) keeps your player that far ahead of the room, or
-behind it when negative; nobody else is shifted, and what you do in your player reaches
-the room without it, so pausing or seeking still takes everyone to the same moment. If
-your copy's intro is 5 s shorter than everyone else's, `-5000` lines up the rest of the
-episode; your player then waits at the start of each item until the room is 5 s in. If
-your screen shows picture and sound late, e.g. a TV with its own delay, a few hundred ms
-ahead puts you level with the others.
+Every other setting is in `client.toml`: see
+[client.toml.example](examples/client.toml.example). If the file cannot be read, sppy starts
+with the defaults and keeps yours as `client.toml.bad`. **Reset to defaults** in ⚙ Settings
+keeps your name, servers, media folders, trusted sites and invite addresses.
 
-**Bluetooth headphones.** Sound reaches Bluetooth headphones about a quarter of a second
-late, and the player holds the picture back by as much so that the two match. After every
-start and every jump your player is then about 250 ms behind the room, shows a drift of
-−250 ms or so next to your name and spends the next 10–15 seconds catching up. To let it
-be, raise *Dead band* in ⚙ Settings → *Sync* to 300–400 ms: you stay
-about a quarter of a second behind the others, which is hard to notice, and the player
-no longer changes speed at the start of each item. *Dead band* goes up to 5000 ms; past
-the jump threshold (500 ms) or the seek threshold (1500 ms), the player jumps only once it
-is further off than the dead band. An offset does not help here: once the player has caught
-up, picture and sound are already level with the room.
+### When someone falls behind
 
-The host decides what the room does when someone's player falls behind while it plays
-(*Room* → *If someone lags*, under the participants). Joining late is not lagging: whoever
-joins jumps straight to where the room is.
+The host picks in *Room* → *If someone lags*:
 
-- **They catch up** (default) — the room plays on; the one behind speeds up a little or
-  jumps ahead.
-- **Room waits** — when someone falls more than a second behind, the room goes back
-  to them and the others slow down or jump back, as in Syncplay. It goes back by at most
-  5 s at a time and at most every 5 s, and not for someone a minute or more behind
-  (that player jumps), so that nobody can rewind the room at will by claiming a lag. Someone buffering does not
-  pull the room back; after `stall_hold_secs` the room pauses for them as usual.
+- **They catch up** (default): the room plays on.
+- **Room waits**: the room goes back to whoever is more than a second behind, by at most 5 s
+  at a time, as in Syncplay.
 
-A new item starts as soon as everyone has loaded it. With *Start* **on Ready** (host, under
-*Room*) it also waits until everyone has ticked **I'm ready** in the yellow waiting line;
-the players say "Press Ready in sppy" and the participant list shows who is ready (the
-green *loaded* next to a name only means that the player has opened the file). Alone in the
-room there is nobody to wait for: the item starts once it has loaded. Whoever joins or
-comes back while an item waits to start is waited for too; someone whose player is closed
-or cannot start is not. With nobody left who has a player open, the item waits for the first
-to open one: nothing starts in front of nobody. Ready is only about the start: once the item plays, pausing and
-resuming wait for nobody.
+Either way, the room pauses for someone who buffers longer than `stall_hold_secs` (10 s).
 
-The room waits as long as it takes: sppy sets no deadline and removes nobody by itself.
-Whoever controls the room decides when it has waited enough, in the yellow waiting line:
+### When the room waits
 
-- **Start without them** — go on now; the next time the room waits for everyone again.
-- **Don't wait for …** — go on without this person from now on. They stay, watch, chat and
-  catch up by themselves, but no start, buffering or end of an item waits for them. The list
-  says *not waited for* next to their name; tick *The room waits for them* in the **⋯** menu
-  there to take it back. It lasts through a lost connection; whoever leaves and joins again
-  is waited for again. The host is always waited for.
+A new item starts once everyone has loaded it; with *Start* **on Ready** (host), once everyone
+has also ticked **I'm ready**. Those whose player is closed or cannot open the item are not
+waited for. There is no deadline, and nobody is removed automatically: whoever controls the
+room decides, in the yellow waiting line:
 
-When someone has held the room up three times during an item, sppy asks those in control
-whether to go on without them. It counts a pause for their buffering, going back for them
-(*Room waits*) and a start that waited for them alone longer than `stall_hold_secs`.
+- **Start without them**: go on now; the next time the room waits for everyone again.
+- **Don't wait for …**: no longer wait for this person. They stay and catch up by themselves.
+  *The room waits for them* in their ⋯ menu takes it back.
+
+After someone has held the room up three times during an item, sppy suggests the latter.
 
 ## How it works
 
@@ -563,7 +369,7 @@ stateDiagram-v2
     Paused --> Playing: play
     Playing --> Waiting: someone buffers too long
     Playing --> Waiting: item ended or another chosen
-    Paused --> Waiting: item ended or another chosen
+    Paused --> Waiting: another chosen
 ```
 
 - When the current item is removed and none comes after it, the room is `Empty` again,
@@ -572,6 +378,8 @@ stateDiagram-v2
   and are not marked *not waited for*. A wait is over when each of them is ready, or when
   someone in control presses **Start without them**. While nobody watches, only the latter
   ends it.
+- An item that someone chose, or that follows one played to its end, plays after its wait.
+  One that takes the place of a skipped or removed item does so only if the room was playing.
 - Play and pause during a wait decide what comes after it. Seeking and changing the speed
   never change the state.
 - Every start of an item has a new number, its *run*. Reports about another run are ignored;
@@ -655,45 +463,37 @@ sequenceDiagram
 
 ## Delivery modes
 
-- **Stream** — the player plays the file from the server over HTTP (Range requests).
-- **Preload** — the file is downloaded into the cache first (resumable; the next playlist
-  item is fetched in advance). After repeated download failures sppy falls back to streaming.
-- **My media folders** — if a file with the same fingerprint is found there (any name,
-  any folder), it is played directly. A file can also be chosen by hand (*My file…* when
-  pointing at a playlist item).
+- **Stream**: the player plays the file from the server.
+- **Preload**: the file is downloaded first, and the next item in advance. After repeated
+  failures sppy falls back to streaming.
+- **My media folders**: a copy of the file found there, whatever its name, is played directly.
+  You can also choose one by hand (*My file…* on a playlist item).
 
-While you host, the switch is hidden: the library is your own folders, so its files always
-play from your disk.
-
-Downloads go to the cache: `~/.cache/sppy/media` on Linux,
-`%LOCALAPPDATA%\sppy\cache\media` on Windows (`$SPPY_HOME/.cache/media` when `SPPY_HOME`
-is set). Its size limit and **Clear cache** are in Settings.
+While you host, everything plays from your disk. Downloads go to `~/.cache/sppy/media`
+(`%LOCALAPPDATA%\sppy\cache\media` on Windows); their size limit and **Clear cache** are in
+Settings.
 
 ## Subtitles
 
-External subtitles (srt, ass, ssa, vtt, VobSub idx+sub, …) are found next to a video or in a
-`Subs/`, `Subtitles/` or `Sub/` folder beside it, including `Subs/<video name>/*.srt`.
-Names are compared ignoring case and punctuation: `Movie (2019) [EN].srt` belongs to
-`Movie.2019.mkv` with the label `en`. The player shows the subtitle matching the first of
-your *Subtitle languages* (Settings), otherwise an unlabeled one; the others are available
-as tracks (`j` in mpv, `v` in VLC). Without such a file, the same languages pick a subtitle track inside
-the video (MKV, MP4); `en` and `eng` both work. *Audio languages* likewise pick the audio
-track (e.g. `ja` for the original of a dubbed series). Changes apply from the next item.
+Subtitle files (srt, ass, ssa, vtt, VobSub) are found next to a video and in a `Subs/`,
+`Subtitles/` or `Sub/` folder beside it, including `Subs/<video name>/`. Case and punctuation do
+not matter: `Movie (2019) [EN].srt` belongs to `Movie.2019.mkv`, and to a copy
+`Movie.2019.mp4`, with the label `en`.
+
+The player shows the first match of your *Subtitle languages* (Settings), else a file without
+a label, else a track inside the video. The others are a key away (`j` in mpv, `v` in VLC).
+*Audio languages* pick the audio track the same way.
 
 ## Privacy
 
-sppy collects no data about you and sends nothing to any networked system unless you ask
-it to: it connects to the server or room you host or join, the players and yt-dlp it
-starts fetch the links you add, and an install made by the Windows installer asks GitHub
-whether a newer version is out only when you press **Check now** or turn on the check at
-start (off by default; only the app's version is sent).
+sppy collects no data about you. It connects to the server you host or join; the player and
+yt-dlp fetch the links you add; and GitHub is asked about a newer version only when you ask for
+it (see [Updates](#updates)), with nothing but the app's version sent.
 
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option.
 
-sppy and sppy-server contain libraries under their own licenses (mostly MIT and Apache 2.0),
-and carry their license texts inside: ⚙ Settings → *About* → **Third-party licenses** in
-the app (the libraries with a filter, the license files of each), and `sppy show-licenses`
-or `sppy-server show-licenses` in a terminal (through `$PAGER`, else `less`).
+The licenses of the libraries inside are in ⚙ Settings → *About* → **Third-party licenses**, and
+in `sppy show-licenses` and `sppy-server show-licenses`.

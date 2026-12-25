@@ -8,7 +8,7 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::stream::SplitSink;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use sppy_proto::{
     ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, decode_client, encode,
 };
@@ -42,7 +42,7 @@ pub async fn upgrade(
         .on_upgrade(move |socket| connection(socket, state, place))
 }
 
-async fn send(sink: &mut SplitSink<WebSocket, Message>, msg: &ServerMsg) -> bool {
+async fn send(sink: &mut (impl Sink<Message> + Unpin), msg: &ServerMsg) -> bool {
     sink.send(Message::Text(encode(msg).into())).await.is_ok()
 }
 
@@ -56,13 +56,18 @@ async fn send_within(
     tokio::time::timeout(limit, send(sink, msg)).await.unwrap_or(false)
 }
 
-async fn close_with(sink: &mut SplitSink<WebSocket, Message>, msg: ServerMsg) {
-    let _ = send(sink, &msg).await;
-    let _ = sink.send(Message::Close(None)).await;
+/// Say goodbye and close, for as long as [`send_within`] waits for a peer that does not read.
+async fn close_with(sink: &mut (impl Sink<Message> + Unpin), msg: ServerMsg, limit: Duration) {
+    let goodbye = async {
+        let _ = send(sink, &msg).await;
+        let _ = sink.send(Message::Close(None)).await;
+    };
+    let _ = tokio::time::timeout(limit, goodbye).await;
 }
 
 async fn connection(socket: WebSocket, state: AppState, place: Place) {
     let (mut sink, mut stream) = socket.split();
+    let ping_timeout = Duration::from_millis(state.ping_timeout_ms);
 
     // Until it joins, a connection may have to make way for a newer one (see `Places`).
     let hello = tokio::select! {
@@ -73,7 +78,12 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
         () = place.evicted() => return,
     };
     let Some(ClientMsg::Hello { protocol, auth, nickname, .. }) = hello else {
-        close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ProtocolError }).await;
+        close_with(
+            &mut sink,
+            ServerMsg::Closing { reason: CloseReason::ProtocolError },
+            ping_timeout,
+        )
+        .await;
         return;
     };
     if protocol != PROTOCOL_VERSION {
@@ -81,7 +91,7 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
             code: ErrorCode::VersionMismatch { server_protocol: PROTOCOL_VERSION },
             message: format!("server protocol v{PROTOCOL_VERSION}, client v{protocol}"),
         };
-        close_with(&mut sink, reject).await;
+        close_with(&mut sink, reject, ping_timeout).await;
         return;
     }
 
@@ -90,7 +100,12 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
     let (reply_tx, reply_rx) = oneshot::channel();
     let join = HubInput::Join { auth, nickname, conn_id, out: out_tx, reply: reply_tx };
     if state.hub.send(join).is_err() {
-        close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ServerShutdown }).await;
+        close_with(
+            &mut sink,
+            ServerMsg::Closing { reason: CloseReason::ServerShutdown },
+            ping_timeout,
+        )
+        .await;
         return;
     }
     let seat = match reply_rx.await {
@@ -99,16 +114,20 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
             seat
         }
         Ok(Err(reject)) => {
-            close_with(&mut sink, reject).await;
+            close_with(&mut sink, reject, ping_timeout).await;
             return;
         }
         Err(_) => {
-            close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ServerShutdown }).await;
+            close_with(
+                &mut sink,
+                ServerMsg::Closing { reason: CloseReason::ServerShutdown },
+                ping_timeout,
+            )
+            .await;
             return;
         }
     };
 
-    let ping_timeout = Duration::from_millis(state.ping_timeout_ms);
     let mut deadline = Instant::now() + ping_timeout;
     let started = Instant::now();
     let mut rate = TokenBucket::new(0, MAX_MESSAGE_BURST, MESSAGE_REFILL_MS);
@@ -125,7 +144,8 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
                         break;
                     }
                     if closing {
-                        let _ = sink.send(Message::Close(None)).await;
+                        let close = sink.send(Message::Close(None));
+                        let _ = tokio::time::timeout(ping_timeout, close).await;
                         break;
                     }
                 }
@@ -135,7 +155,7 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
                 let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 if frame.is_some() && !rate.try_take(elapsed) {
                     tracing::warn!(room = seat.room, participant = seat.pid.0, "too many messages; disconnecting");
-                    close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ProtocolError }).await;
+                    close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ProtocolError }, ping_timeout).await;
                     break;
                 }
                 if !spoke && matches!(frame, Some(Ok(Message::Text(_)))) {
@@ -169,7 +189,7 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
                         };
                         tracing::warn!(room = seat.room, participant = seat.pid.0, "unreadable message ({what}); disconnecting");
                         let _ = state.hub.send(HubInput::ProtocolError { seat });
-                        close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ProtocolError }).await;
+                        close_with(&mut sink, ServerMsg::Closing { reason: CloseReason::ProtocolError }, ping_timeout).await;
                         break;
                     }
                     Ok(msg) => {
@@ -194,5 +214,22 @@ async fn connection(socket: WebSocket, state: AppState, place: Place) {
     }
     if !said_bye {
         let _ = state.hub.send(HubInput::Disconnected { seat });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A peer that has stopped reading takes no goodbye either: the connection ends anyway.
+    #[tokio::test]
+    async fn a_goodbye_nobody_reads_is_given_up() {
+        let mut stuck = Box::pin(futures_util::sink::unfold((), |(), _: Message| {
+            std::future::pending::<Result<(), axum::Error>>()
+        }));
+        let bye = ServerMsg::Closing { reason: CloseReason::ProtocolError };
+        let closed = close_with(&mut stuck, bye, Duration::from_millis(10));
+        let ended = tokio::time::timeout(Duration::from_secs(5), closed).await;
+        assert!(ended.is_ok(), "still waiting");
     }
 }

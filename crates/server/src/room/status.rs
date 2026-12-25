@@ -330,20 +330,20 @@ impl Room {
     }
 
     /// Called every tick and when a player reaches the end: move on when the item is over.
+    /// A paused room stays where it is, also at the end, until someone presses Play.
     pub(super) fn check_item_end(&mut self, now_ms: u64) -> Vec<Effect> {
         let Some(item) = self.current_item() else { return Vec::new() };
-        if self.stage.wait().is_some() {
+        if self.stage != Stage::Playing {
             return Vec::new();
         }
         let expected = self.expected_position_ms(now_ms);
         let over = match self.server_duration() {
-            Some(d) => self.stage == Stage::Playing && expected >= d,
+            Some(d) => expected >= d,
             None => {
                 let everyone = self.everyone_ended(now_ms);
                 // A player that never reports its end does not hold the room forever.
-                let late = item.duration_ms.is_some_and(|d| {
-                    self.stage == Stage::Playing && expected >= d.saturating_add(LATE_END_MS)
-                });
+                let late =
+                    item.duration_ms.is_some_and(|d| expected >= d.saturating_add(LATE_END_MS));
                 everyone || late
             }
         };
@@ -381,15 +381,12 @@ impl Room {
         // Something can be played: the others are tried again.
         self.tried.clear();
         let (playable, skipped) = self.playable_from(next);
-        if playable.is_none() && self.stage != Stage::Playing {
-            return Vec::new();
-        }
         if let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) {
             item.watched = true;
         }
         let mut effects: Vec<Effect> = self.broadcast_item(item_id).into_iter().collect();
         match playable {
-            Some(_) => effects.extend(self.change_item(now_ms, next)),
+            Some(_) => effects.extend(self.change_item(now_ms, next, true)),
             None => {
                 let expected = self.expected_position_ms(now_ms);
                 self.rebase(now_ms, duration.map_or(expected, |d| d.min(expected)));
@@ -466,7 +463,7 @@ impl Room {
         let next = self.item_to_come(item_id);
         let skipped = NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed };
         let mut effects = vec![Self::notice(None, skipped)];
-        effects.extend(self.change_item(now_ms, next));
+        effects.extend(self.change_item(now_ms, next, self.stage.wants_to_play()));
         effects.push(Effect::Persist);
         Some(effects)
     }

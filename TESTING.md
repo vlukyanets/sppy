@@ -69,7 +69,10 @@ Run each instance with its own home so they do not share config and cache:
    While it plays, remove every item → both players pause, their windows stay open. Add
    the files again and **Play**; B: **Disconnect** → B's player pauses, A's plays on.
    Connect B again.
-6. Chat in both directions; messages and notices also appear as OSD in mpv.
+6. Chat in both directions; messages and notices also appear as OSD in mpv. B leaves and
+   joins another room → its chat has nothing of the first one. B connects to an address
+   that does not answer (`sppys://192.0.2.1:8740/x`) → "Connecting…" with **Cancel**;
+   after 10 s "Server unavailable" with **Disconnect**, also while B hosts a room.
    B: add a link to an unknown site (e.g. a direct `.mp4` on some server) → B plays it,
    A sees "B added a link to …" with Play / Always allow / Skip; mpv shows a hint. Skip →
    the room plays on without A. Typing `https://youtube.com\@example.org/v` into the link
@@ -210,7 +213,9 @@ Once with mpv in both windows, once with VLC in B. A is the host, *Start* **on R
    the last item the room pauses at its end. Move the file of the last item out of the
    shared folder and rescan the library: with **Repeat all** the one before it is followed by the first, and clicking
    the missing one says that the file is gone while the film plays on.
-3. **Shuffle** → the items after the current one change order, the same for A and B; the
+3. Pause, then remove the current item → the next one loads and stays paused until **Play**.
+   After the last item has ended, add another → nothing starts; **Play** goes on with it.
+4. **Shuffle** → the items after the current one change order, the same for A and B; the
    current item keeps playing. Restart the server → the order, the marks and the repeat
    mode are still there.
 
@@ -403,6 +408,9 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    `room remove movies && room add movies` in one go; the new links open an empty room.
 7. While the server runs: `sppy-server rotate-invite` → the printed link joins, the old
    one is refused; those in the room stay. The same for `rotate-host-token`.
+8. Write `host = 1` into `rooms/late/tokens.toml` of the data directory and restart → the
+   server runs, names room late as one it cannot open, and the other links work.
+9. `kill <pid>` of the server (Linux) → it logs "shutting down" and ends.
 
 ## Manual: hostile traffic
 

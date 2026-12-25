@@ -64,6 +64,18 @@ async fn corrupt_state_renamed() {
     server.shutdown().await;
 }
 
+/// Text in another encoding (a file edited by hand, or damaged) is kept aside like any
+/// other that cannot be read: the next save would write over it.
+#[tokio::test]
+async fn a_state_that_is_not_utf8_is_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("state.json"), b"{\"playlist\": \"\xff\xfe\"}").unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    server.shutdown().await;
+    let kept = std::fs::read(dir.path().join("state.json.bad")).unwrap();
+    assert!(kept.contains(&0xff));
+}
+
 /// A playlist saved by a server that made its file ids another way (an older version,
 /// here: another key) still plays: its items find their files by fingerprint.
 #[tokio::test]

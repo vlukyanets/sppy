@@ -131,7 +131,9 @@ pub struct RoomSlot {
     /// Participants whose queue is full, to be let go ([`RoomSlot::drop_overflowed`]).
     overflowed: Vec<ParticipantId>,
     dirty: bool,
+    /// The last try, also one that failed.
     last_save_ms: Option<u64>,
+    save_failed: bool,
 }
 
 impl RoomSlot {
@@ -148,6 +150,7 @@ impl RoomSlot {
             overflowed: Vec::new(),
             dirty: false,
             last_save_ms: None,
+            save_failed: false,
         }
     }
 
@@ -281,12 +284,17 @@ impl RoomSlot {
         if self.closed {
             return;
         }
+        self.last_save_ms = Some(now);
         match crate::persist::save_state(&self.dir, &self.room.persisted(now)) {
             Ok(()) => {
                 self.dirty = false;
-                self.last_save_ms = Some(now);
+                self.save_failed = false;
             }
-            Err(e) => tracing::error!("cannot save room state: {e}"),
+            // Said once, not at every try until the disk has room again.
+            Err(e) if !std::mem::replace(&mut self.save_failed, true) => {
+                tracing::error!("cannot save the room in {}: {e}", self.dir.display());
+            }
+            Err(e) => tracing::debug!("still cannot save the room: {e}"),
         }
     }
 }
@@ -767,6 +775,8 @@ impl Hub {
         for (i, slot) in self.slots.iter_mut().enumerate() {
             // Nothing of a room removed since the last tick goes into the one added after it.
             slot.watch_files(i != MAIN);
+            // The last try: its failure is told even if earlier ones were.
+            slot.save_failed = false;
             slot.save(now);
             for (_, (_, out)) in slot.conns.drain() {
                 let _ =
@@ -854,6 +864,62 @@ mod tests {
         slot.watch_files(true);
         assert!(!slot.closed);
         assert_eq!(slot.invite(), fresh.invite);
+    }
+
+    /// A full disk stays full for a while: tried again as often as other saves, not four
+    /// times a second, each time with a line in the log.
+    #[test]
+    fn a_save_that_failed_is_tried_again_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
+        // A folder in the way: nothing can be renamed over it.
+        let state = dir.path().join("state.json");
+        std::fs::create_dir_all(state.join("x")).unwrap();
+        slot.dirty = true;
+        slot.maybe_save(1_000);
+        std::fs::remove_dir_all(&state).unwrap();
+        slot.maybe_save(1_250);
+        assert!(!state.exists(), "tried again at the next tick");
+        slot.maybe_save(1_000 + SAVE_MIN_INTERVAL_MS);
+        assert!(state.is_file());
+    }
+
+    /// The state is lost with the last save: that is told, also when the disk has been full
+    /// for hours and the log said so back then.
+    #[tokio::test]
+    async fn a_failed_last_save_is_told_again() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state.json/x")).unwrap();
+        let (mut hub, _rx) = test_hub(0);
+        hub.slots[MAIN].dir = dir.path().to_path_buf();
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_writer(move || writer.clone())
+            .finish();
+        let errors = || {
+            let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+            text.matches("cannot save the room").count()
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            hub.slots[MAIN].save(0);
+            hub.slots[MAIN].save(1);
+            assert_eq!(errors(), 1, "said once while it runs");
+            hub.shutdown();
+        });
+        assert_eq!(errors(), 2);
     }
 
     #[tokio::test]

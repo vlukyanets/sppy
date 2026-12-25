@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use sppy_client_core::api::{ClientHandle, DetachedEnds, UiCommand};
+use sppy_client_core::api::{ClientHandle, ConnState, DetachedEnds, Snapshot, UiCommand};
 use sppy_client_core::config::{ClientConfig, ClientPaths};
 use sppy_player::any::AnyLauncher;
+use sppy_proto::*;
 
 use crate::app::SppyApp;
 
@@ -78,7 +79,41 @@ fn build(config: ClientConfig, update_url: String, updates: bool) -> TestApp {
     TestApp { harness, ends, launched, _home: home }
 }
 
+/// In a room as its host with the id `me`, with `other` (id 2).
+pub fn in_room(me: u64, other: &str) -> Snapshot {
+    let person = |id, nickname: &str| Participant {
+        id: ParticipantId(id),
+        nickname: nickname.into(),
+        is_host: id == me,
+        can_control: true,
+        waited_for: true,
+        connected: true,
+        status: PlayerReport::Ready,
+        ready: false,
+    };
+    Snapshot {
+        connection: ConnState::Connected,
+        me: Some(ParticipantId(me)),
+        room: Some(RoomState {
+            room_id: RoomId::main(),
+            participants: vec![person(me, "me"), person(2, other)],
+            control_mode: ControlMode::Everyone,
+            lag_policy: LagPolicy::default(),
+            ready_check: false,
+            repeat: Repeat::Off,
+            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+        }),
+        ..Snapshot::default()
+    }
+}
+
 impl TestApp {
+    /// Show `snap`, as when the client core publishes it.
+    pub fn show(&mut self, snap: Snapshot) {
+        self.ends.state.send(snap).expect("the app watches it");
+        self.harness.run();
+    }
+
     /// The commands sent since the last call.
     pub fn sent(&mut self) -> Vec<UiCommand> {
         std::iter::from_fn(|| self.ends.commands.try_recv().ok()).collect()

@@ -140,13 +140,16 @@ fn address_hint(config: &ServerConfig) -> Option<&'static str> {
 }
 
 /// Every room besides the main one, with its links.
-fn print_other_rooms(config: &ServerConfig, data_dir: &Path, pin: &str) -> anyhow::Result<()> {
+fn print_other_rooms(config: &ServerConfig, data_dir: &Path, pin: &str) {
     for name in sppy_server::rooms::list(data_dir) {
         let dir = sppy_server::rooms::room_dir(data_dir, &name);
         println!();
-        print_room(config, Some(&name), &tokens::load_or_create(&dir)?.0, pin);
+        match tokens::load_or_create(&dir) {
+            Ok((t, _)) => print_room(config, Some(&name), &t, pin),
+            // The other rooms are fine, and the server runs without this one.
+            Err(e) => println!("Room {name}: cannot be opened: {e}"),
+        }
     }
-    Ok(())
 }
 
 fn tokens_text(config: &ServerConfig, t: &tokens::Tokens, ip: Option<IpAddr>, pin: &str) -> String {
@@ -157,6 +160,29 @@ fn tokens_text(config: &ServerConfig, t: &tokens::Tokens, ip: Option<IpAddr>, pi
          Host link (keep it secret): {host}\n",
         t.invite, t.host
     )
+}
+
+/// Ends when the server is asked to stop: Ctrl-C, or SIGTERM as service managers send it.
+/// Both are caught from the call on, not only once it is waited for.
+#[cfg(unix)]
+fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (mut int, mut term) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
+    Ok(async move {
+        tokio::select! {
+            _ = int.recv() => {}
+            _ = term.recv() => {}
+        }
+    })
+}
+
+/// Ends when the server is asked to stop with Ctrl-C, caught from the call on.
+#[cfg(windows)]
+fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
+    let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        ctrl_c.recv().await;
+    })
 }
 
 #[tokio::main]
@@ -198,7 +224,7 @@ async fn main() -> anyhow::Result<()> {
             println!("New certificate made: the links pin it, so all of them change.");
             println!();
             print_room(&config, None, &tokens::load_or_create(&data_dir)?.0, &pin);
-            print_other_rooms(&config, &data_dir, &pin)?;
+            print_other_rooms(&config, &data_dir, &pin);
             print_address_hint(&config);
             println!();
             println!("Restart the server to use it; until then it keeps the old one. Then hand");
@@ -209,7 +235,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("No rooms besides the main one. Add one: sppy-server room add <name>");
             } else {
                 let pin = tls::load_or_create(&data_dir)?.pin;
-                print_other_rooms(&config, &data_dir, &pin)?;
+                print_other_rooms(&config, &data_dir, &pin);
                 print_address_hint(&config);
             }
         }
@@ -225,21 +251,31 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::ShowLicenses => show_licenses()?,
         Command::Run => {
+            let mut stop = Box::pin(stop_asked().context("cannot wait for Ctrl-C")?);
             // Folders the host adds or removes from the app are saved into this file.
             let options = sppy_server::StartOptions {
                 config_file: Some(config_path),
                 require_media_root: true,
             };
             let (shown, data_dir_shown) = (config.clone(), data_dir.clone());
-            let handle = sppy_server::start_with(config, data_dir, options).await?;
+            // In a task of its own: it reads the disk, which may not answer.
+            let start = tokio::spawn(sppy_server::start_with(config, data_dir, options));
+            let handle = tokio::select! {
+                started = start => started.context("the start failed")??,
+                () = &mut stop => {
+                    tracing::info!("stopped before the start was over");
+                    // Returning would wait for the disk; nobody was in yet, nothing to save.
+                    std::process::exit(0);
+                }
+            };
             // Every start, not only the first: the links are how anyone gets in.
             let tokens =
                 tokens::Tokens { host: handle.host_token.clone(), invite: handle.invite_token() };
             let shown = ServerConfig { listen: handle.local_addr, ..shown };
             print_room(&shown, None, &tokens, &handle.cert_pin);
-            print_other_rooms(&shown, &data_dir_shown, &handle.cert_pin)?;
+            print_other_rooms(&shown, &data_dir_shown, &handle.cert_pin);
             print_address_hint(&shown);
-            tokio::signal::ctrl_c().await.context("cannot wait for Ctrl-C")?;
+            stop.await;
             tracing::info!("shutting down");
             handle.shutdown().await;
         }

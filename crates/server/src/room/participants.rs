@@ -34,8 +34,8 @@ impl Room {
         let Some(nick) = sppy_common::text::nickname(&req.nickname).map(str::to_owned) else {
             return Err(ErrorCode::InvalidRequest);
         };
-        let lower = nick.to_lowercase();
-        if self.members.iter().any(|m| m.info.nickname.to_lowercase() == lower) {
+        let same = |m: &Member| sppy_common::text::same_nickname(&m.info.nickname, &nick);
+        if self.members.iter().any(same) {
             return Err(ErrorCode::NicknameTaken);
         }
         if self.members.len() >= self.config.max_participants {
@@ -67,6 +67,7 @@ impl Room {
             disconnected_at: None,
             chat_rate: TokenBucket::new(now_ms, CHAT_BURST, CHAT_REFILL_MS),
             change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
+            server_change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
             playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
             report_rate: TokenBucket::new(now_ms, REPORT_BURST, REPORT_REFILL_MS),
             pending_report: None,

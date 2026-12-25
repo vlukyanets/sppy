@@ -70,6 +70,67 @@ fn every_later_start_prints_the_links_again() {
     assert_ne!(addr.port, 0, "the port the server got, not 0: {link}");
 }
 
+/// How service managers and `kill` ask a program to end: the state is saved as on Ctrl-C.
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_the_server_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    local_config(dir.path());
+    let mut child = server(dir.path()).arg("run").stdout(Stdio::piped()).spawn().unwrap();
+    let mut printed = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    assert!(printed.any(|l| l.starts_with("Host link")), "it did not start");
+    let pid = child.id().to_string();
+    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    assert!(dir.path().join("data/state.json").exists(), "nothing saved");
+}
+
+/// A disk that does not answer while the server starts: it can still be told to stop.
+#[cfg(unix)]
+#[test]
+fn sigterm_ends_a_start_that_hangs() {
+    let dir = tempfile::tempdir().unwrap();
+    local_config(dir.path());
+    std::fs::create_dir(dir.path().join("data")).unwrap();
+    // Reading a pipe waits for as long as someone holds its other end and writes nothing.
+    let state = dir.path().join("data/state.json");
+    assert!(Command::new("mkfifo").arg(&state).status().unwrap().success());
+    let mut child = server(dir.path()).arg("run").stdout(Stdio::null()).spawn().unwrap();
+    // Opens once the server reads it.
+    let held = std::fs::OpenOptions::new().write(true).open(&state).unwrap();
+    let pid = child.id().to_string();
+    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let ended = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break Some(status),
+            None if std::time::Instant::now() > deadline => break None,
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    if ended.is_none() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    drop(held);
+    assert!(ended.is_some_and(|s| s.success()), "{ended:?}");
+}
+
+/// A room whose tokens cannot be read is named; the server runs, the other links are shown.
+#[test]
+fn a_broken_room_is_named_and_the_others_are_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    local_config(dir.path());
+    for room in ["movies", "shows"] {
+        assert!(run_cli(dir.path(), &["room", "add", room]).0);
+    }
+    std::fs::write(dir.path().join("data/rooms/movies/tokens.toml"), "host = 1").unwrap();
+    let (ok, list) = run_cli(dir.path(), &["room", "list"]);
+    assert!(ok && invite_links(&list).len() == 1, "{list}");
+    assert!(list.contains("Room movies: ") && list.contains("Room shows:"), "{list}");
+}
+
 fn run_cli(dir: &Path, args: &[&str]) -> (bool, String) {
     let out = server(dir).args(args).output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();

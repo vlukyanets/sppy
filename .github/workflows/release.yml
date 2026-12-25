@@ -6,8 +6,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Only the job that publishes may write: the builds run the code of every dependency.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -197,6 +198,8 @@ jobs:
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

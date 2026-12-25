@@ -42,19 +42,19 @@ impl Room {
             | SetWatched { .. }
             | SetRepeat { .. }
             | SetWait { .. } => m.change_rate.try_take(now_ms),
+            RotateInvite | AddMediaFolder { .. } | RemoveMediaFolder { .. } => {
+                m.server_change_rate.try_take(now_ms)
+            }
             Play { .. } | Pause { .. } | Seek { .. } | SetSpeed { .. } | StartWithoutWaiting => {
                 m.playback_rate.try_take(now_ms)
             }
-            // The connection's own limit on messages covers what only hosts may do.
+            // The connection's own limit on messages covers the rest of what only hosts may do.
             SetControlMode { .. }
             | SetLagPolicy { .. }
             | SetReadyCheck { .. }
             | SetCanControl { .. }
             | Kick { .. }
-            | RotateInvite
-            | RescanLibrary
-            | AddMediaFolder { .. }
-            | RemoveMediaFolder { .. } => true,
+            | RescanLibrary => true,
         }
     }
 }

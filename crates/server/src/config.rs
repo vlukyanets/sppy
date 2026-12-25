@@ -8,13 +8,16 @@ use crate::room::RoomConfig;
 /// A longer message of the day is cut: it goes to everyone on every join.
 pub const MAX_MOTD_CHARS: usize = 1000;
 
+/// A year: longer is as good as for ever, and must not overflow once in milliseconds.
+pub const MAX_RESUME_GRACE_SECS: u64 = 365 * 24 * 3600;
+
 /// Room parameters derived from the server configuration.
 pub fn room_config(cfg: &ServerConfig, room_id: sppy_proto::RoomId) -> RoomConfig {
     let motd = cfg.motd.as_deref().map(str::trim).filter(|m| !m.is_empty());
     RoomConfig {
         room_id,
         max_participants: cfg.max_participants,
-        resume_grace_ms: cfg.resume_grace_secs * 1000,
+        resume_grace_ms: cfg.resume_grace_secs.min(MAX_RESUME_GRACE_SECS) * 1000,
         settings: RoomSettings {
             stall_hold_secs: cfg.stall_hold_secs,
             resume_buffer_secs: cfg.resume_buffer_secs,
@@ -34,6 +37,14 @@ mod tests {
         assert_eq!(rc.resume_grace_ms, 60_000);
         assert_eq!(rc.settings, RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 });
         assert_eq!(rc.motd, None);
+    }
+
+    /// "For ever" written as a huge number is a long time, not an overflow.
+    #[test]
+    fn a_huge_grace_is_a_long_one() {
+        let cfg = ServerConfig { resume_grace_secs: u64::MAX, ..ServerConfig::default() };
+        let grace = room_config(&cfg, sppy_proto::RoomId::main()).resume_grace_ms;
+        assert_eq!(grace, MAX_RESUME_GRACE_SECS * 1000);
     }
 
     #[test]

@@ -155,7 +155,7 @@ impl Room {
         // The playlist first: "Now playing" names the item.
         let mut effects = vec![self.broadcast_playlist()];
         if self.item_id.is_none() {
-            effects.extend(self.change_item_paused(now_ms, Some(ids[0]), true));
+            effects.extend(self.change_item(now_ms, Some(ids[0]), false));
         }
         effects.push(Self::notice(Some(pid), NoticeAction::PlaylistAdded { item_ids: ids }));
         effects.push(Effect::Persist);
@@ -176,7 +176,7 @@ impl Room {
         self.playlist.remove(pos);
         let mut effects = vec![self.broadcast_playlist()];
         if self.item_id == Some(item_id) {
-            effects.extend(self.change_item(now_ms, next));
+            effects.extend(self.change_item(now_ms, next, self.stage.wants_to_play()));
         }
         effects.push(Self::notice(Some(pid), NoticeAction::PlaylistRemoved { item_id }));
         effects.push(Effect::Persist);
@@ -224,7 +224,7 @@ impl Room {
             return self.denied(pid, req_id, ErrorCode::UnknownFile);
         }
         self.tried.clear();
-        let mut effects = self.change_item(now_ms, Some(item_id));
+        let mut effects = self.change_item(now_ms, Some(item_id), true);
         effects.push(Effect::Persist);
         effects
     }
@@ -267,16 +267,12 @@ impl Room {
     }
 
     /// Make `item_id` current (skipping items whose file vanished), or clear the current item.
-    pub(super) fn change_item(&mut self, now_ms: u64, item_id: Option<ItemId>) -> Vec<Effect> {
-        self.change_item_paused(now_ms, item_id, false)
-    }
-
-    /// Like [`Self::change_item`]; `paused` sets the human pause flag of the new item.
-    pub(super) fn change_item_paused(
+    /// Once loaded it plays, or with `play` off waits for someone to press Play.
+    pub(super) fn change_item(
         &mut self,
         now_ms: u64,
         item_id: Option<ItemId>,
-        paused: bool,
+        play: bool,
     ) -> Vec<Effect> {
         let (next, skipped) = self.playable_from(item_id);
         // A closed player stays closed (and inactive) across item changes.
@@ -288,7 +284,7 @@ impl Room {
         }
         self.on_item_changed();
         let ev = match next {
-            Some(_) => StageEvent::Selected { waiting_for: self.counted(), play: !paused },
+            Some(_) => StageEvent::Selected { waiting_for: self.counted(), play },
             None => StageEvent::Cleared,
         };
         self.go(now_ms, ev);

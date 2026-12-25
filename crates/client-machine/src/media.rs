@@ -37,8 +37,6 @@ pub const KNOWN_VIDEO_SITES: &[&str] = &[
     "vimeo.com",
     "twitch.tv",
     "dailymotion.com",
-    "rutube.ru",
-    "vkvideo.ru",
     "bilibili.com",
     "soundcloud.com",
 ];
