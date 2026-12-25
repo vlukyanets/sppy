@@ -1,6 +1,6 @@
 //! Persistent fingerprint cache (`library-cache.json`), keyed by path + size + mtime.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use sppy_proto::Fingerprint;
 
 const FILE_NAME: &str = "library-cache.json";
+/// Entries kept for files the library does not have now.
+const MAX_ABSENT: usize = 10_000;
 /// Raise when `sppy_common::duration` learns to read more files: the ones it found no
 /// duration in before are read again.
 const DURATION_PARSER: u32 = 1;
@@ -111,6 +113,18 @@ impl FingerprintCache {
         }
     }
 
+    /// Forget the files not among `present` once there are more than [`MAX_ABSENT`] of them.
+    /// Whether it did.
+    pub fn forget_absent<'a>(&mut self, present: impl Iterator<Item = &'a Path>) -> bool {
+        let present: HashSet<_> = present.map(Path::to_string_lossy).collect();
+        let absent = self.entries.keys().filter(|p| !present.contains(p.as_str())).count();
+        if absent <= MAX_ABSENT {
+            return false;
+        }
+        self.entries.retain(|p, _| present.contains(p.as_str()));
+        true
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -138,6 +152,27 @@ mod tests {
         assert_eq!(c.get(Path::new("/m/a.mkv"), 3, mtime), Some(&fp));
         assert_eq!(c.get(Path::new("/m/a.mkv"), 3, mtime + Duration::from_secs(1)), None);
         assert_eq!(c.get(Path::new("/m/a.mkv"), 4, mtime), None);
+    }
+
+    /// Files gone for good leave the cache once there are many; a few, as on a disk that is
+    /// not plugged in now, stay and need not be read again.
+    #[test]
+    fn the_cache_does_not_grow_without_end() {
+        let mut c = FingerprintCache::default();
+        let fp = Fingerprint { size: 3, hash: "ab".repeat(32) };
+        let path = |i: usize| std::path::PathBuf::from(format!("/m/{i}.mkv"));
+        for i in 0..MAX_ABSENT {
+            c.insert(&path(i), 3, UNIX_EPOCH, fp.clone());
+        }
+        let present = [path(0), path(1)];
+        let present = || present.iter().map(|p| p.as_path());
+        assert!(!c.forget_absent(present()));
+        for i in 0..3 {
+            c.insert(&path(MAX_ABSENT + i), 3, UNIX_EPOCH, fp.clone());
+        }
+        assert!(c.forget_absent(present()));
+        assert_eq!(c.len(), 2);
+        assert!(c.get(&path(1), 3, UNIX_EPOCH).is_some());
     }
 
     #[test]

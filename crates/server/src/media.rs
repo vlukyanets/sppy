@@ -81,7 +81,9 @@ pub fn scan_with_fingerprints(
 ) -> Library {
     let mut lib = Library::scan_links(key, roots, links);
     let mut cache = FingerprintCache::load(data_dir);
-    if lib.fill_metadata(&mut cache) > 0
+    let read = lib.fill_metadata(&mut cache);
+    let forgot = cache.forget_absent(lib.files().map(|f| f.abs_path.as_path()));
+    if (read > 0 || forgot)
         && let Err(e) = cache.save(data_dir)
     {
         tracing::warn!("cannot save fingerprint cache: {e}");
