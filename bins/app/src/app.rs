@@ -38,11 +38,8 @@ pub struct UiState {
     pub chat: String,
     pub chat_seeded_for: Option<sppy_proto::ParticipantId>,
     pub settings_open: bool,
-    pub extra_args: String,
-    /// The yt-dlp options as typed in Settings.
-    pub ytdlp_options: String,
-    pub audio_languages: String,
-    pub subtitle_languages: String,
+    /// What the Settings window shows, while it is open.
+    pub settings: Option<ui::settings::Edited>,
     pub confirm_kick: Option<(sppy_proto::ParticipantId, String)>,
     /// Kick and also change the invite link, so that the old one no longer lets them back.
     pub kick_new_link: bool,
@@ -53,12 +50,8 @@ pub struct UiState {
     /// This machine's addresses, refreshed while hosting or in the settings.
     pub local_ips: Vec<LocalIp>,
     local_ips_at: Option<Instant>,
-    /// "Add folder…" was refused.
-    pub folder_error: Option<String>,
     /// A server folder about to stop being shared (asks first).
     pub confirm_unshare: Option<String>,
-    /// Settings asks once more before "Reset to defaults".
-    pub confirm_reset: bool,
     pub server_folder_path: String,
     pub server_folder_name: String,
     /// The invite address being typed ("Other address…").
@@ -70,8 +63,6 @@ pub struct UiState {
     /// Whether this app opens invite links: looked up when Settings open.
     pub link_handler: Option<Option<bool>>,
     pub link_handler_error: Option<String>,
-    /// What is typed into the number fields of the settings, while they are open.
-    pub number_drafts: std::collections::HashMap<&'static str, crate::ui::numbers::Draft>,
     /// Sync thresholds in client.toml that were set back to their defaults on start.
     pub config_problems: Vec<String>,
     /// The last answer to "is there a newer sppy?".
@@ -166,10 +157,7 @@ impl SppyApp {
             chat: String::new(),
             chat_seeded_for: None,
             settings_open: false,
-            extra_args: config.player.program().extra_args.join(" "),
-            ytdlp_options: config.player.ytdlp.options.join(" "),
-            audio_languages: config.player.audio_languages.join(", "),
-            subtitle_languages: config.player.subtitle_languages.join(", "),
+            settings: None,
             confirm_kick: None,
             kick_new_link: false,
             confirm_stop_hosting: false,
@@ -177,16 +165,13 @@ impl SppyApp {
             local_ips: Vec::new(),
             local_ips_at: None,
             custom_host: None,
-            folder_error: None,
             confirm_unshare: None,
-            confirm_reset: false,
             server_folder_path: String::new(),
             server_folder_name: String::new(),
             media_folders: config.media_folders(),
             invite_received: None,
             link_handler: None,
             link_handler_error: None,
-            number_drafts: Default::default(),
             config_problems: Vec::new(),
             update: None,
             update_dismissed: false,
@@ -241,19 +226,37 @@ impl SppyApp {
 
     /// Remember the nickname and server for next time.
     pub fn remember_server(&mut self, address: &str) {
-        self.config.nickname = self.ui.nickname.clone();
-        self.config.servers.retain(|s| s.address != address);
-        self.config.servers.push(SavedServer { address: address.to_owned() });
-        self.save_config();
+        let nickname = self.ui.nickname.clone();
+        self.change_config(|c| {
+            c.nickname = nickname.clone();
+            c.servers.retain(|s| s.address != address);
+            c.servers.push(SavedServer { address: address.to_owned() });
+        });
     }
 
     /// Links to `site` play without asking from now on.
     pub fn trust_site(&mut self, site: &str) {
-        if !self.config.trusted_sites.iter().any(|s| s.eq_ignore_ascii_case(site)) {
-            self.config.trusted_sites.push(site.to_owned());
-            self.save_config();
-        }
+        self.change_config(|c| {
+            if !c.trusted_sites.iter().any(|s| s.eq_ignore_ascii_case(site)) {
+                c.trusted_sites.push(site.to_owned());
+            }
+        });
         self.send(UiCommand::SetTrustedSites(self.config.trusted_sites.clone()));
+    }
+
+    /// Changes and saves the config from outside the Settings window. If that is open, it
+    /// gets the change too, or its Save would undo it; its own edits are not saved here.
+    pub fn change_config(&mut self, change: impl Fn(&mut ClientConfig)) {
+        change(&mut self.config);
+        if let Some(edited) = &mut self.ui.settings {
+            change(&mut edited.config);
+        }
+        self.save_config();
+    }
+
+    fn save_nickname(&mut self) {
+        let nickname = self.ui.nickname.trim().to_owned();
+        self.change_config(|c| c.nickname = nickname.clone());
     }
 
     pub fn save_config(&mut self) {
@@ -278,8 +281,7 @@ impl SppyApp {
         if self.host.is_some() || self.host_starting.is_some() {
             return;
         }
-        self.config.nickname = self.ui.nickname.trim().to_owned();
-        self.save_config();
+        self.save_nickname();
         let (tx, rx) = std::sync::mpsc::channel();
         let (cfg, dir) = (self.config.host.clone(), self.paths.host_data_dir.clone());
         self.rt.spawn(async move {
@@ -314,8 +316,7 @@ impl SppyApp {
             nickname: self.ui.nickname.trim().to_owned(),
             pin: host.cert_pin.clone(),
         };
-        self.config.nickname = self.ui.nickname.trim().to_owned();
-        self.save_config();
+        self.save_nickname();
         self.send(cmd);
     }
 

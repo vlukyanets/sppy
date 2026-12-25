@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use sppy_client_core::api::{ClientHandle, ServerFolders, Snapshot, UiCommand};
-use sppy_client_core::config::{CatchUp, MsField, PlayerConfig, SyncParams, YtDlpConfig};
+use sppy_client_core::config::{
+    CatchUp, ClientConfig, MsField, PlayerConfig, SyncParams, YtDlpConfig,
+};
 use sppy_client_core::netaddr;
 use sppy_common::folders;
 use sppy_player::any::PlayerKind;
@@ -379,18 +381,50 @@ fn pick_folder() -> Option<PathBuf> {
     rfd::FileDialog::new().pick_folder()
 }
 
+/// The Settings window's own copy of the config, and what is typed into its fields: Save
+/// makes it the config, closing the window drops it.
+pub struct Edited {
+    pub config: ClientConfig,
+    extra_args: String,
+    /// The yt-dlp options as typed.
+    ytdlp_options: String,
+    audio_languages: String,
+    subtitle_languages: String,
+    numbers: HashMap<&'static str, Draft>,
+    /// "Add folder…" was refused.
+    folder_error: Option<String>,
+    /// "Reset to defaults" was clicked: asked once more.
+    confirm_reset: bool,
+}
+
+impl Edited {
+    fn new(config: &ClientConfig) -> Edited {
+        let p = &config.player;
+        Edited {
+            extra_args: p.program().extra_args.join(" "),
+            ytdlp_options: p.ytdlp.options.join(" "),
+            audio_languages: p.audio_languages.join(", "),
+            subtitle_languages: p.subtitle_languages.join(", "),
+            numbers: HashMap::new(),
+            folder_error: None,
+            confirm_reset: false,
+            config: config.clone(),
+        }
+    }
+}
+
 pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     if !app.ui.settings_open {
         // Looked up again the next time Settings open (it may change outside the app).
         app.ui.link_handler = None;
-        // Unsaved typos are not kept: the fields show the settings again next time.
-        app.ui.number_drafts.clear();
-        app.ui.confirm_reset = false;
+        // Edits not saved are dropped: the window shows the settings again next time.
+        app.ui.settings = None;
         return;
     }
     if app.ui.link_handler.is_none() {
         app.ui.link_handler = Some(crate::links::is_registered());
     }
+    let mut edited = app.ui.settings.take().unwrap_or_else(|| Edited::new(&app.config));
     let mut open = app.ui.settings_open;
     let mut save = false;
     let mut reset = false;
@@ -408,16 +442,16 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
         .default_pos(screen.center())
         .pivot(egui::Align2::CENTER_CENTER)
         .show(ctx, |ui| {
-            let c = &mut app.config;
+            let c = &mut edited.config;
             restart |= player_card(
                 ui,
                 &mut c.player,
                 &mut c.trusted_sites,
-                &mut app.ui.audio_languages,
-                &mut app.ui.subtitle_languages,
-                &mut app.ui.extra_args,
+                &mut edited.audio_languages,
+                &mut edited.subtitle_languages,
+                &mut edited.extra_args,
             );
-            ytdlp_card(ui, &mut c.player.ytdlp, &mut app.ui.ytdlp_options);
+            ytdlp_card(ui, &mut c.player.ytdlp, &mut edited.ytdlp_options);
 
             let about = "Videos here play from your disk instead of being downloaded. When you \
                          host, everyone sees them in the Library under the name on the left.";
@@ -466,13 +500,13 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                         match folders::new_folder(&c.host.media, &path, None) {
                             Ok(root) => {
                                 c.host.media.push(root);
-                                app.ui.folder_error = None;
+                                edited.folder_error = None;
                             }
                             Err(MediaFolderProblem::AlreadyShared) => {
-                                app.ui.folder_error =
+                                edited.folder_error =
                                     Some("This folder is already in the list".into());
                             }
-                            Err(_) => app.ui.folder_error = Some("Cannot read this folder".into()),
+                            Err(_) => edited.folder_error = Some("Cannot read this folder".into()),
                         }
                     }
                     if ui
@@ -487,7 +521,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                         Some(n) => theme::muted(ui, &format!("{n} video files found")),
                     }
                 });
-                if let Some(e) = &app.ui.folder_error {
+                if let Some(e) = &edited.folder_error {
                     ui.colored_label(super::RED, e);
                 }
             });
@@ -535,7 +569,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     number_field(
                         ui,
                         "Cache limit",
-                        &mut app.ui.number_drafts,
+                        &mut edited.numbers,
                         &mut c.cache_limit_gb,
                         |v| v.to_string(),
                         |t| numbers::whole(t, "GB", 1, None),
@@ -581,7 +615,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     number_field(
                         ui,
                         "Port",
-                        &mut app.ui.number_drafts,
+                        &mut edited.numbers,
                         &mut port,
                         |v| v.to_string(),
                         |t| numbers::whole(t, "", 1, Some(65_535)).map(|p| p as u16),
@@ -603,7 +637,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     ui.colored_label(super::YELLOW, p);
                 }
                 form(ui, "offset", |ui| {
-                    offset_field(ui, &mut app.ui.number_drafts, &mut c.player.offset_ms);
+                    offset_field(ui, &mut edited.numbers, &mut c.player.offset_ms);
                     ui.end_row();
                 });
                 theme::muted(
@@ -614,7 +648,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 );
                 ui.add_space(4.0);
                 form(ui, "sync", |ui| {
-                    dead_band_field(ui, &mut app.ui.number_drafts, &mut c.advanced);
+                    dead_band_field(ui, &mut edited.numbers, &mut c.advanced);
                     ui.end_row();
                 });
                 theme::muted(
@@ -639,7 +673,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
 
             ui.add_space(4.0);
             let blocker =
-                save_blocker(&app.ui.number_drafts, &app.config.advanced, &app.ui.ytdlp_options);
+                save_blocker(&edited.numbers, &edited.config.advanced, &edited.ytdlp_options);
             ui.horizontal(|ui| {
                 if ui.add_enabled(blocker.is_none(), theme::primary("Save")).clicked() {
                     save = true;
@@ -655,7 +689,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 }
             });
             ui.add_space(4.0);
-            reset = reset_control(ui, &mut app.ui.confirm_reset);
+            reset = reset_control(ui, &mut edited.confirm_reset);
         });
     app.ui.settings_open = open;
     if check_now {
@@ -665,21 +699,15 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
         app.install_update(ctx, false);
     }
     if reset {
-        app.config = app.config.with_default_settings();
-        let c = &app.config;
-        app.ui.extra_args = c.player.program().extra_args.join(" ");
-        app.ui.ytdlp_options = c.player.ytdlp.options.join(" ");
-        app.ui.audio_languages = c.player.audio_languages.join(", ");
-        app.ui.subtitle_languages = c.player.subtitle_languages.join(", ");
-        app.ui.number_drafts.clear();
+        edited = Edited::new(&edited.config.with_default_settings());
         save = true;
     }
-    if save && app.config.player_setup() != app.player_setup {
-        restart = true;
-    }
-    if save || restart {
+    if save {
+        app.config = edited.config.clone();
         app.save_config();
+        restart |= app.config.player_setup() != app.player_setup;
     }
+    app.ui.settings = Some(edited);
     if save {
         app.send(UiCommand::SetCatchUp(app.config.player.catch_up));
         app.send(UiCommand::SetOffset(app.config.player.offset_ms));
@@ -1056,6 +1084,89 @@ mod tests {
         let sent = app.sent();
         assert!(sent.contains(&UiCommand::SetOffset(5)), "{sent:?}");
         assert_eq!(app.harness.state().config.player.offset_ms, 5);
+    }
+
+    fn type_offset(app: &mut crate::testing::TestApp, text: &str) {
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        app.harness.get_by_label("My offset").scroll_to_me();
+        app.harness.run();
+        let field = app.harness.get_by_role_and_label(Role::TextInput, "My offset");
+        field.focus();
+        field.type_text(text);
+        app.harness.run();
+    }
+
+    fn click(app: &mut crate::testing::TestApp, button: &str) {
+        app.harness.get_by_role_and_label(Role::Button, button).scroll_to_me();
+        app.harness.run();
+        app.harness.get_by_role_and_label(Role::Button, button).click();
+        app.harness.run();
+    }
+
+    fn saved(app: &crate::testing::TestApp) -> sppy_client_core::config::ClientConfig {
+        let path = &app.harness.state().paths.config_file;
+        sppy_client_core::config::ClientConfig::load_or_default(path).unwrap()
+    }
+
+    /// Whatever saves the config next must not save them after all.
+    #[test]
+    fn settings_closed_without_save_are_dropped() {
+        let mut app = crate::testing::app(crate::testing::config());
+        type_offset(&mut app, "5000");
+        app.harness.state_mut().ui.settings_open = false;
+        app.harness.run();
+        app.harness.state_mut().trust_site("example.org");
+        assert_eq!(saved(&app).player.offset_ms, 0);
+        assert_eq!(saved(&app).trusted_sites, ["example.org"]);
+        assert_eq!(app.harness.state().config.player.offset_ms, 0);
+        // Opened again, the window shows what is set.
+        type_offset(&mut app, "7");
+        click(&mut app, "Save");
+        assert_eq!(saved(&app).player.offset_ms, 7);
+    }
+
+    /// What changes elsewhere while the window is open is saved without its edits, and its
+    /// Save does not undo it.
+    #[test]
+    fn a_change_made_elsewhere_and_the_open_window_keep_out_of_each_others_way() {
+        let mut app = crate::testing::app(crate::testing::config());
+        type_offset(&mut app, "5000");
+        app.harness.state_mut().trust_site("example.org");
+        app.harness.state_mut().remember_server("sppys://example.org/x");
+        app.harness.run();
+        assert_eq!(saved(&app).player.offset_ms, 0);
+        click(&mut app, "Save");
+        let saved = saved(&app);
+        assert_eq!(saved.player.offset_ms, 5000);
+        assert_eq!(saved.trusted_sites, ["example.org"]);
+        assert_eq!(saved.servers.len(), 1);
+    }
+
+    #[test]
+    fn restarting_the_player_saves_nothing() {
+        let mut app = crate::testing::app(crate::testing::config());
+        type_offset(&mut app, "5000");
+        click(&mut app, "Restart player");
+        assert!(app.sent().contains(&UiCommand::RestartPlayer));
+        assert_eq!(saved(&app).player.offset_ms, 0);
+        assert_eq!(app.harness.state().config.player.offset_ms, 0);
+    }
+
+    /// "Your media folders and trusted sites stay": those the window shows.
+    #[test]
+    fn reset_applies_and_saves_the_defaults() {
+        let mut config = crate::testing::config();
+        config.player.offset_ms = 300;
+        config.trusted_sites = vec!["example.org".into()];
+        let mut app = crate::testing::app(config);
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        click(&mut app, "Reset to defaults");
+        click(&mut app, "Reset");
+        assert!(app.sent().contains(&UiCommand::SetOffset(0)));
+        assert_eq!(saved(&app).player.offset_ms, 0);
+        assert_eq!(saved(&app).trusted_sites, ["example.org"]);
     }
 
     #[test]

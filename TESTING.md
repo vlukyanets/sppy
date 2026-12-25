@@ -302,6 +302,8 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    nothing. **Reset** → mpv is the player again (the mpv window opens), the fields show the
    defaults, `client.toml` keeps only the name, folders, servers, sites and addresses.
 3. **Reset to defaults**, then close Settings and open them again → the question is gone.
+4. Change *My offset* and add a media folder, close Settings with ✕ → opened again, they
+   show the old values. Then switch Stream/Preload and restart sppy: still the old values.
 
 ## Manual: yt-dlp settings
 
