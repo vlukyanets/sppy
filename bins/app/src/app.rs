@@ -555,6 +555,9 @@ impl eframe::App for SppyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.snapshot();
         let ctx = ui.ctx().clone();
+        if snap.me.is_none() && self.ui.chat_seeded_for.take().is_some() {
+            self.ui.log.leave_room();
+        }
         let online = matches!(
             snap.connection,
             sppy_client_core::api::ConnState::Connected

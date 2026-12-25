@@ -9,9 +9,8 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     // Seed the log with the history the server sent on join (once per session).
     if snap.me.is_some() && app.ui.chat_seeded_for != snap.me {
         app.ui.chat_seeded_for = snap.me;
-        for c in snap.chat_history.iter().rev() {
-            app.ui.log.push_history_front(format!("{}: {}", c.nickname, c.text));
-        }
+        let history = snap.chat_history.iter().map(|c| format!("{}: {}", c.nickname, c.text));
+        app.ui.log.add_history(history.collect());
     }
     ui.horizontal(|ui| {
         theme::section(ui, "Chat");
@@ -119,5 +118,28 @@ mod tests {
         app.ends.events.send(UiEvent::Motd("Movie night at 9".into())).unwrap();
         app.harness.run();
         app.harness.get_by_label("Movie night at 9");
+    }
+
+    /// The chat of the room one is in, and of no other: not of the one left before.
+    #[test]
+    fn each_room_has_its_own_chat() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob", &["hello from room one"]));
+        app.harness.get_by_label_contains("hello from room one");
+        app.show(Snapshot::default());
+        app.show(testing::in_room(1, "ann", &["hello from room two"]));
+        app.harness.get_by_label_contains("hello from room two");
+        assert!(app.harness.query_by_label_contains("hello from room one").is_none());
+    }
+
+    /// Joined again under a new id (the old session had expired): what was said meanwhile is
+    /// added, what is there already is not shown twice.
+    #[test]
+    fn joining_again_adds_only_what_was_missed() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob", &["one", "two"]));
+        app.show(testing::in_room(3, "bob", &["two", "three"]));
+        let shown: Vec<_> = app.harness.state().ui.log.iter().map(|e| e.text.clone()).collect();
+        assert_eq!(shown, ["bob: one", "bob: two", "bob: three"]);
     }
 }
