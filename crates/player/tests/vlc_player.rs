@@ -177,6 +177,7 @@ async fn vlc_says_that_the_next_item_opens_paused_and_at_normal_speed() {
             PlayerEvent::Pause(p) => paused = p,
             PlayerEvent::Speed(s) => speed = s,
             PlayerEvent::FileLoaded { .. } => break,
+            PlayerEvent::LoadFailed { message } => panic!("{message}"),
             _ => {}
         }
     }
