@@ -140,13 +140,16 @@ fn address_hint(config: &ServerConfig) -> Option<&'static str> {
 }
 
 /// Every room besides the main one, with its links.
-fn print_other_rooms(config: &ServerConfig, data_dir: &Path, pin: &str) -> anyhow::Result<()> {
+fn print_other_rooms(config: &ServerConfig, data_dir: &Path, pin: &str) {
     for name in sppy_server::rooms::list(data_dir) {
         let dir = sppy_server::rooms::room_dir(data_dir, &name);
         println!();
-        print_room(config, Some(&name), &tokens::load_or_create(&dir)?.0, pin);
+        match tokens::load_or_create(&dir) {
+            Ok((t, _)) => print_room(config, Some(&name), &t, pin),
+            // The other rooms are fine, and the server runs without this one.
+            Err(e) => println!("Room {name}: cannot be opened: {e}"),
+        }
     }
-    Ok(())
 }
 
 fn tokens_text(config: &ServerConfig, t: &tokens::Tokens, ip: Option<IpAddr>, pin: &str) -> String {
@@ -198,7 +201,7 @@ async fn main() -> anyhow::Result<()> {
             println!("New certificate made: the links pin it, so all of them change.");
             println!();
             print_room(&config, None, &tokens::load_or_create(&data_dir)?.0, &pin);
-            print_other_rooms(&config, &data_dir, &pin)?;
+            print_other_rooms(&config, &data_dir, &pin);
             print_address_hint(&config);
             println!();
             println!("Restart the server to use it; until then it keeps the old one. Then hand");
@@ -209,7 +212,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("No rooms besides the main one. Add one: sppy-server room add <name>");
             } else {
                 let pin = tls::load_or_create(&data_dir)?.pin;
-                print_other_rooms(&config, &data_dir, &pin)?;
+                print_other_rooms(&config, &data_dir, &pin);
                 print_address_hint(&config);
             }
         }
@@ -237,7 +240,7 @@ async fn main() -> anyhow::Result<()> {
                 tokens::Tokens { host: handle.host_token.clone(), invite: handle.invite_token() };
             let shown = ServerConfig { listen: handle.local_addr, ..shown };
             print_room(&shown, None, &tokens, &handle.cert_pin);
-            print_other_rooms(&shown, &data_dir_shown, &handle.cert_pin)?;
+            print_other_rooms(&shown, &data_dir_shown, &handle.cert_pin);
             print_address_hint(&shown);
             tokio::signal::ctrl_c().await.context("cannot wait for Ctrl-C")?;
             tracing::info!("shutting down");

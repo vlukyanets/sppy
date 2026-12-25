@@ -117,7 +117,11 @@ pub async fn start_with(
     for name in rooms::list(&data_dir) {
         let id = sppy_proto::RoomId(name.clone());
         let dir = rooms::room_dir(&data_dir, &name);
-        slots.push(hub::open_room(&dir, room::RoomConfig { room_id: id, ..room_config.clone() })?);
+        match hub::open_room(&dir, room::RoomConfig { room_id: id, ..room_config.clone() }) {
+            Ok(slot) => slots.push(slot),
+            // The others are fine. It opens once its files are, like one added meanwhile.
+            Err(e) => tracing::error!("cannot open room {name}: {e}"),
+        }
     }
     let main_tokens = slots[0].tokens.clone();
     let tls = tls::load_or_create(&data_dir)?;

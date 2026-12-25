@@ -387,6 +387,26 @@ async fn a_room_added_while_the_server_runs_can_play_the_library() {
     server.shutdown().await;
 }
 
+/// One room whose tokens cannot be read does not keep the others from opening. Once its file
+/// is right again, its links work without a restart.
+#[tokio::test]
+async fn a_broken_room_does_not_stop_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = sppy_server::rooms::add(dir.path(), "movies").unwrap();
+    let file = sppy_server::rooms::room_dir(dir.path(), "movies").join("tokens.toml");
+    let good = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "host = 1").unwrap();
+    let started = sppy_server::start(test_config(), dir.path().into()).await;
+    let server = started.expect("the main room is fine");
+    TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "a").await;
+
+    std::fs::write(&file, good).unwrap();
+    let (_b, w) =
+        TestClient::join(server.local_addr, Auth::Invite { token: movies.invite }, "b").await;
+    assert_eq!(w.room.room_id, RoomId("movies".into()));
+    server.shutdown().await;
+}
+
 /// Nobody, the host included, could join: said at the start, not to everyone who tries.
 #[tokio::test]
 async fn a_server_for_nobody_does_not_start() {
