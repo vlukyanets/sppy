@@ -193,9 +193,18 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
 }
 
-/// Confirmation before removing someone from the room.
-pub fn kick_dialog(app: &mut SppyApp, ctx: &egui::Context) {
+/// Confirmation before removing someone from the room, for as long as they are in it: the
+/// same id may be someone else's in the next room.
+pub fn kick_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     let Some((pid, name)) = app.ui.confirm_kick.clone() else { return };
+    let here = snap
+        .room
+        .as_ref()
+        .is_some_and(|r| r.participants.iter().any(|p| p.id == pid && p.nickname == name));
+    if !here {
+        app.ui.confirm_kick = None;
+        return;
+    }
     egui::Window::new("Remove participant").collapsible(false).resizable(false).show(ctx, |ui| {
         ui.label(format!("Remove {name} from the room?"));
         ui.checkbox(&mut app.ui.kick_new_link, "Also change the invite link").on_hover_text(
@@ -246,6 +255,7 @@ mod tests {
         use sppy_proto::ParticipantId;
         for new_link in [false, true] {
             let mut app = crate::testing::app(crate::testing::config());
+            app.show(crate::testing::in_room(1, "bob", &[]));
             app.harness.state_mut().ui.confirm_kick = Some((ParticipantId(2), "bob".into()));
             app.harness.run();
             if new_link {
@@ -260,6 +270,24 @@ mod tests {
             assert!(sent.contains(&UiCommand::Kick(ParticipantId(2))), "{sent:?}");
             assert_eq!(sent.contains(&UiCommand::RotateInvite), new_link, "{sent:?}");
         }
+    }
+
+    /// "Remove bob?" is about bob: someone else may have the same id in the next room, or
+    /// after the server restarted.
+    #[test]
+    fn the_question_to_remove_someone_ends_with_them() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        use sppy_proto::ParticipantId;
+        let mut app = crate::testing::app(crate::testing::config());
+        app.show(crate::testing::in_room(1, "bob", &[]));
+        app.harness.state_mut().ui.confirm_kick = Some((ParticipantId(2), "bob".into()));
+        app.harness.run();
+        app.harness.get_by_role_and_label(Role::Button, "Remove");
+        app.show(crate::testing::in_room(1, "ann", &[]));
+        assert!(app.harness.query_by_role_and_label(Role::Button, "Remove").is_none());
+        app.show(crate::testing::in_room(1, "bob", &[]));
+        assert!(app.harness.query_by_role_and_label(Role::Button, "Remove").is_none(), "is over");
     }
 
     #[test]

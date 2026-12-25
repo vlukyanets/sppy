@@ -569,7 +569,7 @@ impl eframe::App for SppyApp {
         let bottom = ui::theme::panel_frame(ui, egui::Margin::symmetric(14, 4));
         egui::Panel::bottom("status").frame(bottom).show(ui, |ui| ui::status_line(self, ui, &snap));
         ui::settings::show(self, &ctx, &snap);
-        ui::participants::kick_dialog(self, &ctx);
+        ui::participants::kick_dialog(self, &ctx, &snap);
         ui::connect::stop_hosting_dialog(self, &ctx);
         ui::updates::confirm_dialog(self, &ctx);
         ui::about::licenses_window(self, &ctx);
