@@ -125,7 +125,7 @@ impl Media {
 pub(crate) struct Current {
     pub id: ItemId,
     pub phase: Phase,
-    file_id: Option<FileId>,
+    pub file_id: Option<FileId>,
     /// Its subtitles in the order the player gets them: preferred language first.
     subtitles: Vec<Subtitle>,
     /// The player could not open it, or lost it.
@@ -146,6 +146,17 @@ pub(crate) struct Items {
     pub stream_fallback: HashSet<ItemId>,
     /// Items whose VobSub pairs were fetched (or could not be) once already.
     subtitles_tried: HashSet<ItemId>,
+    pub ahead: Ahead,
+}
+
+/// Fetching the next item ahead.
+#[derive(Debug, Default)]
+pub(crate) struct Ahead {
+    /// What was last looked for on this machine, and what was known then: whether the item
+    /// had a fingerprint, and how many files my folders had.
+    pub asked: Option<(ItemId, bool, Option<usize>)>,
+    /// The file last fetched.
+    pub fetching: Option<FileId>,
 }
 
 /// Cache paths of a library file and of each of its subtitles; `None` if the server sent an
@@ -265,11 +276,13 @@ impl ClientMachine {
         self.recheck_local();
         // The current item may be known only now.
         self.apply_playback();
+        self.maybe_prefetch();
     }
 
     pub(crate) fn on_local_scanned(&mut self, files: usize) {
         self.local.indexed_files = Some(files);
         self.recheck_local();
+        self.maybe_prefetch();
     }
 
     /// While the current item is being identified or downloaded, look again once its
@@ -557,15 +570,14 @@ impl ClientMachine {
         if self.loaded_item().is_none() {
             return;
         }
-        let local = delivery == Delivery::Local;
         let (paused, speed) = (self.player.paused, self.player.speed);
         self.set_phase(Phase::Opening(Media::new(delivery, paused, speed)));
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
         self.player_cmd(PlayerCmd::Load { media, subtitles });
-        if local {
-            self.maybe_prefetch();
-        }
+        // The next item's copy may be gone since it was last looked for.
+        self.items.ahead.asked = None;
+        self.maybe_prefetch();
     }
 
     pub(crate) fn fail(&mut self, message: String) {

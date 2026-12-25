@@ -111,14 +111,24 @@ impl ClientMachine {
         list.get(pos + 1)
     }
 
-    /// Preload mode: fetch the item after the current one in the background, unless this
-    /// machine has it already.
+    /// Preload mode: once the current item plays from this machine, fetch the one after it in
+    /// the background, unless it is here already. Called whenever that may have changed;
+    /// what was asked already is not asked again.
     pub(crate) fn maybe_prefetch(&mut self) {
         if !self.settings.prefetch_next || self.settings.mode != crate::api::DeliveryMode::Preload {
             return;
         }
+        let plays_local = self.items.current.as_ref().is_some_and(
+            |c| matches!(&c.phase, Phase::Opening(m) | Phase::Following(m) if m.local()),
+        );
+        if !plays_local {
+            return;
+        }
         let Some(next) = self.next_item().cloned() else { return };
-        if matches!(next.source, Source::File { .. }) {
+        let asked = (next.item_id, next.fingerprint.is_some(), self.local.indexed_files);
+        if matches!(next.source, Source::File { .. })
+            && self.items.ahead.asked.replace(asked) != Some(asked)
+        {
             let request = self.locate_request(&next);
             self.out.push(Effect::Locate {
                 item_id: next.item_id,
@@ -144,6 +154,13 @@ impl ClientMachine {
         let subtitles =
             crate::media::order_subtitles(&next.subtitles, &self.settings.languages.subtitles);
         if let Some(job) = self.download_job(id, file_id, &subtitles) {
+            // Another was next before. The current item's own download is not to be stopped.
+            if let Some(old) = self.items.ahead.fetching.replace(job.file_id.clone())
+                && old != job.file_id
+                && !self.items.current.as_ref().is_some_and(|c| c.file_id.as_ref() == Some(&old))
+            {
+                self.out.push(Effect::CancelDownload(old));
+            }
             self.out.push(Effect::Download { job, priority: Priority::Prefetch });
         }
     }
@@ -178,5 +195,6 @@ impl ClientMachine {
     pub(crate) fn set_mode(&mut self, mode: crate::api::DeliveryMode) {
         self.settings.mode = mode;
         self.local.mode = mode;
+        self.maybe_prefetch();
     }
 }
