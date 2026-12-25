@@ -102,7 +102,6 @@ impl ClientMachine {
             library: c.library.clone(),
             invite_token: c.invite_token.clone(),
             server_folders: c.server_folders.clone(),
-            chat_history: c.chat_history.clone(),
             player_open: self.player.is_open(),
             link_question: self.link_question(),
             local: self.local.clone(),

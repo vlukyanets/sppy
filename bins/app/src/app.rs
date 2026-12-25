@@ -36,7 +36,8 @@ pub struct UiState {
     pub last_error: Option<String>,
     pub url: String,
     pub chat: String,
-    pub chat_seeded_for: Option<sppy_proto::ParticipantId>,
+    /// The last frame was in a room.
+    pub was_in_room: bool,
     pub settings_open: bool,
     /// What the Settings window shows, while it is open.
     pub settings: Option<ui::settings::Edited>,
@@ -155,7 +156,7 @@ impl SppyApp {
             last_error: None,
             url: String::new(),
             chat: String::new(),
-            chat_seeded_for: None,
+            was_in_room: false,
             settings_open: false,
             settings: None,
             confirm_kick: None,
@@ -504,8 +505,9 @@ impl SppyApp {
     fn drain_events(&mut self) {
         loop {
             match self.events.try_recv() {
-                Ok(UiEvent::Chat(c)) => {
-                    self.push_log(LogKind::Chat, format!("{}: {}", c.nickname, c.text))
+                Ok(UiEvent::Chat(c)) => self.push_log(LogKind::Chat, chat_line(&c)),
+                Ok(UiEvent::ChatHistory(h)) => {
+                    self.ui.log.add_history(h.iter().map(chat_line).collect());
                 }
                 Ok(UiEvent::Notice(t)) => self.push_log(LogKind::Notice, t),
                 Ok(UiEvent::Error(t)) => self.push_log(LogKind::Error, t),
@@ -527,6 +529,10 @@ impl SppyApp {
             self.rt.block_on(host.shutdown());
         }
     }
+}
+
+fn chat_line(c: &sppy_proto::ChatMessage) -> String {
+    format!("{}: {}", c.nickname, c.text)
 }
 
 impl eframe::App for SppyApp {
@@ -555,7 +561,7 @@ impl eframe::App for SppyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.snapshot();
         let ctx = ui.ctx().clone();
-        if snap.me.is_none() && self.ui.chat_seeded_for.take().is_some() {
+        if std::mem::replace(&mut self.ui.was_in_room, snap.me.is_some()) && snap.me.is_none() {
             self.ui.log.leave_room();
         }
         let online = matches!(
@@ -601,7 +607,7 @@ impl eframe::App for SppyApp {
                     ui::host::show(self, ui, &snap);
                 }
                 ui.add_space(8.0);
-                ui::chat::show(self, ui, &snap);
+                ui::chat::show(self, ui);
             });
         let content = ui::theme::content_frame(ui);
         egui::CentralPanel::default().frame(content).show(ui, |ui| {

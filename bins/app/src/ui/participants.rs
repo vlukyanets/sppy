@@ -255,7 +255,7 @@ mod tests {
         use sppy_proto::ParticipantId;
         for new_link in [false, true] {
             let mut app = crate::testing::app(crate::testing::config());
-            app.show(crate::testing::in_room(1, "bob", &[]));
+            app.show(crate::testing::in_room(1, "bob"));
             app.harness.state_mut().ui.confirm_kick = Some((ParticipantId(2), "bob".into()));
             app.harness.run();
             if new_link {
@@ -280,13 +280,13 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         use sppy_proto::ParticipantId;
         let mut app = crate::testing::app(crate::testing::config());
-        app.show(crate::testing::in_room(1, "bob", &[]));
+        app.show(crate::testing::in_room(1, "bob"));
         app.harness.state_mut().ui.confirm_kick = Some((ParticipantId(2), "bob".into()));
         app.harness.run();
         app.harness.get_by_role_and_label(Role::Button, "Remove");
-        app.show(crate::testing::in_room(1, "ann", &[]));
+        app.show(crate::testing::in_room(1, "ann"));
         assert!(app.harness.query_by_role_and_label(Role::Button, "Remove").is_none());
-        app.show(crate::testing::in_room(1, "bob", &[]));
+        app.show(crate::testing::in_room(1, "bob"));
         assert!(app.harness.query_by_role_and_label(Role::Button, "Remove").is_none(), "is over");
     }
 

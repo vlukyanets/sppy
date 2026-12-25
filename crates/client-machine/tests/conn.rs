@@ -52,8 +52,10 @@ fn become_host_connects_to_the_local_listen_address() {
 fn the_welcome_fills_the_snapshot() {
     let mut h = Harness::new();
     let mut w = welcome(vec![file_item(1, None)], playback(Some(1), 0, 0, true));
-    w.chat_history = vec![ChatMessage { from: OTHER, nickname: "bob".into(), text: "hi".into() }];
-    h.connected(w);
+    let said = vec![ChatMessage { from: OTHER, nickname: "bob".into(), text: "hi".into() }];
+    w.chat_history = said.clone();
+    let effects = h.connected(w.clone());
+    assert!(emitted(&effects).contains(&UiEvent::ChatHistory(said.clone())));
     let s = h.snap();
     assert_eq!(s.connection, ConnState::Connected);
     assert_eq!(s.me, Some(ME));
@@ -61,7 +63,9 @@ fn the_welcome_fills_the_snapshot() {
     assert_eq!(s.room, Some(room()));
     assert_eq!(s.playlist.len(), 1);
     assert_eq!(s.playback.and_then(|p| p.item_id), Some(ItemId(1)));
-    assert_eq!(s.chat_history.len(), 1);
+    // Back after a lost connection: something may have been said meanwhile.
+    let again = h.conn(ConnInput::Connected { welcome: w, resumed: true });
+    assert!(emitted(&again).contains(&UiEvent::ChatHistory(said)));
 }
 
 #[test]
@@ -100,20 +104,6 @@ fn nothing_is_sent_without_a_connection() {
     let mut h = Harness::new();
     assert!(sent(&h.ui(UiCommand::Play)).is_empty());
     assert!(sent(&h.ui(UiCommand::Chat("hi".into()))).is_empty());
-}
-
-#[test]
-fn chat_is_kept_to_fifty_lines() {
-    let mut h = Harness::new();
-    h.connected(empty_welcome());
-    for i in 0..60 {
-        let c = ChatMessage { from: OTHER, nickname: "bob".into(), text: format!("{i}") };
-        let effects = h.msg(ServerMsg::Event(Event::Chat(c.clone())));
-        assert!(emitted(&effects).contains(&UiEvent::Chat(c)));
-    }
-    let history = h.snap().chat_history;
-    assert_eq!(history.len(), 50);
-    assert_eq!(history[0].text, "10");
 }
 
 #[test]
@@ -246,7 +236,7 @@ fn disconnect_forgets_the_server() {
         (s.me, s.room, s.playback, s.library, s.invite_token, s.server_offset_ms),
         (None, None, None, None, None, None)
     );
-    assert!(s.playlist.is_empty() && s.chat_history.is_empty() && s.progress.is_empty());
+    assert!(s.playlist.is_empty() && s.progress.is_empty());
     // Another server: nothing of the first one goes with the new connection.
     h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
     assert_eq!(h.snap().playlist, []);

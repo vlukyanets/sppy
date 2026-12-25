@@ -1,17 +1,11 @@
 //! Chat and the event log in one list (events can be hidden), plus the input line.
 
-use sppy_client_core::api::{Snapshot, UiCommand};
+use sppy_client_core::api::UiCommand;
 
 use super::theme;
 use crate::app::{LogKind, SppyApp};
 
-pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    // Seed the log with the history the server sent on join (once per session).
-    if snap.me.is_some() && app.ui.chat_seeded_for != snap.me {
-        app.ui.chat_seeded_for = snap.me;
-        let history = snap.chat_history.iter().map(|c| format!("{}: {}", c.nickname, c.text));
-        app.ui.log.add_history(history.collect());
-    }
+pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         theme::section(ui, "Chat");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -120,26 +114,56 @@ mod tests {
         app.harness.get_by_label("Movie night at 9");
     }
 
+    fn said(lines: &[&str]) -> Vec<ChatMessage> {
+        let line = |text: &&str| ChatMessage {
+            from: ParticipantId(2),
+            nickname: "bob".into(),
+            text: (*text).into(),
+        };
+        lines.iter().map(line).collect()
+    }
+
+    /// Join a room whose chat has `chat` in it.
+    fn join(app: &mut testing::TestApp, me: u64, chat: &[&str]) {
+        app.ends.events.send(UiEvent::ChatHistory(said(chat))).unwrap();
+        app.show(testing::in_room(me, "bob"));
+    }
+
+    fn log(app: &testing::TestApp) -> Vec<String> {
+        app.harness.state().ui.log.iter().map(|e| e.text.clone()).collect()
+    }
+
     /// The chat of the room one is in, and of no other: not of the one left before.
     #[test]
     fn each_room_has_its_own_chat() {
         let mut app = testing::app(testing::config());
-        app.show(testing::in_room(1, "bob", &["hello from room one"]));
+        join(&mut app, 1, &["hello from room one"]);
         app.harness.get_by_label_contains("hello from room one");
         app.show(Snapshot::default());
-        app.show(testing::in_room(1, "ann", &["hello from room two"]));
+        join(&mut app, 1, &["hello from room two"]);
         app.harness.get_by_label_contains("hello from room two");
         assert!(app.harness.query_by_label_contains("hello from room one").is_none());
     }
 
-    /// Joined again under a new id (the old session had expired): what was said meanwhile is
-    /// added, what is there already is not shown twice.
+    /// Joined again (the old session had expired, or the connection was lost): what was said
+    /// meanwhile is added, what is there already is not shown twice.
     #[test]
     fn joining_again_adds_only_what_was_missed() {
         let mut app = testing::app(testing::config());
-        app.show(testing::in_room(1, "bob", &["one", "two"]));
-        app.show(testing::in_room(3, "bob", &["two", "three"]));
-        let shown: Vec<_> = app.harness.state().ui.log.iter().map(|e| e.text.clone()).collect();
-        assert_eq!(shown, ["bob: one", "bob: two", "bob: three"]);
+        join(&mut app, 1, &["one", "two"]);
+        join(&mut app, 3, &["two", "three"]);
+        join(&mut app, 3, &["two", "three", "four"]);
+        assert_eq!(log(&app), ["bob: one", "bob: two", "bob: three", "bob: four"]);
+    }
+
+    /// Written before the window drew a frame of the room (it was hidden).
+    #[test]
+    fn a_line_written_right_after_joining_is_shown_once_and_last() {
+        let mut app = testing::app(testing::config());
+        join(&mut app, 1, &["one", "two"]);
+        app.ends.events.send(UiEvent::ChatHistory(said(&["one", "two", "three"]))).unwrap();
+        app.ends.events.send(UiEvent::Chat(said(&["four"]).remove(0))).unwrap();
+        app.show(testing::in_room(3, "bob"));
+        assert_eq!(log(&app), ["bob: one", "bob: two", "bob: three", "bob: four"]);
     }
 }

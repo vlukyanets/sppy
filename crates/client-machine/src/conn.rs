@@ -5,16 +5,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use sppy_common::link::{ServerAddress, parse_address};
 use sppy_proto::{
-    Action, ChatMessage, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId,
-    PlaybackState, ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Welcome,
+    Action, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId, PlaybackState,
+    ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Welcome,
 };
 
 use crate::ClientMachine;
 use crate::api::{AuthToken, ConnState, DelayHint, ServerFolders, UiCommand, UiEvent};
 use crate::io::{ConnInput, Effect};
 use crate::notice::{denied_text, nickname, osd_worthy, reject_text, render_notice};
-
-const CHAT_HISTORY: usize = 50;
 
 /// Where the local client should connect to reach a server listening on `listen`
 /// (`0.0.0.0` / `::` are not connectable: use the matching loopback).
@@ -51,7 +49,6 @@ pub(crate) struct Conn {
     pub library: Option<Vec<LibraryNode>>,
     pub invite_token: Option<String>,
     pub server_folders: Option<ServerFolders>,
-    pub chat_history: Vec<ChatMessage>,
     /// Whom the server says keep holding the room up, and in which run of an item. Asked
     /// about one after the other.
     pub keeps_delaying: Vec<(ParticipantId, RunId)>,
@@ -282,10 +279,12 @@ impl ClientMachine {
         c.room = Some(welcome.room);
         c.playlist = welcome.playlist;
         c.playback = Some(welcome.playback);
-        c.chat_history = welcome.chat_history;
         // For a newcomer, participants and runs may be numbered anew: the server restarted.
         if !resumed {
             c.keeps_delaying.clear();
+        }
+        if !welcome.chat_history.is_empty() {
+            self.emit(UiEvent::ChatHistory(welcome.chat_history));
         }
         // A resumed session has seen it already.
         if !resumed && let Some(motd) = welcome.motd {
@@ -355,10 +354,6 @@ impl ClientMachine {
             ServerMsg::Event(Event::Chat(c)) => {
                 let line = format!("{}: {}", c.nickname, c.text);
                 let from_me = Some(c.from) == self.conn.me;
-                self.conn.chat_history.push(c.clone());
-                if self.conn.chat_history.len() > CHAT_HISTORY {
-                    self.conn.chat_history.remove(0);
-                }
                 self.emit(UiEvent::Chat(c));
                 if !from_me {
                     self.osd(&line);

@@ -79,8 +79,8 @@ fn build(config: ClientConfig, update_url: String, updates: bool) -> TestApp {
     TestApp { harness, ends, launched, _home: home }
 }
 
-/// In a room as its host with the id `me`, with `other` (id 2), who wrote `chat` so far.
-pub fn in_room(me: u64, other: &str, chat: &[&str]) -> Snapshot {
+/// In a room as its host with the id `me`, with `other` (id 2).
+pub fn in_room(me: u64, other: &str) -> Snapshot {
     let person = |id, nickname: &str| Participant {
         id: ParticipantId(id),
         nickname: nickname.into(),
@@ -90,11 +90,6 @@ pub fn in_room(me: u64, other: &str, chat: &[&str]) -> Snapshot {
         connected: true,
         status: PlayerReport::Ready,
         ready: false,
-    };
-    let said = |text: &&str| ChatMessage {
-        from: ParticipantId(2),
-        nickname: other.into(),
-        text: (*text).into(),
     };
     Snapshot {
         connection: ConnState::Connected,
@@ -108,7 +103,6 @@ pub fn in_room(me: u64, other: &str, chat: &[&str]) -> Snapshot {
             repeat: Repeat::Off,
             settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
         }),
-        chat_history: chat.iter().map(said).collect(),
         ..Snapshot::default()
     }
 }

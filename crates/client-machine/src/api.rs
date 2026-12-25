@@ -189,7 +189,6 @@ pub struct Snapshot {
     pub player_open: bool,
     /// The local player's position (extrapolated), once a file is loaded.
     pub player_position_ms: Option<u64>,
-    pub chat_history: Vec<ChatMessage>,
     pub local: LocalStatus,
     /// `server_time − local_time` relative to [`ClientHandle::epoch`].
     pub server_offset_ms: Option<i64>,
@@ -209,6 +208,9 @@ impl Snapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiEvent {
     Chat(ChatMessage),
+    /// The latest lines of the room's chat, at every (re)connection and before any
+    /// [`UiEvent::Chat`] of it. Some of them may have come before.
+    ChatHistory(Vec<ChatMessage>),
     Notice(String),
     Error(String),
     /// The server owner's message of the day, once per join.
