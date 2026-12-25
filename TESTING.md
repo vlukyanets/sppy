@@ -389,7 +389,8 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
 4. While the server runs: `sppy-server room add late` → its invite link joins at once.
 5. Restart the server → both rooms have their playlists and positions back.
 6. `sppy-server room remove movies` while the server runs → B is disconnected at once and
-   movies' links are refused ("This invite link is not valid any more").
+   movies' links are refused ("This invite link is not valid any more"). The same with
+   `room remove movies && room add movies` in one go; the new links open an empty room.
 7. While the server runs: `sppy-server rotate-invite` → the printed link joins, the old
    one is refused; those in the room stay. The same for `rotate-host-token`.
 

@@ -10,6 +10,9 @@ use crate::tokens::{self, Tokens};
 
 /// The main room's name: taken.
 pub const MAIN: &str = "main";
+/// In the directory of a room no server has opened yet. A running one that finds it where it
+/// has a room open knows that the room was removed and added again since it last looked.
+const NEW_FILE: &str = "new";
 const MAX_NAME_CHARS: usize = 32;
 
 /// Where the other rooms live.
@@ -46,7 +49,23 @@ pub fn add(data_dir: &Path, name: &str) -> Result<Tokens, ServerError> {
         return Err(ServerError::Config(format!("room {name:?} already exists")));
     }
     std::fs::create_dir_all(&dir)?;
+    // Before the tokens: with them the room is there for a server to see.
+    std::fs::write(dir.join(NEW_FILE), "")?;
     Ok(tokens::load_or_create(&dir)?.0)
+}
+
+/// Whether the room in `dir` was added and no server has opened it since.
+pub(crate) fn is_new(dir: &Path) -> bool {
+    dir.join(NEW_FILE).is_file()
+}
+
+/// A server opens the room in `dir`.
+pub(crate) fn opened(dir: &Path) {
+    if let Err(e) = std::fs::remove_file(dir.join(NEW_FILE))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("cannot remove {}: {e}", dir.join(NEW_FILE).display());
+    }
 }
 
 /// Delete a room: its tokens (links stop working), playlist and position. A running

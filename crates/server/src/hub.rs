@@ -196,12 +196,16 @@ impl RoomSlot {
     }
 
     /// Take up changes the command line made while the server runs: new tokens (the old
-    /// links no longer let anyone in; those in the room stay), or the room removed.
+    /// links no longer let anyone in; those in the room stay), or the room removed, and
+    /// maybe added again: then it is another one, opened like any new room.
     fn watch_files(&mut self, removable: bool) {
         if self.closed {
             return;
         }
-        if removable && !self.dir.join(tokens::TOKENS_FILE).is_file() {
+        let stamp = tokens::stamp(&self.dir);
+        let changed = stamp != self.tokens_stamp;
+        let gone = !self.dir.join(tokens::TOKENS_FILE).is_file();
+        if removable && (gone || changed && rooms::is_new(&self.dir)) {
             tracing::info!("room {} removed; closing it", self.room.state().room_id.0);
             for (_, (_, out)) in self.conns.drain() {
                 let _ =
@@ -212,8 +216,7 @@ impl RoomSlot {
             self.dirty = false;
             return;
         }
-        let stamp = tokens::stamp(&self.dir);
-        if stamp == self.tokens_stamp {
+        if !changed {
             return;
         }
         self.tokens_stamp = stamp;
@@ -754,7 +757,9 @@ impl Hub {
 
     fn shutdown(&mut self) {
         let now = self.clock.now_ms();
-        for slot in &mut self.slots {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            // Nothing of a room removed since the last tick goes into the one added after it.
+            slot.watch_files(i != MAIN);
             slot.save(now);
             for (_, (_, out)) in slot.conns.drain() {
                 let _ =
@@ -769,13 +774,18 @@ pub fn open_room(
     dir: &std::path::Path,
     config: RoomConfig,
 ) -> Result<RoomSlot, crate::ServerError> {
+    // In this order: if it is removed and added again from here on, the slot shows it.
+    let stamp = tokens::stamp(dir);
+    crate::rooms::opened(dir);
     let (t, _) = tokens::load_or_create(dir)?;
     let room = match crate::persist::load_state(dir) {
         Some(saved) => Room::restore(config, saved),
         None => Room::new(config),
     };
     let shared = SharedTokens { host: t.host, invite: Arc::new(RwLock::new(t.invite)) };
-    Ok(RoomSlot::new(room, dir.to_path_buf(), shared))
+    let mut slot = RoomSlot::new(room, dir.to_path_buf(), shared);
+    slot.tokens_stamp = stamp;
+    Ok(slot)
 }
 
 fn reject_message(code: &ErrorCode) -> String {
