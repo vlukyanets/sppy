@@ -107,6 +107,9 @@ fn resolve_program(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+/// The environment variable the module reads the secret from.
+const SECRET_VAR: &str = "SPPY_VLC_SECRET";
+
 /// A secret the module repeats so that another local program cannot pose as it.
 fn new_secret() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -121,7 +124,7 @@ fn new_secret() -> String {
 }
 
 impl VlcConfig {
-    fn args(&self, port: u16, secret: &str) -> Vec<String> {
+    fn args(&self, port: u16) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         if self.headless {
             args.extend(["-I", "dummy", "--vout=dummy", "--aout=dummy"].map(String::from));
@@ -147,9 +150,28 @@ impl VlcConfig {
             ]
             .map(String::from),
         );
-        args.push(format!("--lua-config=sppy={{port='{port}',secret='{secret}'}}"));
+        args.push(format!("--lua-config=sppy={{port='{port}'}}"));
         args.extend(self.extra_args.iter().cloned());
         args
+    }
+
+    fn command(&self, program: &Path, port: u16, secret: &str) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(self.args(port))
+            // Not an argument: those are visible to every user of the machine.
+            .env(SECRET_VAR, secret)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(home) = &self.isolated_home {
+            command
+                .env("XDG_DATA_HOME", home.join("data"))
+                .env("XDG_CONFIG_HOME", home.join("config"))
+                .env("XDG_CACHE_HOME", home.join("cache"));
+        }
+        command
     }
 }
 
@@ -271,20 +293,7 @@ impl VlcPlayer {
         let port = listener.local_addr().map_err(ipc_error)?.port();
         let secret = new_secret();
         let program = resolve_program(&cfg.path);
-        let mut command = tokio::process::Command::new(&program);
-        command
-            .args(cfg.args(port, &secret))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if let Some(home) = &cfg.isolated_home {
-            command
-                .env("XDG_DATA_HOME", home.join("data"))
-                .env("XDG_CONFIG_HOME", home.join("config"))
-                .env("XDG_CACHE_HOME", home.join("cache"));
-        }
-        let mut child = command.spawn().map_err(|e| {
+        let mut child = cfg.command(&program, port, &secret).spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 PlayerError::NotInstalled { player: "VLC", path: cfg.path.display().to_string() }
             } else {
@@ -743,6 +752,7 @@ mod tests {
     #[test]
     fn module_announces_the_version_the_backend_expects() {
         assert!(MODULE.contains(&format!("local VERSION = \"{MODULE_VERSION}\"")));
+        assert!(MODULE.contains(&format!("os.getenv(\"{SECRET_VAR}\")")));
     }
 
     /// A VLC that dies with a command unread resets the connection instead of closing it.
@@ -761,6 +771,15 @@ mod tests {
         drop(vlc);
         let end = tokio::time::timeout(Duration::from_secs(5), events.recv()).await;
         assert_eq!(end.expect("the driver goes on asking"), None);
+    }
+
+    /// Every user of the machine sees the arguments of every process.
+    #[test]
+    fn the_secret_is_not_among_the_arguments() {
+        let command = VlcConfig::default().command(Path::new("vlc"), 4000, "s3cret");
+        let args: Vec<_> = command.as_std().get_args().map(|a| a.to_string_lossy()).collect();
+        assert!(args.iter().any(|a| a.contains("4000")), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("s3cret")), "{args:?}");
     }
 
     #[test]

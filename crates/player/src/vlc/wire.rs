@@ -7,7 +7,7 @@
 use std::path::Path;
 
 /// Version the module sends in its hello; bumped with every change of the protocol.
-pub const MODULE_VERSION: &str = "3";
+pub const MODULE_VERSION: &str = "4";
 
 /// VLC's input state (`input_state_e`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
