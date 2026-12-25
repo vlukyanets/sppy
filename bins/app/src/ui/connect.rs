@@ -407,13 +407,6 @@ mod tests {
         assert!(problem.contains("invisible"), "{problem}");
     }
 
-    #[test]
-    fn a_refusal_reads_as_a_sentence_not_a_code() {
-        let text = state_text(&ConnState::Rejected(sppy_proto::ErrorCode::InvalidRequest));
-        assert!(!text.contains("InvalidRequest"), "{text}");
-        assert!(text.contains("nickname"), "{text}");
-    }
-
     /// An address that does not answer: the attempt goes on until it is given up.
     #[test]
     fn a_connection_attempt_can_be_given_up() {

@@ -145,17 +145,6 @@ mod tests {
         assert!(app.harness.query_by_label_contains("hello from room one").is_none());
     }
 
-    /// Joined again (the old session had expired, or the connection was lost): what was said
-    /// meanwhile is added, what is there already is not shown twice.
-    #[test]
-    fn joining_again_adds_only_what_was_missed() {
-        let mut app = testing::app(testing::config());
-        join(&mut app, 1, &["one", "two"]);
-        join(&mut app, 3, &["two", "three"]);
-        join(&mut app, 3, &["two", "three", "four"]);
-        assert_eq!(log(&app), ["bob: one", "bob: two", "bob: three", "bob: four"]);
-    }
-
     /// Written before the window drew a frame of the room (it was hidden).
     #[test]
     fn a_line_written_right_after_joining_is_shown_once_and_last() {

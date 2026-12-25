@@ -72,6 +72,8 @@ mod tests {
     fn version_and_help_print_instead_of_opening_the_window() {
         let Command::Print(version) = parse(args(&["--version"])) else { panic!() };
         assert!(version.starts_with(&format!("sppy {}", env!("CARGO_PKG_VERSION"))));
+        let protocol = format!("protocol v{}", sppy_proto::PROTOCOL_VERSION);
+        assert!(version.ends_with(&protocol), "{version}");
         assert_eq!(parse(args(&["-V"])), Command::Print(version));
         let Command::Print(help) = parse(args(&["--help"])) else { panic!() };
         assert!(help.contains("Usage: sppy") && help.contains("--version"), "{help}");

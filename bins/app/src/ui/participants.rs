@@ -239,14 +239,6 @@ mod tests {
         assert_eq!(status_text(&PlayerReport::Loading).2, None);
     }
 
-    /// "ready" is what Start on Ready asks for; a loaded file is "loaded", so the two pills
-    /// next to a name cannot be mistaken for each other.
-    #[test]
-    fn a_loaded_file_is_not_called_ready() {
-        let loaded = PlayerReport::Ready;
-        assert_eq!(status_text(&loaded), ("loaded", GREEN, None));
-    }
-
     /// A kicked participant still has the invite link: the host can change it at once.
     #[test]
     fn a_kick_can_also_change_the_invite_link() {
@@ -299,16 +291,10 @@ mod tests {
         assert_eq!(sync_text(-2_500, 100), ("-2.5 s".into(), RED));
     }
 
-    #[test]
-    fn ready_shows_only_while_the_room_asks_for_it() {
-        assert_eq!(ready_pill(false, true), None);
-        assert_eq!(ready_pill(true, true), Some(("ready", GREEN)));
-        assert_eq!(ready_pill(true, false), Some(("not ready", theme::MUTED)));
-    }
-
     /// Ready is about the start of an item: the pills show only while a start waits for
     /// it, and nobody's row has a tick to take it back while watching. Whose player is
-    /// closed is not waited for: no pill.
+    /// closed is not waited for: no pill. A loaded file is "loaded", never "ready", so the
+    /// two pills next to a name cannot be mistaken for each other.
     #[test]
     fn ready_is_shown_only_while_a_start_waits() {
         use egui::accesskit::Role;

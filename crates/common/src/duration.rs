@@ -569,12 +569,6 @@ mod tests {
     }
 
     #[test]
-    fn matroska_duration_in_the_default_scale() {
-        let f = mkv(&[info_el(None, Some(&5_400_000.0f64.to_be_bytes()))]);
-        assert_eq!(parse(&f), Some(5_400_000));
-    }
-
-    #[test]
     fn matroska_float32_and_custom_scale() {
         // 2700 ticks of 2 ms each = 5.4 s.
         let f = mkv(&[info_el(Some(2_000_000), Some(&2_700.0f32.to_be_bytes()))]);
@@ -617,6 +611,7 @@ mod tests {
     #[test]
     fn broken_matroska_gives_none() {
         let f = mkv(&[info_el(None, Some(&5_400_000.0f64.to_be_bytes()))]);
+        assert_eq!(parse(&f), Some(5_400_000), "whole");
         for cut in [5, 20, f.len() - 3] {
             assert_eq!(parse(&f[..cut]), None, "cut at {cut}");
         }

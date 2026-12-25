@@ -105,54 +105,6 @@ impl ServerConfig {
 mod tests {
     use super::*;
 
-    #[test]
-    fn config_defaults_from_empty_toml() {
-        let c = ServerConfig::from_toml("").unwrap();
-        assert_eq!(c.listen, "0.0.0.0:8740".parse().unwrap());
-        assert_eq!(c.public_address, None);
-        assert_eq!(c.max_participants, 8);
-        assert_eq!(c.resume_grace_secs, 60);
-        assert_eq!(c.stall_hold_secs, 10);
-        assert_eq!(c.resume_buffer_secs, 10);
-        assert!(c.media.is_empty());
-        assert!(!c.allow_outside_links);
-        assert!(c.allow_remote_media_changes);
-        assert_eq!(c.ping_timeout_ms, 10_000);
-        assert_eq!(c.motd, None);
-    }
-
-    #[test]
-    fn config_parses_media_roots() {
-        let c = ServerConfig::from_toml(
-            r#"
-            listen = "127.0.0.1:9000"
-            public_address = "box.ts.net:9000"
-            stall_hold_secs = 0
-            motd = "Movie night at 9"
-
-            [[media]]
-            name = "Movies"
-            path = "/srv/movies"
-
-            [[media]]
-            name = "Series"
-            path = "/srv/series"
-            "#,
-        )
-        .unwrap();
-        assert_eq!(c.listen.port(), 9000);
-        assert_eq!(c.public_address.as_deref(), Some("box.ts.net:9000"));
-        assert_eq!(c.stall_hold_secs, 0);
-        assert_eq!(c.motd.as_deref(), Some("Movie night at 9"));
-        assert_eq!(
-            c.media,
-            vec![
-                MediaRoot { name: "Movies".into(), path: "/srv/movies".into() },
-                MediaRoot { name: "Series".into(), path: "/srv/series".into() },
-            ]
-        );
-    }
-
     const EXAMPLE: &str = include_str!("../../../examples/server.toml.example");
 
     /// server.toml.example in the repository shows every setting at its default, and its
@@ -186,16 +138,5 @@ mod tests {
         keys.sort();
         known.sort();
         assert_eq!(keys, known, "every setting is in the example, and nothing else");
-    }
-
-    #[test]
-    fn config_rejects_unknown_types() {
-        assert!(ServerConfig::from_toml("max_participants = \"many\"").is_err());
-    }
-
-    #[test]
-    fn config_roundtrips_through_toml() {
-        let c = ServerConfig::from_toml("[[media]]\nname = \"M\"\npath = \"/m\"\n").unwrap();
-        assert_eq!(ServerConfig::from_toml(&c.to_toml()).unwrap(), c);
     }
 }

@@ -63,37 +63,33 @@ mod tests {
     }
 
     #[test]
-    fn numbers_sort_by_value() {
-        assert_eq!(
-            sorted(vec!["Season 10", "Season 2", "Season 1", "Season 9"]),
-            vec!["Season 1", "Season 2", "Season 9", "Season 10"]
-        );
-        assert_eq!(
-            sorted(vec!["S01E10.mkv", "S01E2.mkv", "S01E01.mkv"]),
-            vec!["S01E01.mkv", "S01E2.mkv", "S01E10.mkv"]
-        );
-    }
-
-    #[test]
-    fn case_insensitive_and_stable() {
-        assert_eq!(sorted(vec!["b", "A", "a"]), vec!["A", "a", "b"]);
+    fn names_sort_naturally() {
+        for (case, names, expected) in [
+            (
+                "numbers by value",
+                vec!["Season 10", "Season 2", "Season 1", "Season 9"],
+                vec!["Season 1", "Season 2", "Season 9", "Season 10"],
+            ),
+            (
+                "numbers inside a word",
+                vec!["S01E10.mkv", "S01E2.mkv", "S01E01.mkv"],
+                vec!["S01E01.mkv", "S01E2.mkv", "S01E10.mkv"],
+            ),
+            ("letter case", vec!["b", "A", "a"], vec!["A", "a", "b"]),
+            ("leading zeros", vec!["e007", "e7", "e06"], vec!["e06", "e007", "e7"]),
+            (
+                "a number too long for an integer",
+                vec!["n99999999999999999999999", "n2"],
+                vec!["n2", "n99999999999999999999999"],
+            ),
+            (
+                "other alphabets",
+                vec!["Серия 10", "Серия 2", "серия 1"],
+                vec!["серия 1", "Серия 2", "Серия 10"],
+            ),
+        ] {
+            assert_eq!(sorted(names), expected, "{case}");
+        }
         assert_eq!(natural_cmp("x", "x"), std::cmp::Ordering::Equal);
-    }
-
-    #[test]
-    fn leading_zeros_and_long_numbers() {
-        assert_eq!(sorted(vec!["e007", "e7", "e06"]), vec!["e06", "e007", "e7"]);
-        assert_eq!(
-            sorted(vec!["n99999999999999999999999", "n2"]),
-            vec!["n2", "n99999999999999999999999"]
-        );
-    }
-
-    #[test]
-    fn unicode_letters() {
-        assert_eq!(
-            sorted(vec!["Серия 10", "Серия 2", "серия 1"]),
-            vec!["серия 1", "Серия 2", "Серия 10"]
-        );
     }
 }

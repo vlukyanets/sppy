@@ -97,23 +97,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repeated_notices_collapse() {
-        let mut log = EventLog::new(10);
+    fn repeated_notices_collapse_but_chat_does_not() {
+        let mut log = EventLog::new(20);
         for _ in 0..10 {
             log.push(LogKind::Notice, "Yaroslav resumed".into());
         }
         log.push(LogKind::Chat, "bob: hi".into());
+        log.push(LogKind::Chat, "bob: hi".into());
         log.push(LogKind::Notice, "Yaroslav resumed".into());
         let lines: Vec<String> = log.iter().map(|e| e.display()).collect();
-        assert_eq!(lines, vec!["Yaroslav resumed ×10", "bob: hi", "Yaroslav resumed"]);
-    }
-
-    #[test]
-    fn chat_lines_never_collapse() {
-        let mut log = EventLog::new(10);
-        log.push(LogKind::Chat, "bob: lol".into());
-        log.push(LogKind::Chat, "bob: lol".into());
-        assert_eq!(log.iter().count(), 2);
+        assert_eq!(lines, ["Yaroslav resumed ×10", "bob: hi", "bob: hi", "Yaroslav resumed"]);
     }
 
     #[test]

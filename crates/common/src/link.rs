@@ -148,61 +148,79 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_sppys_link() {
-        let a = parse_address("sppys://box.ts.net:9000/abc").unwrap();
-        assert_eq!(
-            a,
-            ServerAddress {
-                host: "box.ts.net".into(),
-                port: 9000,
-                token: Some("abc".into()),
-                pin: None,
-            }
-        );
-        assert_eq!(a.ws_url(), "wss://box.ts.net:9000/ws");
-        assert_eq!(a.http_base(), "https://box.ts.net:9000");
-        assert_eq!(a.to_link(), "sppys://box.ts.net:9000/abc");
-    }
-
-    #[test]
-    fn parse_sppys_default_port() {
-        let a = parse_address("sppys://h/tok").unwrap();
-        assert_eq!(a.ws_url(), "wss://h:8740/ws");
-        assert_eq!(a.token.as_deref(), Some("tok"));
-    }
-
-    #[test]
-    fn parse_bare_host() {
-        let a = parse_address("  10.0.0.5  ").unwrap();
-        assert_eq!(
-            a,
-            ServerAddress { host: "10.0.0.5".into(), port: 8740, token: None, pin: None }
-        );
-        assert_eq!(parse_address("myhost:1234").unwrap().port, 1234);
-        assert_eq!(a.to_link(), "sppys://10.0.0.5:8740");
-    }
-
-    #[test]
-    fn parse_ipv6_bracketed() {
-        let a = parse_address("sppys://[fd7a::1]:8740/t").unwrap();
-        assert_eq!(a.host, "fd7a::1");
-        assert_eq!(a.ws_url(), "wss://[fd7a::1]:8740/ws");
-        assert_eq!(a.to_link(), "sppys://[fd7a::1]:8740/t");
-    }
-
-    /// `#<pin>`: the server's own certificate, checked against the link instead of a
-    /// certificate authority.
-    #[test]
-    fn parse_pinned_link() {
-        let a = parse_address("sppys://203.0.113.7:8740/tok#PIN_x-1").unwrap();
-        assert_eq!((a.token.as_deref(), a.pin.as_deref()), (Some("tok"), Some("PIN_x-1")));
-        assert_eq!(a.to_link(), "sppys://203.0.113.7:8740/tok#PIN_x-1");
-        assert_eq!(parse_address("sppys://h/tok").unwrap().pin, None);
-    }
-
-    #[test]
-    fn trailing_slash_means_no_token() {
-        assert_eq!(parse_address("sppys://h:1/").unwrap().token, None);
+    fn addresses_are_parsed_and_written_back() {
+        // Input; host, port, token, pin; the link and the WebSocket address made of them.
+        for (input, host, port, token, pin, link, ws_url) in [
+            (
+                "sppys://box.ts.net:9000/abc",
+                "box.ts.net",
+                9000,
+                Some("abc"),
+                None,
+                "sppys://box.ts.net:9000/abc",
+                "wss://box.ts.net:9000/ws",
+            ),
+            (
+                "sppys://h/tok",
+                "h",
+                8740,
+                Some("tok"),
+                None,
+                "sppys://h:8740/tok",
+                "wss://h:8740/ws",
+            ),
+            ("sppys://h:1/", "h", 1, None, None, "sppys://h:1", "wss://h:1/ws"),
+            (
+                "  10.0.0.5  ",
+                "10.0.0.5",
+                8740,
+                None,
+                None,
+                "sppys://10.0.0.5:8740",
+                "wss://10.0.0.5:8740/ws",
+            ),
+            (
+                "myhost:1234",
+                "myhost",
+                1234,
+                None,
+                None,
+                "sppys://myhost:1234",
+                "wss://myhost:1234/ws",
+            ),
+            (
+                "sppys://[fd7a::1]:8740/t",
+                "fd7a::1",
+                8740,
+                Some("t"),
+                None,
+                "sppys://[fd7a::1]:8740/t",
+                "wss://[fd7a::1]:8740/ws",
+            ),
+            // `#<pin>`: the server's own certificate, checked against the link instead of a
+            // certificate authority.
+            (
+                "sppys://203.0.113.7:8740/tok#PIN_x-1",
+                "203.0.113.7",
+                8740,
+                Some("tok"),
+                Some("PIN_x-1"),
+                "sppys://203.0.113.7:8740/tok#PIN_x-1",
+                "wss://203.0.113.7:8740/ws",
+            ),
+        ] {
+            let a = parse_address(input).unwrap();
+            let expected = ServerAddress {
+                host: host.into(),
+                port,
+                token: token.map(Into::into),
+                pin: pin.map(Into::into),
+            };
+            assert_eq!(a, expected, "{input}");
+            assert_eq!(a.to_link(), link, "{input}");
+            assert_eq!(a.ws_url(), ws_url, "{input}");
+        }
+        assert_eq!(parse_address("box:9000").unwrap().http_base(), "https://box:9000");
     }
 
     #[test]
@@ -236,41 +254,24 @@ mod invite_tests {
     use super::*;
 
     #[test]
-    fn link_prefers_public_address() {
-        let ip = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
-        assert_eq!(
-            invite_link(Some("box.ts.net:9000"), 8740, "tok", ip, "PIN"),
-            "sppys://box.ts.net:9000/tok#PIN"
-        );
-    }
-
-    #[test]
-    fn public_address_without_port_uses_listen_port() {
-        assert_eq!(
-            invite_link(Some("box.ts.net"), 8741, "tok", None, "PIN"),
-            "sppys://box.ts.net:8741/tok#PIN"
-        );
-        assert_eq!(
-            invite_link(Some("  "), 8741, "tok", None, "PIN"),
-            "sppys://127.0.0.1:8741/tok#PIN"
-        );
-    }
-
-    /// `sppys://` in the public address is a proxy with a real certificate: no pin.
-    #[test]
-    fn a_proxy_link_goes_without_the_pin() {
-        assert_eq!(
-            invite_link(Some("sppys://proxy.example.org"), 8740, "t", None, "PIN"),
-            "sppys://proxy.example.org:8740/t"
-        );
-    }
-
-    #[test]
-    fn link_falls_back_to_ip() {
+    fn invite_links_lead_to_the_public_address_or_this_machine() {
         let v4 = Some(IpAddr::V4(Ipv4Addr::new(100, 64, 1, 2)));
-        assert_eq!(invite_link(None, 8740, "tok", v4, "P"), "sppys://100.64.1.2:8740/tok#P");
         let v6 = Some(IpAddr::V6(Ipv6Addr::new(0xfd7a, 0, 0, 0, 0, 0, 0, 1)));
-        assert_eq!(invite_link(None, 8740, "tok", v6, "P"), "sppys://[fd7a::1]:8740/tok#P");
-        assert_eq!(invite_link(None, 8740, "tok", None, "P"), "sppys://127.0.0.1:8740/tok#P");
+        for (public_address, port, this_machine, expected) in [
+            (Some("box.ts.net:9000"), 8740, v4, "sppys://box.ts.net:9000/tok#PIN"),
+            (Some("box.ts.net"), 8741, None, "sppys://box.ts.net:8741/tok#PIN"),
+            // A proxy with a real certificate: no pin.
+            (Some("sppys://proxy.example.org"), 8740, None, "sppys://proxy.example.org:8740/tok"),
+            (Some("  "), 8741, None, "sppys://127.0.0.1:8741/tok#PIN"),
+            (None, 8740, v4, "sppys://100.64.1.2:8740/tok#PIN"),
+            (None, 8740, v6, "sppys://[fd7a::1]:8740/tok#PIN"),
+            (None, 8740, None, "sppys://127.0.0.1:8740/tok#PIN"),
+        ] {
+            assert_eq!(
+                invite_link(public_address, port, "tok", this_machine, "PIN"),
+                expected,
+                "{public_address:?}, {this_machine:?}"
+            );
+        }
     }
 }

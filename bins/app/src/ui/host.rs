@@ -170,7 +170,7 @@ mod tests {
         let h = controls(width);
         let combos: Vec<_> = h.get_all_by_role(Role::ComboBox).map(|n| n.rect()).collect();
         assert_eq!(combos.len(), 2, "control mode and lag policy");
-        assert_eq!(combos[0].left(), combos[1].left(), "the lists form a column");
+        assert_eq!(combos[0].left(), combos[1].left(), "the lists form a column at {width} px");
         let mut all = combos;
         all.push(h.get_by_role_and_label(Role::CheckBox, "on Ready").rect());
         all.push(h.get_by_role_and_label(Role::Button, "Rotate invite").rect());
@@ -193,12 +193,9 @@ mod tests {
     }
 
     #[test]
-    fn host_controls_fit_a_narrow_panel() {
-        assert_tidy(NARROW);
-    }
-
-    #[test]
-    fn host_controls_line_up_at_the_default_width() {
-        assert_tidy(DEFAULT);
+    fn host_controls_line_up_and_fit() {
+        for width in [NARROW, DEFAULT] {
+            assert_tidy(width);
+        }
     }
 }

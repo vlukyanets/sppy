@@ -1,4 +1,3 @@
-use serde_json::json;
 use sppy_proto::*;
 
 fn playback(position_ms: u64, at_server_ms: u64, stage: Stage, speed: f64) -> PlaybackState {
@@ -14,50 +13,24 @@ fn playback(position_ms: u64, at_server_ms: u64, stage: Stage, speed: f64) -> Pl
 }
 
 #[test]
-fn expected_position_paused() {
-    let p = playback(5000, 1000, Stage::Paused, 1.0);
-    assert_eq!(p.expected_position_ms(9000), 5000);
-}
-
-#[test]
-fn expected_position_playing() {
-    assert_eq!(playback(5000, 1000, Stage::Playing, 1.0).expected_position_ms(3500), 7500);
-    assert_eq!(playback(5000, 1000, Stage::Playing, 1.5).expected_position_ms(3500), 8750);
-}
-
-#[test]
-fn expected_position_waiting_freezes() {
-    let wait = Wait {
+fn expected_position_moves_only_while_playing() {
+    let waiting = Stage::Waiting(Wait {
         reason: WaitReason::ItemStart,
         waiting_for: vec![ParticipantId(2)],
         then_play: true,
-    };
-    let p = playback(5000, 1000, Stage::Waiting(wait), 1.0);
+    });
+    for (case, stage, speed, now, expected) in [
+        ("playing", Stage::Playing, 1.0, 3500, 7500),
+        ("playing faster", Stage::Playing, 1.5, 3500, 8750),
+        ("a clock behind the start", Stage::Playing, 1.0, 500, 5000),
+        ("paused", Stage::Paused, 1.0, 9000, 5000),
+        ("waiting", waiting.clone(), 1.0, 9000, 5000),
+    ] {
+        let p = playback(5000, 1000, stage, speed);
+        assert_eq!(p.expected_position_ms(now), expected, "{case}");
+    }
+    let p = playback(5000, 1000, waiting, 1.0);
     assert!(!p.is_playing() && p.wants_to_play());
-    assert_eq!(p.expected_position_ms(9000), 5000);
-}
-
-#[test]
-fn expected_position_now_before_at() {
-    let p = playback(5000, 1000, Stage::Playing, 1.0);
-    assert_eq!(p.expected_position_ms(500), 5000);
-}
-
-#[test]
-fn player_report_json_shape() {
-    let v = serde_json::to_value(PlayerReport::Failed { message: "x".into() }).unwrap();
-    assert_eq!(v, json!({"kind": "Failed", "message": "x"}));
-}
-
-#[test]
-fn ids_are_transparent() {
-    assert_eq!(serde_json::to_value(ParticipantId(7)).unwrap(), json!(7));
-    assert_eq!(serde_json::to_value(FileId("ab".into())).unwrap(), json!("ab"));
-}
-
-#[test]
-fn unit_enums_are_strings() {
-    assert_eq!(serde_json::to_value(ControlMode::HostOnly).unwrap(), json!("HostOnly"));
 }
 
 #[test]

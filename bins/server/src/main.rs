@@ -309,17 +309,23 @@ mod tests {
     }
 
     #[test]
-    fn links_use_the_public_address() {
-        let config = ServerConfig {
-            public_address: Some("box.ts.net".into()),
-            listen: "0.0.0.0:9000".parse().unwrap(),
-            ..ServerConfig::default()
-        };
-        let lan = Some("192.168.1.5".parse().unwrap());
-        assert_eq!(
-            links(&config, &tokens(), lan, "PIN"),
-            ("sppys://box.ts.net:9000/INV#PIN".into(), "sppys://box.ts.net:9000/HOST#PIN".into())
-        );
+    fn links_use_the_public_address_else_the_bound_one_or_this_machine() {
+        for (public_address, listen, address) in [
+            (Some("box.ts.net"), "0.0.0.0:9000", "box.ts.net:9000"),
+            (None, "0.0.0.0:8740", "192.168.1.5:8740"),
+            (None, "100.64.0.7:8740", "100.64.0.7:8740"),
+        ] {
+            let config = ServerConfig {
+                public_address: public_address.map(Into::into),
+                listen: listen.parse().unwrap(),
+                ..ServerConfig::default()
+            };
+            let this_machine = Some("192.168.1.5".parse().unwrap());
+            assert_eq!(
+                links(&config, &tokens(), this_machine, "PIN"),
+                (format!("sppys://{address}/INV#PIN"), format!("sppys://{address}/HOST#PIN"))
+            );
+        }
     }
 
     /// A public address that is not one is pointed out: the links fell back to this
@@ -333,14 +339,5 @@ mod tests {
         let named = ServerConfig { public_address: Some("box:9000".into()), ..Default::default() };
         assert_eq!(address_hint(&named), None);
         assert!(address_hint(&ServerConfig::default()).is_some_and(|h| h.contains("Tailscale")));
-    }
-
-    #[test]
-    fn links_fall_back_to_this_machine_or_the_bound_address() {
-        let lan = Some("192.168.1.5".parse().unwrap());
-        let config = ServerConfig::default();
-        assert_eq!(links(&config, &tokens(), lan, "P").0, "sppys://192.168.1.5:8740/INV#P");
-        let bound = ServerConfig { listen: "100.64.0.7:8740".parse().unwrap(), ..config };
-        assert_eq!(links(&bound, &tokens(), lan, "P").1, "sppys://100.64.0.7:8740/HOST#P");
     }
 }

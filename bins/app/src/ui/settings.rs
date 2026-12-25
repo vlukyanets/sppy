@@ -992,41 +992,21 @@ mod tests {
         h.get_by_role_and_label(Role::TextInput, label)
     }
 
-    #[test]
-    fn only_the_dead_band_is_shown_as_a_text_field() {
-        let h = sync();
-        assert_eq!(h.query_all_by_role(Role::SpinButton).count(), 0, "no drag values");
-        assert_eq!(h.query_all_by_role(Role::TextInput).count(), 1);
-        assert_eq!(field(&h, "Dead band").value().as_deref(), Some("100"));
-        assert!(h.query_by_label("Settle time").is_none(), "the rest only in client.toml");
-    }
-
-    #[test]
-    fn a_typo_keeps_the_value_and_blocks_save() {
-        let mut h = sync();
-        let dead_band = field(&h, "Dead band");
-        dead_band.focus();
-        dead_band.type_text("x");
-        h.run();
-        assert_eq!(h.state().params.dead_band_ms, 100, "the setting keeps its value");
-        h.get_by_label("Enter a whole number");
-        assert_eq!(
-            save_blocker(&h.state().drafts, &h.state().params, "").as_deref(),
-            Some("Fix the values in red to save.")
-        );
-    }
-
     /// The threshold it must stay above is not shown, so the field names the range.
     #[test]
     fn the_dead_band_stays_in_its_range() {
         let mut h = sync();
         let dead_band = field(&h, "Dead band");
+        assert_eq!(dead_band.value().as_deref(), Some("100"));
         dead_band.focus();
         dead_band.type_text("00");
         h.run();
         h.get_by_label("From 31 to 5000");
         assert_eq!(h.state().params.dead_band_ms, 100);
-        assert!(save_blocker(&h.state().drafts, &h.state().params, "").is_some());
+        assert_eq!(
+            save_blocker(&h.state().drafts, &h.state().params, "").as_deref(),
+            Some("Fix the values in red to save.")
+        );
         h.state_mut().drafts.get_mut("Dead band").expect("typed into").text.clear();
         h.run();
         field(&h, "Dead band").type_text("2000");
@@ -1063,27 +1043,6 @@ mod tests {
         h.get_by_label("From -600000 to 600000");
         assert_eq!(h.state().1, -250, "keeps the last valid value");
         assert!(save_blocker(&h.state().0, &SyncParams::default(), "").is_some());
-    }
-
-    /// Saved, the offset reaches the session at once and client.toml.
-    #[test]
-    fn save_applies_the_offset() {
-        let mut app = crate::testing::app(crate::testing::config());
-        app.harness.state_mut().ui.settings_open = true;
-        app.harness.run();
-        app.harness.get_by_label("My offset").scroll_to_me();
-        app.harness.run();
-        let field = app.harness.get_by_role_and_label(Role::TextInput, "My offset");
-        field.focus();
-        field.type_text("5");
-        app.harness.run();
-        app.harness.get_by_role_and_label(Role::Button, "Save").scroll_to_me();
-        app.harness.run();
-        app.harness.get_by_role_and_label(Role::Button, "Save").click();
-        app.harness.run();
-        let sent = app.sent();
-        assert!(sent.contains(&UiCommand::SetOffset(5)), "{sent:?}");
-        assert_eq!(app.harness.state().config.player.offset_ms, 5);
     }
 
     fn type_offset(app: &mut crate::testing::TestApp, text: &str) {
@@ -1124,6 +1083,7 @@ mod tests {
         type_offset(&mut app, "7");
         click(&mut app, "Save");
         assert_eq!(saved(&app).player.offset_ms, 7);
+        assert!(app.sent().contains(&UiCommand::SetOffset(7)), "the session gets it at once");
     }
 
     /// What changes elsewhere while the window is open is saved without its edits, and its
