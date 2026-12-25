@@ -219,6 +219,11 @@ impl Room {
         if self.position_of(item_id).is_none() {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         }
+        // Leaving the film for whatever comes after a missing file is not what was asked for.
+        if self.file_missing(item_id) {
+            return self.denied(pid, req_id, ErrorCode::UnknownFile);
+        }
+        self.tried.clear();
         let mut effects = self.change_item(now_ms, Some(item_id));
         effects.push(Effect::Persist);
         effects
@@ -273,19 +278,7 @@ impl Room {
         item_id: Option<ItemId>,
         paused: bool,
     ) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        let mut next = item_id;
-        while let Some(id) = next {
-            if self.file_missing(id) {
-                effects.push(Self::notice(
-                    None,
-                    NoticeAction::ItemSkipped { item_id: id, reason: SkipReason::FileMissing },
-                ));
-                next = self.item_after(id);
-            } else {
-                break;
-            }
-        }
+        let (next, skipped) = self.playable_from(item_id);
         // A closed player stays closed (and inactive) across item changes.
         for m in self.members.iter_mut() {
             m.info.ready = false;
@@ -309,11 +302,30 @@ impl Room {
         self.cause = None;
         // The statuses (all Loading now) first: notices name items and people.
         let mut out = vec![self.broadcast_room(), self.broadcast_playback()];
-        out.extend(effects);
+        out.extend(skipped);
         if let Some(id) = next {
             out.push(Self::notice(None, NoticeAction::ItemChanged { item_id: id }));
         }
         out
+    }
+
+    /// `item_id`, or the first item to come after it whose file is there and that nobody has
+    /// failed to open yet, with a notice for each missing file passed over. `None` if there
+    /// is none: each is looked at once.
+    pub(super) fn playable_from(&self, item_id: Option<ItemId>) -> (Option<ItemId>, Vec<Effect>) {
+        let mut skipped = Vec::new();
+        let mut next = item_id;
+        for _ in 0..self.playlist.len() {
+            let Some(id) = next else { break };
+            if self.file_missing(id) {
+                let reason = SkipReason::FileMissing;
+                skipped.push(Self::notice(None, NoticeAction::ItemSkipped { item_id: id, reason }));
+            } else if !self.tried.contains(&id) {
+                return (Some(id), skipped);
+            }
+            next = self.item_to_come(id);
+        }
+        (None, skipped)
     }
 
     fn file_missing(&self, id: ItemId) -> bool {
@@ -330,6 +342,12 @@ impl Room {
     pub(super) fn item_after(&self, id: ItemId) -> Option<ItemId> {
         let pos = self.position_of(id)?;
         self.playlist.get(pos + 1).map(|i| i.item_id)
+    }
+
+    /// The item after `id`; with everything repeated, the first one after the last.
+    pub(super) fn item_to_come(&self, id: ItemId) -> Option<ItemId> {
+        let first = || self.playlist.first().map(|i| i.item_id);
+        self.item_after(id).or_else(|| first().filter(|_| self.repeat == Repeat::All))
     }
 
     /// Index to insert at for `after` (None = start). None if `after` is unknown.

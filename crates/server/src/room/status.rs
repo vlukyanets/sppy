@@ -8,7 +8,7 @@ use sppy_proto::{
 };
 
 use super::stage::{is_starting, without};
-use super::{Effect, MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS, Room, StageEvent};
+use super::{Effect, MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS, Member, Room, StageEvent};
 
 const CHAT_HISTORY: usize = 50;
 const MAX_CHAT_CHARS: usize = 500;
@@ -84,7 +84,10 @@ impl Room {
         }
         if player_changed || ready_changed {
             self.room_dirty = true;
-            effects.extend(self.reevaluate_wait(now_ms));
+            effects.extend(match player {
+                PlayerReport::Closed => self.go_on_with_the_others(now_ms),
+                _ => self.reevaluate_wait(now_ms),
+            });
         }
         if player_changed && player == PlayerReport::Ended {
             effects.extend(self.check_item_end(now_ms));
@@ -111,7 +114,7 @@ impl Room {
         } else {
             self.stalled_since.remove(&pid);
         }
-        if !counted_before && self.counts(pid) && self.join_item_start(pid) {
+        if !counted_before && self.counts(pid) && self.join_wait(pid) {
             vec![self.broadcast_playback()]
         } else {
             Vec::new()
@@ -177,11 +180,13 @@ impl Room {
 
     /// Whoever takes part while the room waits for the start of an item (their player
     /// opened, they joined or came back) is waited for as well: otherwise the item would
-    /// start before their player has loaded it. Whether `pid` was added.
-    pub(super) fn join_item_start(&mut self, pid: ParticipantId) -> bool {
+    /// start before their player has loaded it. So is the first to come while the room
+    /// waits for someone buffering who has gone. Whether `pid` was added.
+    pub(super) fn join_wait(&mut self, pid: ParticipantId) -> bool {
+        let first = !self.counted().iter().any(|p| *p != pid);
         match &mut self.stage {
-            Stage::Waiting(Wait { reason: WaitReason::ItemStart, waiting_for, .. })
-                if !waiting_for.contains(&pid) =>
+            Stage::Waiting(Wait { reason, waiting_for, .. })
+                if (*reason == WaitReason::ItemStart || first) && !waiting_for.contains(&pid) =>
             {
                 waiting_for.push(pid);
                 true
@@ -214,9 +219,11 @@ impl Room {
         wait.waiting_for.iter().copied().filter(holds).collect()
     }
 
-    /// End the wait once everyone it waits for is ready or inactive.
+    /// End the wait once everyone it waits for is ready or inactive. While nobody watches
+    /// it goes on: the item would play to an empty room.
     pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
-        if self.stage.wait().is_none() || !self.holding_up().is_empty() {
+        let watched = self.members.iter().any(|m| m.info.is_watching());
+        if self.stage.wait().is_none() || !watched || !self.holding_up().is_empty() {
             return Vec::new();
         }
         self.go(now_ms, StageEvent::WaitOver);
@@ -262,26 +269,21 @@ impl Room {
             Self::notice(Some(pid), NoticeAction::WaitChanged { participant_id: target, wait }),
         ];
         if wait {
-            if self.counts(target) && self.join_item_start(target) {
+            if self.counts(target) && self.join_wait(target) {
                 effects.push(self.broadcast_playback());
             }
             return effects;
         }
-        // It may have been their player that kept a broken link from being skipped.
+        // It may have been their player that kept a broken item from being skipped.
         if let Some(skipped) = self.skip_if_all_failed(now_ms) {
             effects.extend(skipped);
             return effects;
         }
         let Some(wait) = self.stage.wait() else { return effects };
-        let (listed, for_someone) =
-            (wait.waiting_for.contains(&target), !wait.waiting_for.is_empty());
+        let listed = wait.waiting_for.contains(&target);
         without(&mut self.stage, target);
         // Also when it was not for them: the others may need no Ready any more.
-        let over = if for_someone || self.only_unwaited_watch() {
-            self.reevaluate_wait(now_ms)
-        } else {
-            Vec::new()
-        };
+        let over = self.reevaluate_wait(now_ms);
         if listed && over.is_empty() {
             effects.push(self.broadcast_playback());
         }
@@ -367,25 +369,27 @@ impl Room {
     }
 
     /// The item was played to its end: it is watched, and what comes next depends on the
-    /// repeat mode (the next item, the first after the last, the same again, or a pause at
-    /// the end of the last one).
+    /// repeat mode (the next item, the first after the last, the same again). With nothing
+    /// left that can be played, the room pauses at the end.
     fn finish_item(&mut self, now_ms: u64) -> Vec<Effect> {
         let Some(item_id) = self.item_id else { return Vec::new() };
         let duration = self.current_item().and_then(|i| i.duration_ms);
         let next = match self.repeat {
-            Repeat::Off => self.item_after(item_id),
-            Repeat::All => self.item_after(item_id).or(self.playlist.first().map(|i| i.item_id)),
+            Repeat::Off | Repeat::All => self.item_to_come(item_id),
             Repeat::One => Some(item_id),
         };
-        if next.is_none() && self.stage != Stage::Playing {
+        // Something can be played: the others are tried again.
+        self.tried.clear();
+        let (playable, skipped) = self.playable_from(next);
+        if playable.is_none() && self.stage != Stage::Playing {
             return Vec::new();
         }
         if let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) {
             item.watched = true;
         }
         let mut effects: Vec<Effect> = self.broadcast_item(item_id).into_iter().collect();
-        match next {
-            Some(next) => effects.extend(self.change_item(now_ms, Some(next))),
+        match playable {
+            Some(_) => effects.extend(self.change_item(now_ms, next)),
             None => {
                 let expected = self.expected_position_ms(now_ms);
                 self.rebase(now_ms, duration.map_or(expected, |d| d.min(expected)));
@@ -393,6 +397,7 @@ impl Room {
                 self.playback_changed();
                 self.cause = None;
                 effects.push(self.broadcast_playback());
+                effects.extend(skipped);
             }
         }
         effects.push(Effect::Persist);
@@ -454,10 +459,11 @@ impl Room {
         vec![Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(msg)) }]
     }
 
-    /// Go on to the next item if nobody the room reckons with can open this link.
+    /// Go on to the next item if nobody the room reckons with can open this one.
     fn skip_if_all_failed(&mut self, now_ms: u64) -> Option<Vec<Effect>> {
-        let item_id = self.item_id.filter(|_| self.all_failed_on_url())?;
-        let next = self.item_after(item_id);
+        let item_id = self.item_id.filter(|_| self.all_failed())?;
+        self.tried.push(item_id);
+        let next = self.item_to_come(item_id);
         let skipped = NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed };
         let mut effects = vec![Self::notice(None, skipped)];
         effects.extend(self.change_item(now_ms, next));
@@ -465,18 +471,30 @@ impl Room {
         Some(effects)
     }
 
-    /// Every active participant failed on the current URL item.
-    fn all_failed_on_url(&self) -> bool {
-        if !matches!(self.current_item().map(|i| &i.source), Some(Source::Url { .. })) {
+    /// Someone went away or came back: an item that only they might have opened gives way to
+    /// the next, a wait that was for them is over.
+    pub(super) fn go_on_with_the_others(&mut self, now_ms: u64) -> Vec<Effect> {
+        match self.skip_if_all_failed(now_ms) {
+            Some(skipped) => skipped,
+            None => self.reevaluate_wait(now_ms),
+        }
+    }
+
+    /// Whether the current item failed for those here, and nobody else who has a place in
+    /// the room may still open it: not someone whose connection dropped either.
+    fn all_failed(&self) -> bool {
+        let starting = is_starting(&self.stage);
+        // A file that has played is there: the room stays with it, as when everyone closes the
+        // player. A link may have died for good.
+        if !starting && matches!(self.current_item().map(|i| &i.source), Some(Source::File { .. }))
+        {
             return false;
         }
-        let mut connected = self
-            .members
-            .iter()
-            .filter(|m| m.info.connected && m.info.waited_for)
-            .filter(|m| m.info.status != PlayerReport::Closed)
-            .peekable();
-        connected.peek().is_some()
-            && connected.all(|m| matches!(m.info.status, PlayerReport::Failed { .. }))
+        let failed = |m: &&Member| matches!(m.info.status, PlayerReport::Failed { .. });
+        let waited_for = || self.members.iter().filter(|m| m.info.waited_for);
+        // Once it has played, whoever closed the player may come back to it.
+        let given_up = |m: &Member| starting && m.info.status == PlayerReport::Closed;
+        waited_for().any(|m| m.info.connected && failed(&m))
+            && waited_for().all(|m| failed(&m) || given_up(m))
     }
 }

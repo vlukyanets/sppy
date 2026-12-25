@@ -79,7 +79,7 @@ impl Room {
             counted_stall: None,
             delays_told: false,
         });
-        let waited_for = self.join_item_start(pid);
+        let waited_for = self.join_wait(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
@@ -127,15 +127,13 @@ impl Room {
         if m.info.status == PlayerReport::Stalled {
             self.stalled_since.insert(pid, now_ms);
         }
-        let waited_for = self.counts(pid) && self.join_item_start(pid);
+        let waited_for = self.counts(pid) && self.join_wait(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
         if waited_for {
             effects.push(Self::tell_others(pid, ServerMsg::Playback(self.playback())));
         }
-        if self.only_unwaited_watch() {
-            effects.extend(self.reevaluate_wait(now_ms));
-        }
+        effects.extend(self.go_on_with_the_others(now_ms));
         Ok(Joined { participant_id: pid, effects })
     }
 
@@ -171,7 +169,7 @@ impl Room {
             // The notice goes first so clients still know the nickname when rendering it.
             let mut effects =
                 vec![Self::notice(Some(pid), NoticeAction::Left), self.broadcast_room()];
-            effects.extend(self.reevaluate_wait(now_ms));
+            effects.extend(self.go_on_with_the_others(now_ms));
             effects
         } else {
             Vec::new()

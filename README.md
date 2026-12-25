@@ -161,11 +161,16 @@ packages already downloaded.
 When an episode ends the room moves on to the next one by itself. For library files the
 server knows their length (read from MKV, WebM, MP4, MOV and AVI headers, or from the
 timestamps of MPEG-TS/M2TS files), so this happens
-even if nobody has a player open. For links and other formats the room moves on once every
-participant's player has reached the end.
+even if nobody has a player open; the next one then waits for someone to open theirs. For links and other formats the room moves on once every
+participant's player has reached the end. An item that no player in the room can open is
+skipped, and so is a file that is gone. If only files that are gone are left after the end of
+an item, the room pauses there. A library file that has begun to play is never skipped: if
+every player loses it, the room stays on it, as when everyone closes the player. Choosing a
+file that is gone by hand changes nothing.
 
 An item played to its end gets a ✓ (hover over an item to set or clear it by hand). Above
-the playlist, **Repeat all** starts again from the first item after the last one, **Repeat
+the playlist, **Repeat all** starts again from the first item after the last one (passing over what
+cannot be opened, once round at most), **Repeat
 one** plays the same item again, and **Shuffle** puts the items after the current one in a
 random order. The marks and the repeat mode survive a server restart.
 
@@ -470,7 +475,8 @@ the players say "Press Ready in sppy" and the participant list shows who is read
 green *loaded* next to a name only means that the player has opened the file). Alone in the
 room there is nobody to wait for: the item starts once it has loaded. Whoever joins or
 comes back while an item waits to start is waited for too; someone whose player is closed
-or cannot start is not. Ready is only about the start: once the item plays, pausing and
+or cannot start is not. With nobody left who has a player open, the item waits for the first
+to open one: nothing starts in front of nobody. Ready is only about the start: once the item plays, pausing and
 resuming wait for nobody.
 
 The room waits as long as it takes: sppy sets no deadline and removes nobody by itself.
@@ -539,7 +545,7 @@ stateDiagram-v2
     [*] --> Empty
     [*] --> Paused: server restarted with a saved item
     Empty --> Waiting: item chosen
-    Waiting --> Playing: nobody left to wait for
+    Waiting --> Playing: everyone waited for is ready
     Waiting --> Paused: the same, but paused meanwhile
     Waiting --> Waiting: another item chosen
     Playing --> Paused: pause or last item ended
@@ -553,7 +559,8 @@ stateDiagram-v2
   whatever it was doing.
 - The room waits only for those who are connected, have a player open that can show the item,
   and are not marked *not waited for*. A wait is over when each of them is ready, or when
-  someone in control presses **Start without them**.
+  someone in control presses **Start without them**. While nobody watches, only the latter
+  ends it.
 - Play and pause during a wait decide what comes after it. Seeking and changing the speed
   never change the state.
 - Every start of an item has a new number, its *run*. Reports about another run are ignored;

@@ -884,8 +884,8 @@ mod playlist {
         let (mut r, h) = setup();
         add(&mut r, 0, h, vec![file_src("a"), file_src("b"), file_src("c")], None);
         r.set_library(0, vec![file_info("a"), file_info("c")]);
-        let effects =
-            r.command(0, h, ClientMsg::command(1, Action::PlaylistSelect { item_id: ItemId(2) }));
+        let remove = Action::PlaylistRemove { item_id: ItemId(1) };
+        let effects = r.command(0, h, ClientMsg::command(1, remove));
         assert_eq!(r.playback().item_id, Some(ItemId(3)));
         assert!(has_notice(&effects, |a| *a
             == NoticeAction::ItemSkipped { item_id: ItemId(2), reason: SkipReason::FileMissing }));
@@ -3503,5 +3503,358 @@ mod run_over {
         r.command(60_000, h, ClientMsg::command(2, host_only));
         let seek = ClientMsg::command_in(run, 3, Action::Seek { position_ms: 1 });
         assert_denied(&r.command(60_050, g, seek), g, 3, ErrorCode::NotPermitted);
+    }
+}
+
+/// Where a room would stay for good, or run with nobody there, unless someone stepped in.
+mod dead_ends {
+    use super::*;
+
+    fn link(n: u32) -> Source {
+        Source::Url { url: format!("https://x.org/{n}") }
+    }
+
+    fn failed() -> PlayerReport {
+        PlayerReport::Failed { message: "x".into() }
+    }
+
+    fn act(r: &mut Room, now: u64, pid: ParticipantId, action: Action) -> Vec<Effect> {
+        r.command(now, pid, ClientMsg::command(9, action))
+    }
+
+    fn select(r: &mut Room, now: u64, pid: ParticipantId, item: u64) -> Vec<Effect> {
+        act(r, now, pid, Action::PlaylistSelect { item_id: ItemId(item) })
+    }
+
+    /// Host and guest, one-minute files a, b and c in the library, item 1 of `items` chosen.
+    fn chosen(items: Vec<Source>) -> (Room, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let h = host(&mut r);
+        let g = join(&mut r, "guest");
+        r.set_library(0, library(&["a", "b", "c"]));
+        add(&mut r, 0, h, items, None);
+        select(&mut r, 0, h, 1);
+        (r, h, g)
+    }
+
+    fn library(ids: &[&str]) -> Vec<FileInfo> {
+        ids.iter().map(|id| FileInfo { duration_ms: Some(60_000), ..file_info(id) }).collect()
+    }
+
+    /// The host cannot open the link and the guest, who had not said, goes away.
+    #[test]
+    fn a_dead_link_is_skipped_when_the_last_who_might_open_it_goes() {
+        type Gone = fn(&mut Room, ParticipantId, ParticipantId) -> Vec<Effect>;
+        let ways: [(&str, Gone); 4] = [
+            ("leaves", |r, _, g| r.leave(1_000, g)),
+            ("closes the player", |r, _, g| status(r, 1_000, g, 1, PlayerReport::Closed)),
+            ("is removed", |r, h, g| act(r, 1_000, h, Action::Kick { participant_id: g })),
+            ("stays away", |r, _, g| {
+                r.disconnected(1_000, g);
+                assert_eq!(r.playback().item_id, Some(ItemId(1)), "may be back to open it");
+                r.tick(61_000)
+            }),
+        ];
+        for (way, gone) in ways {
+            let (mut r, h, g) = chosen(vec![link(1), link(2)]);
+            status(&mut r, 0, h, 1, failed());
+            let effects = gone(&mut r, h, g);
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "{way}");
+            let reason = SkipReason::AllFailed;
+            assert!(
+                has_notice(&effects, |a| *a
+                    == NoticeAction::ItemSkipped { item_id: ItemId(1), reason }),
+                "{way}"
+            );
+        }
+    }
+
+    /// Both were away when the last other left: nothing new is reported on coming back.
+    #[test]
+    fn a_dead_link_is_skipped_when_whoever_could_not_open_it_is_back_alone() {
+        let (mut r, h, g) = chosen(vec![link(1), link(2)]);
+        status(&mut r, 0, h, 1, failed());
+        r.disconnected(1_000, h);
+        r.leave(2_000, g);
+        r.resume(3_000, "sess-host", "new".into()).unwrap();
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+    }
+
+    /// The guest did open it, and may open the player again.
+    #[test]
+    fn a_link_that_plays_is_not_dead_when_its_player_is_closed() {
+        let (mut r, h, g) = chosen(vec![link(1), link(2)]);
+        status(&mut r, 0, g, 1, ready());
+        status(&mut r, 0, h, 1, failed());
+        assert!(r.playback().is_playing());
+        status(&mut r, 30_000, g, 1, PlayerReport::Closed);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+    }
+    /// Everyone goes, one after the other, before the item has started.
+    #[test]
+    fn a_start_with_nobody_left_waits_for_someone() {
+        type Gone = fn(&mut Room, ParticipantId) -> Vec<Effect>;
+        let ways: [(&str, Gone); 3] = [
+            ("left", |r, p| r.leave(1_000, p)),
+            ("closed the player", |r, p| status(r, 1_000, p, 1, PlayerReport::Closed)),
+            ("lost the connection", |r, p| r.disconnected(1_000, p)),
+        ];
+        for (way, gone) in ways {
+            let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b")]);
+            gone(&mut r, h);
+            gone(&mut r, g);
+            r.tick(120_000);
+            assert!(r.playback().wait().is_some(), "{way}: {:?}", r.playback());
+            let k = join_as(&mut r, 130_000, "k", JoinRole::Guest);
+            assert!(r.playback().wait().is_some(), "{way}: not before it is loaded");
+            status(&mut r, 131_000, k, 1, ready());
+            assert!(r.playback().is_playing(), "{way}: {:?}", r.playback());
+            assert_eq!(r.playback().expected_position_ms(131_000), 0, "{way}");
+        }
+    }
+
+    /// Who comes back with the item loaded reports nothing new.
+    #[test]
+    fn a_start_goes_on_when_the_only_one_is_back_ready() {
+        let (mut r, h, g) = chosen(vec![file_src("a")]);
+        status(&mut r, 0, h, 1, ready());
+        r.disconnected(1_000, h);
+        r.disconnected(1_000, g);
+        assert!(r.playback().wait().is_some());
+        r.resume(5_000, "sess-host", "new".into()).unwrap();
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+        assert_eq!(r.playback().expected_position_ms(5_000), 0);
+    }
+
+    /// With nobody there, no change of the room's settings starts an item either.
+    #[test]
+    fn a_setting_starts_nothing_with_every_player_closed() {
+        let (mut r, h, g) = chosen(vec![file_src("a")]);
+        for p in [h, g] {
+            status(&mut r, 0, p, 1, PlayerReport::Closed);
+        }
+        for on in [true, false] {
+            act(&mut r, 0, h, Action::SetReadyCheck { on });
+        }
+        act(&mut r, 0, h, Action::SetWait { participant_id: g, wait: false });
+        assert!(r.playback().wait().is_some());
+        act(&mut r, 0, h, Action::StartWithoutWaiting);
+        assert!(r.playback().is_playing(), "told to");
+    }
+
+    /// The one the room buffers for goes, and nobody else watches: it does not run on alone.
+    #[test]
+    fn a_stall_with_nobody_left_waits_for_someone() {
+        let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b")]);
+        status(&mut r, 0, h, 1, PlayerReport::Closed);
+        status(&mut r, 0, g, 1, ready());
+        status(&mut r, 10_000, g, 1, PlayerReport::Stalled);
+        r.tick(20_000);
+        assert!(r.playback().wait().is_some());
+        r.leave(21_000, g);
+        r.tick(50_000);
+        assert!(r.playback().wait().is_some(), "{:?}", r.playback());
+        let k = join_as(&mut r, 60_000, "k", JoinRole::Guest);
+        assert_eq!(r.playback().wait().unwrap().waiting_for.last(), Some(&k));
+        status(&mut r, 61_000, k, 1, ready());
+        assert!(r.playback().is_playing());
+        assert_eq!(r.playback().expected_position_ms(61_000), 20_000);
+    }
+    /// Like a link: without this the room would wait for a player that can.
+    #[test]
+    fn a_file_nobody_can_open_is_skipped() {
+        let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b")]);
+        status(&mut r, 0, h, 1, failed());
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "the guest may open it");
+        let effects = status(&mut r, 0, g, 1, failed());
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+        let reason = SkipReason::AllFailed;
+        assert!(has_notice(&effects, |a| *a
+            == NoticeAction::ItemSkipped { item_id: ItemId(1), reason }));
+    }
+    /// The film goes on: before, the room left it for whatever came after the missing file.
+    #[test]
+    fn choosing_a_file_that_is_gone_changes_nothing() {
+        let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b"), file_src("c")]);
+        for p in [h, g] {
+            status(&mut r, 0, p, 1, ready());
+        }
+        r.set_library(0, library(&["a", "c"]));
+        let before = r.playback();
+        assert_denied(&select(&mut r, 30_000, h, 2), h, 9, ErrorCode::UnknownFile);
+        assert_eq!(r.playback(), before);
+    }
+    /// Everyone in the room has item `item` playing from `now` on.
+    fn play(r: &mut Room, now: u64, item: u64) {
+        for pid in [ParticipantId(1), ParticipantId(2)] {
+            status(r, now, pid, item, ready());
+        }
+        assert!(r.playback().is_playing(), "{:?}", r.playback());
+    }
+
+    fn nobody_opens(r: &mut Room, now: u64, item: u64) {
+        for pid in [ParticipantId(1), ParticipantId(2)] {
+            status(r, now, pid, item, failed());
+        }
+    }
+
+    #[test]
+    fn repeat_all_goes_past_a_last_file_that_is_gone() {
+        let (mut r, h, _) = chosen(vec![file_src("a"), file_src("b"), file_src("c")]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        select(&mut r, 0, h, 2);
+        play(&mut r, 0, 2);
+        r.set_library(0, library(&["a", "b"]));
+        let effects = r.tick(60_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+        assert!(has_notice(&effects, |a| *a
+            == NoticeAction::ItemSkipped { item_id: ItemId(3), reason: SkipReason::FileMissing }));
+    }
+
+    #[test]
+    fn repeat_all_goes_past_a_last_link_that_is_dead() {
+        let (mut r, h, _) = chosen(vec![file_src("a"), link(2)]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        // Every round: what was skipped in the one before does not count.
+        for round in 0..4 {
+            let at = round * 100_000;
+            play(&mut r, at, 1);
+            r.tick(at + 60_000);
+            assert_eq!(r.playback().item_id, Some(ItemId(2)));
+            nobody_opens(&mut r, at + 61_000, 2);
+            assert_eq!(r.playback().item_id, Some(ItemId(1)), "round {round}");
+        }
+    }
+
+    /// Going round and round a playlist of dead links would never end.
+    #[test]
+    fn repeat_all_gives_up_when_nothing_can_be_opened() {
+        let (mut r, h, _) = chosen(vec![link(1), link(2), link(3)]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        select(&mut r, 0, h, 2);
+        for (at, item) in [(1_000, 2), (2_000, 3), (3_000, 1)] {
+            assert_eq!(r.playback().item_id, Some(ItemId(item)));
+            nobody_opens(&mut r, at, item);
+        }
+        assert_eq!(r.playback().stage, Stage::Empty, "each was tried once");
+        // Chosen by hand, they are tried anew.
+        select(&mut r, 60_000, h, 3);
+        nobody_opens(&mut r, 61_000, 3);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+    }
+
+    /// Whatever the repeat mode, with nothing left to play the last film stays at its end.
+    #[test]
+    fn with_only_missing_files_left_the_room_stops_at_the_end() {
+        for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+            let (mut r, h, _) = chosen(vec![file_src("a"), file_src("b")]);
+            act(&mut r, 0, h, Action::SetRepeat { repeat });
+            play(&mut r, 0, 1);
+            r.set_library(0, Vec::new());
+            // The length is no longer the server's own: the players say when it is over.
+            for p in [ParticipantId(1), ParticipantId(2)] {
+                ended(&mut r, 60_000, p, 1);
+            }
+            let p = r.playback();
+            assert_eq!((p.item_id, &p.stage), (Some(ItemId(1)), &Stage::Paused), "{repeat:?}");
+            assert_eq!(p.position_ms, 60_000, "{repeat:?}");
+            assert!(r.playlist()[0].watched, "{repeat:?}");
+            let again = r.tick(61_000);
+            assert!(!has_notice(&again, |_| true), "{repeat:?}: said once: {again:?}");
+            assert_eq!(r.playback(), p, "{repeat:?}");
+        }
+    }
+    /// The player lost a film an hour in: its place is not thrown away.
+    #[test]
+    fn a_file_that_has_played_is_kept_when_its_players_fail() {
+        for paused in [false, true] {
+            let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b")]);
+            play(&mut r, 0, 1);
+            r.leave(0, g);
+            if paused {
+                act(&mut r, 30_000, h, Action::Pause { position_ms: None });
+            }
+            status(&mut r, 30_000, h, 1, failed());
+            assert_eq!(r.playback().item_id, Some(ItemId(1)), "paused: {paused}");
+            assert_eq!(r.playback().expected_position_ms(30_000), 30_000);
+        }
+    }
+
+    /// The guest, with no right to control, is the only one there for a moment.
+    #[test]
+    fn a_guest_alone_for_a_moment_does_not_throw_the_room_off_what_it_plays() {
+        for source in [link as fn(u32) -> Source, |n| file_src(["a", "b", "c"][n as usize - 1])] {
+            for closed in [true, false] {
+                let (mut r, h, g) = chosen(vec![source(1), source(2)]);
+                act(&mut r, 0, h, Action::SetControlMode { mode: ControlMode::HostOnly });
+                play(&mut r, 0, 1);
+                if closed {
+                    status(&mut r, 30_000, h, 1, PlayerReport::Closed);
+                } else {
+                    r.disconnected(30_000, h);
+                }
+                status(&mut r, 31_000, g, 1, failed());
+                assert_eq!(r.playback().item_id, Some(ItemId(1)), "closed: {closed}");
+            }
+        }
+    }
+
+    /// Whoever lost the connection may be back in time to open it.
+    #[test]
+    fn an_item_is_not_skipped_while_someone_may_be_back_to_open_it() {
+        // Both blink, and the one who cannot open it is back first.
+        let (mut r, h, g) = chosen(vec![link(1), link(2)]);
+        status(&mut r, 0, g, 1, failed());
+        r.disconnected(1_000, h);
+        r.disconnected(1_000, g);
+        r.resume(2_000, "sess-guest", "new".into()).unwrap();
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "back first");
+        r.tick(61_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(2)), "the host's place is gone");
+        // Another who cannot open it leaves.
+        let (mut r, h, g) = chosen(vec![link(1), link(2)]);
+        let k = join(&mut r, "k");
+        r.disconnected(1_000, h);
+        for p in [g, k] {
+            status(&mut r, 1_000, p, 1, failed());
+        }
+        r.leave(2_000, k);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "another left");
+    }
+
+    /// Opening is not playing to the end: links that open and then break are tried once too.
+    #[test]
+    fn repeat_all_gives_up_when_nothing_plays_to_its_end() {
+        let (mut r, h, _) = chosen(vec![link(1), link(2), link(3)]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        for item in 1..=3 {
+            let at = item * 10_000;
+            assert_eq!(r.playback().item_id, Some(ItemId(item)));
+            play(&mut r, at, item);
+            nobody_opens(&mut r, at + 5_000, item);
+        }
+        assert_eq!(r.playback().stage, Stage::Empty);
+    }
+
+    #[test]
+    fn repeat_all_tries_a_dead_link_once_among_missing_files() {
+        let (mut r, h, _) = chosen(vec![link(1), file_src("a"), file_src("b"), file_src("c")]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        r.set_library(0, Vec::new());
+        nobody_opens(&mut r, 1_000, 1);
+        assert_eq!(r.playback().stage, Stage::Empty);
+    }
+
+    #[test]
+    fn repeat_all_tries_the_rest_after_dead_links_are_removed() {
+        let (mut r, h, _) = chosen((1..=5).map(link).collect());
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        select(&mut r, 0, h, 3);
+        for item in [3, 4] {
+            nobody_opens(&mut r, item * 1_000, item);
+            act(&mut r, item * 1_000, h, Action::PlaylistRemove { item_id: ItemId(item) });
+        }
+        nobody_opens(&mut r, 9_000, 5);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
     }
 }

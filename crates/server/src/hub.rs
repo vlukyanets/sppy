@@ -120,6 +120,8 @@ pub struct RoomSlot {
     pub tokens: SharedTokens,
     /// The tokens file as last read ([`tokens::stamp`]): the command line may change it.
     tokens_stamp: Option<(std::time::SystemTime, u64)>,
+    /// [`rooms::is_new`] would mean that the room was removed and added again.
+    marked_if_new: bool,
     /// Removed from the command line while the server runs: nobody joins it any more and
     /// nothing is saved for it. It keeps its place, so that the other rooms' seats stay.
     closed: bool,
@@ -138,6 +140,7 @@ impl RoomSlot {
             dir,
             tokens,
             tokens_stamp,
+            marked_if_new: false,
             closed: false,
             conns: HashMap::new(),
             overflowed: Vec::new(),
@@ -196,12 +199,17 @@ impl RoomSlot {
     }
 
     /// Take up changes the command line made while the server runs: new tokens (the old
-    /// links no longer let anyone in; those in the room stay), or the room removed.
+    /// links no longer let anyone in; those in the room stay), or the room removed, and
+    /// maybe added again: then it is another one, opened like any new room.
     fn watch_files(&mut self, removable: bool) {
         if self.closed {
             return;
         }
-        if removable && !self.dir.join(tokens::TOKENS_FILE).is_file() {
+        let stamp = tokens::stamp(&self.dir);
+        let changed = stamp != self.tokens_stamp;
+        let gone = !self.dir.join(tokens::TOKENS_FILE).is_file();
+        let another = changed && self.marked_if_new && rooms::is_new(&self.dir);
+        if removable && (gone || another) {
             tracing::info!("room {} removed; closing it", self.room.state().room_id.0);
             for (_, (_, out)) in self.conns.drain() {
                 let _ =
@@ -212,8 +220,7 @@ impl RoomSlot {
             self.dirty = false;
             return;
         }
-        let stamp = tokens::stamp(&self.dir);
-        if stamp == self.tokens_stamp {
+        if !changed {
             return;
         }
         self.tokens_stamp = stamp;
@@ -754,7 +761,9 @@ impl Hub {
 
     fn shutdown(&mut self) {
         let now = self.clock.now_ms();
-        for slot in &mut self.slots {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            // Nothing of a room removed since the last tick goes into the one added after it.
+            slot.watch_files(i != MAIN);
             slot.save(now);
             for (_, (_, out)) in slot.conns.drain() {
                 let _ =
@@ -769,13 +778,20 @@ pub fn open_room(
     dir: &std::path::Path,
     config: RoomConfig,
 ) -> Result<RoomSlot, crate::ServerError> {
+    // In this order: if it is removed and added again from here on, the slot shows it.
+    let stamp = tokens::stamp(dir);
+    // The main room is never added; its directory is the owner's.
+    let marked_if_new = config.room_id != sppy_proto::RoomId::main() && rooms::opened(dir);
     let (t, _) = tokens::load_or_create(dir)?;
     let room = match crate::persist::load_state(dir) {
         Some(saved) => Room::restore(config, saved),
         None => Room::new(config),
     };
     let shared = SharedTokens { host: t.host, invite: Arc::new(RwLock::new(t.invite)) };
-    Ok(RoomSlot::new(room, dir.to_path_buf(), shared))
+    let mut slot = RoomSlot::new(room, dir.to_path_buf(), shared);
+    slot.tokens_stamp = stamp;
+    slot.marked_if_new = marked_if_new;
+    Ok(slot)
 }
 
 fn reject_message(code: &ErrorCode) -> String {
@@ -794,6 +810,48 @@ fn reject_message(code: &ErrorCode) -> String {
 mod tests {
     use super::*;
     use sppy_proto::{RoomId, RoomSettings};
+
+    fn room_config(name: &str) -> RoomConfig {
+        RoomConfig {
+            room_id: RoomId(name.into()),
+            max_participants: 8,
+            resume_grace_ms: 60_000,
+            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
+            motd: None,
+        }
+    }
+
+    /// The data directory is the owner's: only `room add` leaves a file `new`, elsewhere.
+    #[test]
+    fn opening_the_main_room_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("new"), "mine").unwrap();
+        open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
+        assert!(dir.path().join("new").is_file());
+    }
+
+    /// A marker that could not be taken away says nothing about a later change of the links.
+    #[cfg(unix)]
+    #[test]
+    fn a_marker_that_stays_does_not_close_the_room_when_its_links_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        rooms::add(data.path(), "movies").unwrap();
+        let dir = rooms::room_dir(data.path(), "movies");
+        let allow = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o500);
+        let mut slot = open_room(&dir, room_config("movies")).unwrap();
+        allow(0o700);
+        if !rooms::is_new(&dir) {
+            return; // As root nothing is refused.
+        }
+        let fresh = tokens::rotate_invite(&dir).unwrap();
+        slot.watch_files(true);
+        assert!(!slot.closed);
+        assert_eq!(slot.invite(), fresh.invite);
+    }
 
     #[tokio::test]
     async fn a_broadcast_is_encoded_once_for_everyone() {

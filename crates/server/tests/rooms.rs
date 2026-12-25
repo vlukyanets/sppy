@@ -229,6 +229,62 @@ async fn a_room_removed_while_the_server_runs_closes_at_once() {
     server.shutdown().await;
 }
 
+/// Ann is in the room `movies`, with a link in its playlist.
+async fn ann_in_movies(dir: &std::path::Path, addr: std::net::SocketAddr) -> TestClient {
+    let movies = sppy_server::tokens::load(&rooms::room_dir(dir, "movies")).unwrap().unwrap();
+    let (mut c, _) = TestClient::join(addr, invite(&movies), "ann").await;
+    let sources = vec![Source::Url { url: "https://example.org/old".into() }];
+    let req = c.req();
+    c.send(ClientMsg::command(req, Action::PlaylistAdd { sources, after: None })).await;
+    c.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if !items.is_empty())).await;
+    c
+}
+
+/// `room remove` and `room add` at once: the server never sees the room gone.
+#[tokio::test]
+async fn a_room_removed_and_added_again_at_once_is_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    rooms::add(dir.path(), "movies").unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let mut old = ann_in_movies(dir.path(), server.local_addr).await;
+
+    rooms::remove(dir.path(), "movies").unwrap();
+    rooms::add(dir.path(), "movies").unwrap();
+    // Its links may be changed as well before the server looks.
+    let again = sppy_server::tokens::rotate_invite(&rooms::room_dir(dir.path(), "movies")).unwrap();
+    old.recv_until_closed().await;
+    eventually_joins(server.local_addr, invite(&again), "probe", true).await;
+    let (mut c, w) = TestClient::join(server.local_addr, invite(&again), "dan").await;
+    assert!(w.playlist.is_empty(), "{:?}", w.playlist);
+    assert!(w.room.participants.iter().all(|p| p.nickname != "ann"), "{:?}", w.room);
+
+    // The new one stays, also when its links change.
+    let dir_of = rooms::room_dir(dir.path(), "movies");
+    let newer = sppy_server::tokens::rotate_invite(&dir_of).unwrap();
+    eventually_joins(server.local_addr, invite(&newer), "eve", true).await;
+    c.send(ClientMsg::Chat { text: "still here".into() }).await;
+    c.recv_until(|m| matches!(m, ServerMsg::Event(Event::Chat(c)) if c.text == "still here")).await;
+    server.shutdown().await;
+}
+
+/// The server stops before it has looked at the files again.
+#[tokio::test]
+async fn a_room_changed_right_before_the_server_stops_keeps_nothing_of_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    rooms::add(dir.path(), "movies").unwrap();
+    let state = rooms::room_dir(dir.path(), "movies").join("state.json");
+    for add_again in [true, false] {
+        let server = start_server(dir.path(), test_config()).await;
+        let _c = ann_in_movies(dir.path(), server.local_addr).await;
+        rooms::remove(dir.path(), "movies").unwrap();
+        if add_again {
+            rooms::add(dir.path(), "movies").unwrap();
+        }
+        server.shutdown().await;
+        assert!(!state.exists(), "added again: {add_again}");
+    }
+}
+
 /// One movie shared; fingerprints are hashed only much later, so that no scan's own
 /// `Library` can stand in for the one a join must bring.
 fn with_a_movie(media: &std::path::Path) -> ServerConfig {
