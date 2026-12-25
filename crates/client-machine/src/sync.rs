@@ -459,6 +459,14 @@ impl ClientMachine {
         }
     }
 
+    /// Unless it is to be left alone.
+    pub(crate) fn pause_player(&mut self) {
+        if self.settings.catch_up == CatchUp::Off {
+            return;
+        }
+        self.apply_correction(Correction::Pause);
+    }
+
     fn apply_correction(&mut self, c: Correction) {
         let (op, cmd) = match c {
             Correction::SetSpeed(speed) => (PendingOp::Speed(speed), PlayerCmd::SetSpeed(speed)),

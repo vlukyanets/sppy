@@ -160,6 +160,10 @@ packages already downloaded.
 6. **Stop hosting** (top right) leaves the room and stops the server; if others are still
    in the room, the app asks first.
 
+When you press **Disconnect**, or the last item is taken off the playlist, your player
+pauses where it is; its window stays open. With *Catching up* set to leave your player
+alone it plays on.
+
 When an episode ends the room moves on to the next one by itself. For library files the
 server knows their length (read from MKV, WebM, MP4, MOV and AVI headers, or from the
 timestamps of MPEG-TS/M2TS files), so this happens

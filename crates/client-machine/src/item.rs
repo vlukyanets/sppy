@@ -199,9 +199,12 @@ impl ClientMachine {
         if wanted == self.items.current.as_ref().map(|c| c.id) {
             return;
         }
-        self.leave_current();
-        if let Some(id) = wanted {
-            self.resolve(id);
+        match wanted {
+            Some(id) => {
+                self.leave_current();
+                self.resolve(id);
+            }
+            None => self.leave_for_nothing(),
         }
     }
 
@@ -217,9 +220,24 @@ impl ClientMachine {
         self.on_item_left();
     }
 
+    /// The current item is left, and none is there to take its place: the player does not
+    /// play it on alone. Its window stays open.
+    fn leave_for_nothing(&mut self) {
+        let handed_over = self
+            .items
+            .current
+            .as_ref()
+            .is_some_and(|c| matches!(c.phase, Phase::Opening(_) | Phase::Following(_)));
+        self.leave_current();
+        // While an item is prepared, the player may still play the one before.
+        if handed_over || !self.player.paused {
+            self.pause_player();
+        }
+    }
+
     /// Ids, chosen files and allowed links belong to one server.
     pub(crate) fn leave_server_media(&mut self) {
-        self.leave_current();
+        self.leave_for_nothing();
         self.items = Items::default();
     }
 

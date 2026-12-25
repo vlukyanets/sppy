@@ -3,8 +3,8 @@
 mod support;
 
 use sppy_client_machine::api::{UiCommand, UiEvent};
-use sppy_client_machine::io::{ConnInput, Effect, PlayerInput};
-use sppy_player_types::PlayerCmd;
+use sppy_client_machine::io::{ConnInput, Effect, Input, Located, PlayerInput, Purpose};
+use sppy_player_types::{PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use support::*;
 
@@ -213,4 +213,70 @@ fn events_of_a_player_that_is_not_open_are_ignored() {
     h.connected(empty_welcome());
     let effects = h.event(sppy_player_types::PlayerEvent::Eof);
     assert_eq!(effects, []);
+}
+
+/// The first item plays, on its own in the playlist.
+fn playing() -> Harness {
+    let mut h = Harness::new();
+    h.input(Input::LocalScanned { files: 0 });
+    let items = vec![file_item(1, Some(fp(1)))];
+    h.joined_with_player(welcome(items, playback(Some(1), 0, 0, false)));
+    let found = Located { cached: Some("/cache/1".into()), ..Located::default() };
+    let epoch = h.m.epoch();
+    h.input(Input::Located { item_id: ItemId(1), purpose: Purpose::Current, found, epoch });
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(3_600_000), title: None });
+    h.event(PlayerEvent::Pause(false));
+    h
+}
+
+fn pauses(effects: &[Effect]) -> usize {
+    player_cmds(effects).iter().filter(|c| **c == PlayerCmd::Pause).count()
+}
+
+#[test]
+fn the_player_is_paused_when_nothing_is_left_to_play() {
+    let mut h = playing();
+    let mut effects = h.msg(ServerMsg::Playlist { items: vec![] });
+    effects.extend(h.msg(ServerMsg::Playback(playback(None, 0, 0, true))));
+    assert_eq!(pauses(&effects), 1, "{effects:?}");
+    // It says so: that was not its user, and there is nothing to tell the room.
+    assert_eq!(h.event(PlayerEvent::Pause(true)), []);
+    // Whoever plays the film on in the player's window may.
+    h.event(PlayerEvent::Pause(false));
+    assert_eq!(player_cmds(&h.later(250).input(Input::Tick)), []);
+}
+
+#[test]
+fn the_player_is_paused_when_i_leave_the_room() {
+    let mut h = playing();
+    assert_eq!(pauses(&h.ui(UiCommand::Disconnect)), 1);
+    // For another room as well, before that one says what it plays.
+    let mut h = playing();
+    let connect = UiCommand::Connect { address: INVITE.into(), nickname: "me".into() };
+    assert_eq!(pauses(&h.ui(connect)), 1);
+}
+
+/// Told to open the item, it has not reported yet that it plays.
+#[test]
+fn a_player_still_opening_the_item_is_paused_too() {
+    let mut h = Harness::new();
+    h.input(Input::LocalScanned { files: 0 });
+    let items = vec![url_item(1, "https://example.invalid/v", ME)];
+    h.joined_with_player(welcome(items, playback(Some(1), 0, 0, false)));
+    assert_eq!(pauses(&h.ui(UiCommand::Disconnect)), 1);
+}
+
+#[test]
+fn a_player_with_nothing_open_is_left_alone() {
+    let mut h = Harness::new();
+    h.joined_with_player(empty_welcome());
+    assert_eq!(player_cmds(&h.ui(UiCommand::Disconnect)), []);
+}
+
+/// "Leave my player alone" means that as well.
+#[test]
+fn a_player_left_alone_is_not_paused() {
+    let mut h = playing();
+    h.ui(UiCommand::SetCatchUp(sppy_sync::CatchUp::Off));
+    assert_eq!(pauses(&h.ui(UiCommand::Disconnect)), 0);
 }

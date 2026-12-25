@@ -66,6 +66,9 @@ Run each instance with its own home so they do not share config and cache:
 3. A: Library → `+` a file; Playlist shows it; both mpv windows load it; **Play**.
 4. Subtitles appear in both players.
 5. Reorder (▲▼), add a second file, double-click it → both switch; remove an item.
+   While it plays, remove every item → both players pause, their windows stay open. Add
+   the files again and **Play**; B: **Disconnect** → B's player pauses, A's plays on.
+   Connect B again.
 6. Chat in both directions; messages and notices also appear as OSD in mpv.
    B: add a link to an unknown site (e.g. a direct `.mp4` on some server) → B plays it,
    A sees "B added a link to …" with Play / Always allow / Skip; mpv shows a hint. Skip →
