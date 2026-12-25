@@ -162,6 +162,29 @@ fn tokens_text(config: &ServerConfig, t: &tokens::Tokens, ip: Option<IpAddr>, pi
     )
 }
 
+/// Ends when the server is asked to stop: Ctrl-C, or SIGTERM as service managers send it.
+/// Both are caught from the call on, not only once it is waited for.
+#[cfg(unix)]
+fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (mut int, mut term) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
+    Ok(async move {
+        tokio::select! {
+            _ = int.recv() => {}
+            _ = term.recv() => {}
+        }
+    })
+}
+
+/// Ends when the server is asked to stop with Ctrl-C, caught from the call on.
+#[cfg(windows)]
+fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
+    let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        ctrl_c.recv().await;
+    })
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -228,6 +251,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::ShowLicenses => show_licenses()?,
         Command::Run => {
+            let stop = stop_asked().context("cannot wait for Ctrl-C")?;
             // Folders the host adds or removes from the app are saved into this file.
             let options = sppy_server::StartOptions {
                 config_file: Some(config_path),
@@ -242,7 +266,7 @@ async fn main() -> anyhow::Result<()> {
             print_room(&shown, None, &tokens, &handle.cert_pin);
             print_other_rooms(&shown, &data_dir_shown, &handle.cert_pin);
             print_address_hint(&shown);
-            tokio::signal::ctrl_c().await.context("cannot wait for Ctrl-C")?;
+            stop.await;
             tracing::info!("shutting down");
             handle.shutdown().await;
         }
