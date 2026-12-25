@@ -7,7 +7,7 @@
 use std::path::Path;
 
 /// Version the module sends in its hello; bumped with every change of the protocol.
-pub const MODULE_VERSION: &str = "4";
+pub const MODULE_VERSION: &str = "5";
 
 /// VLC's input state (`input_state_e`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub enum InputState {
     Paused,
     Ended,
     Error,
+    /// Not a state of VLC's: the item before the one just loaded, which VLC still closes.
+    Leaving,
 }
 
 /// What the module reports about the current input.
@@ -166,6 +168,7 @@ pub fn parse_status(line: &str) -> Result<Option<Status>, WireError> {
         2 => InputState::Playing,
         3 => InputState::Paused,
         4 => InputState::Ended,
+        6 => InputState::Leaving,
         _ => InputState::Error,
     };
     let rate = num()?;
@@ -324,6 +327,7 @@ mod tests {
         assert_eq!(state(3), InputState::Paused);
         assert_eq!(state(4), InputState::Ended);
         assert_eq!(state(5), InputState::Error);
+        assert_eq!(state(6), InputState::Leaving);
     }
 
     #[test]

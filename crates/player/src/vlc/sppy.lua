@@ -12,7 +12,11 @@ Every number on the wire is an integer (time in microseconds, rate in millionths
 VLC applies the system locale, under which Lua reads and prints fractions with a comma.
 ]]
 
-local VERSION = "4"
+local VERSION = "5"
+
+-- Set on an input whose item is no longer the one loaded. VLC may take seconds to close it
+-- (a decoder waiting for the graphics driver), and shows it as ended meanwhile.
+local LEFT = "sppy-left"
 
 local function int(x)
   return math.floor((x or 0) + 0.5)
@@ -110,6 +114,8 @@ local function status()
   -- moment before VLC reads what it lists, and has no track: it is still opening (1).
   -- A stream (HLS) can be paused before its tracks show: it is still opening too.
   if (state == 2 or state == 3) and not has_tracks(input) then state = 1 end
+  -- Says nothing about the item loaded since (6).
+  if vlc.var.get(input, LEFT) then state = 6 end
   return "status\t" .. string.format("%d\t%d\t%d\t%d\t%d\t",
     int(vlc.var.get(input, "time")),
     int(vlc.var.get(input, "length")),
@@ -134,6 +140,7 @@ local function run(f)
     local item = { path = f[2], options = options }
     if f[5] and f[5] ~= "" then item.name = f[5] end
     loaded = { follow = f[6] == "1", depth = 0, refused = false }
+    if input then vlc.var.create(input, LEFT, true) end
     vlc.playlist.clear()
     vlc.playlist.add({ item })
     loaded.node = added_id()

@@ -8,7 +8,7 @@
 use super::wire::{InputState, Status, ppm_to_speed};
 use crate::PlayerEvent;
 
-/// No input this long after a load (and none seen) means VLC could not open the media.
+/// No input this long after a load (and the item before closed) means VLC could not open the media.
 pub const LOAD_FAIL_MS: u64 = 1500;
 /// Still opening this long after a load: VLC would go on trying (a server that takes the
 /// connection and never answers) and say nothing, so sppy gives up.
@@ -72,6 +72,8 @@ enum Phase {
     Resolving,
     Loading {
         since_ms: u64,
+        /// Since when VLC could try the item: it first closes the one before.
+        free_ms: u64,
         restore: Option<Restore>,
     },
     Open,
@@ -186,7 +188,7 @@ impl Tracker {
     pub fn load_sent(&mut self, now_ms: u64) {
         let requested_speed = self.requested_speed;
         *self = Tracker {
-            phase: Phase::Loading { since_ms: now_ms, restore: None },
+            phase: Phase::Loading { since_ms: now_ms, free_ms: now_ms, restore: None },
             requested_speed,
             ..Tracker::default()
         };
@@ -213,6 +215,7 @@ impl Tracker {
         if self.phase == Phase::Ended {
             self.phase = Phase::Loading {
                 since_ms: now_ms,
+                free_ms: now_ms,
                 restore: Some(Restore {
                     position_ms: target_ms,
                     paused: self.paused,
@@ -259,9 +262,18 @@ impl Tracker {
                     _ => self.input_gone(now_ms),
                 },
                 InputState::Opening => self.still_opening(now_ms),
+                InputState::Leaving => self.still_leaving(now_ms),
                 InputState::Playing | InputState::Paused => self.input_open(now_ms, s),
             },
         }
+    }
+
+    /// VLC still closes the item before: it has not tried the new one.
+    fn still_leaving(&mut self, now_ms: u64) -> Vec<Action> {
+        if let Phase::Loading { free_ms, .. } = &mut self.phase {
+            *free_ms = now_ms;
+        }
+        self.still_opening(now_ms)
     }
 
     fn still_opening(&mut self, now_ms: u64) -> Vec<Action> {
@@ -283,8 +295,8 @@ impl Tracker {
     fn input_gone(&mut self, now_ms: u64) -> Vec<Action> {
         match self.phase {
             Phase::Idle | Phase::Resolving | Phase::Ended | Phase::Failed => Vec::new(),
-            Phase::Loading { since_ms, .. } => {
-                if now_ms.saturating_sub(since_ms) >= LOAD_FAIL_MS {
+            Phase::Loading { free_ms, .. } => {
+                if now_ms.saturating_sub(free_ms) >= LOAD_FAIL_MS {
                     self.cannot_open()
                 } else {
                     Vec::new()
@@ -300,6 +312,7 @@ impl Tracker {
                 } else {
                     self.phase = Phase::Loading {
                         since_ms: now_ms,
+                        free_ms: now_ms,
                         restore: Some(Restore {
                             position_ms,
                             paused: self.paused,
@@ -949,6 +962,40 @@ mod tests {
             vec![PlayerEvent::LoadFailed { message: "VLC could not open the media".into() }]
         );
         assert_eq!(t.observe(LOAD_FAIL_MS + 100, None), vec![]);
+    }
+
+    /// VLC may take seconds to close the item before (its decoder waits for the graphics
+    /// driver): only then does it try the new one.
+    #[test]
+    fn an_item_is_not_given_up_while_vlc_still_closes_the_one_before() {
+        let mut t = open_and_play();
+        t.load_sent(3000);
+        let leaving = st(500, InputState::Leaving);
+        for now in (3000..=8000).step_by(25) {
+            assert_eq!(t.observe(now, Some(&leaving)), vec![]);
+        }
+        assert_eq!(t.observe(8000 + LOAD_FAIL_MS - 1, None), vec![]);
+        let mut opens = t.clone();
+        assert!(matches!(
+            events(opens.observe(8000 + LOAD_FAIL_MS, Some(&paused(0))))[..],
+            [PlayerEvent::Pause(true), PlayerEvent::Speed(_), PlayerEvent::FileLoaded { .. }]
+        ));
+        assert!(matches!(
+            events(t.observe(8000 + LOAD_FAIL_MS, None))[..],
+            [PlayerEvent::LoadFailed { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_vlc_that_never_closes_the_item_before_is_not_waited_for_without_end() {
+        let mut t = open_and_play();
+        t.load_sent(3000);
+        let leaving = st(500, InputState::Leaving);
+        assert_eq!(t.observe(3000 + OPEN_FAIL_MS - 1, Some(&leaving)), vec![]);
+        assert!(matches!(
+            events(t.observe(3000 + OPEN_FAIL_MS, Some(&leaving)))[..],
+            [PlayerEvent::LoadFailed { .. }]
+        ));
     }
 
     /// Without yt-dlp a link goes to VLC as it is; when VLC cannot open it either, the
