@@ -155,7 +155,7 @@ pub(crate) struct Ahead {
     /// What was last looked for on this machine, and what was known then: whether the item
     /// had a fingerprint, and how many files my folders had.
     pub asked: Option<(ItemId, bool, Option<usize>)>,
-    /// The file last fetched.
+    /// The file being fetched.
     pub fetching: Option<FileId>,
 }
 
@@ -229,6 +229,7 @@ impl ClientMachine {
             .as_ref()
             .is_some_and(|c| matches!(c.phase, Phase::Opening(_) | Phase::Following(_)));
         self.leave_current();
+        self.stop_prefetch();
         // While an item is prepared, the player may still play the one before.
         if handed_over || !self.player.paused {
             self.pause_player();
@@ -270,6 +271,9 @@ impl ClientMachine {
             }
         }
         self.apply_playback();
+        // The playlist may have changed while I was away, and a download ahead have failed.
+        self.items.ahead.asked = None;
+        self.maybe_prefetch();
     }
 
     /// The player could not open the item, or lost it. After a lost connection it is opened
@@ -607,6 +611,11 @@ impl ClientMachine {
             matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
                 && c.file_id.as_ref() == Some(f)
         };
+        if let DownloadInput::Done { file_id } | DownloadInput::Failed { file_id, .. } = &ev
+            && self.items.ahead.fetching.as_ref() == Some(file_id)
+        {
+            self.items.ahead.fetching = None;
+        }
         match ev {
             DownloadInput::Progress { file_id, bytes, total } => {
                 if let Some(c) = &mut self.items.current
