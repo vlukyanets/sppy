@@ -251,14 +251,23 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::ShowLicenses => show_licenses()?,
         Command::Run => {
-            let stop = stop_asked().context("cannot wait for Ctrl-C")?;
+            let mut stop = Box::pin(stop_asked().context("cannot wait for Ctrl-C")?);
             // Folders the host adds or removes from the app are saved into this file.
             let options = sppy_server::StartOptions {
                 config_file: Some(config_path),
                 require_media_root: true,
             };
             let (shown, data_dir_shown) = (config.clone(), data_dir.clone());
-            let handle = sppy_server::start_with(config, data_dir, options).await?;
+            // In a task of its own: it reads the disk, which may not answer.
+            let start = tokio::spawn(sppy_server::start_with(config, data_dir, options));
+            let handle = tokio::select! {
+                started = start => started.context("the start failed")??,
+                () = &mut stop => {
+                    tracing::info!("stopped before the start was over");
+                    // Returning would wait for the disk; nobody was in yet, nothing to save.
+                    std::process::exit(0);
+                }
+            };
             // Every start, not only the first: the links are how anyone gets in.
             let tokens =
                 tokens::Tokens { host: handle.host_token.clone(), invite: handle.invite_token() };
