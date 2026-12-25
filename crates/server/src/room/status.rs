@@ -274,7 +274,7 @@ impl Room {
             }
             return effects;
         }
-        // It may have been their player that kept a broken link from being skipped.
+        // It may have been their player that kept a broken item from being skipped.
         if let Some(skipped) = self.skip_if_all_failed(now_ms) {
             effects.extend(skipped);
             return effects;
@@ -456,9 +456,9 @@ impl Room {
         vec![Effect::Broadcast { msg: ServerMsg::Event(Event::Chat(msg)) }]
     }
 
-    /// Go on to the next item if nobody the room reckons with can open this link.
+    /// Go on to the next item if nobody the room reckons with can open this one.
     fn skip_if_all_failed(&mut self, now_ms: u64) -> Option<Vec<Effect>> {
-        let item_id = self.item_id.filter(|_| self.all_failed_on_url())?;
+        let item_id = self.item_id.filter(|_| self.all_failed())?;
         let next = self.item_after(item_id);
         let skipped = NoticeAction::ItemSkipped { item_id, reason: SkipReason::AllFailed };
         let mut effects = vec![Self::notice(None, skipped)];
@@ -467,10 +467,10 @@ impl Room {
         Some(effects)
     }
 
-    /// Someone went away or came back: a link that only they might have opened gives way to
-    /// the next item, a wait that was for them is over.
+    /// Someone went away or came back: an item that only they might have opened gives way to
+    /// the next, a wait that was for them is over.
     pub(super) fn go_on_with_the_others(&mut self, now_ms: u64) -> Vec<Effect> {
-        // Once it has played it is no dead link: whoever watched it may come back to it, as
+        // Once it has played it can be opened: whoever watched it may come back to it, as
         // long as they have a place in the room.
         let nobody_opens_it = is_starting(&self.stage)
             || self
@@ -484,11 +484,8 @@ impl Room {
         self.reevaluate_wait(now_ms)
     }
 
-    /// Every active participant failed on the current URL item.
-    fn all_failed_on_url(&self) -> bool {
-        if !matches!(self.current_item().map(|i| &i.source), Some(Source::Url { .. })) {
-            return false;
-        }
+    /// Every active participant failed on the current item.
+    fn all_failed(&self) -> bool {
         let mut connected = self
             .members
             .iter()

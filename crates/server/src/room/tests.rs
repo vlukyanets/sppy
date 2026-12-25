@@ -3660,4 +3660,16 @@ mod dead_ends {
         assert!(r.playback().is_playing());
         assert_eq!(r.playback().expected_position_ms(61_000), 20_000);
     }
+    /// Like a link: without this the room would wait for a player that can.
+    #[test]
+    fn a_file_nobody_can_open_is_skipped() {
+        let (mut r, h, g) = chosen(vec![file_src("a"), file_src("b")]);
+        status(&mut r, 0, h, 1, failed());
+        assert_eq!(r.playback().item_id, Some(ItemId(1)), "the guest may open it");
+        let effects = status(&mut r, 0, g, 1, failed());
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+        let reason = SkipReason::AllFailed;
+        assert!(has_notice(&effects, |a| *a
+            == NoticeAction::ItemSkipped { item_id: ItemId(1), reason }));
+    }
 }

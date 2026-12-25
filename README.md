@@ -162,7 +162,8 @@ When an episode ends the room moves on to the next one by itself. For library fi
 server knows their length (read from MKV, WebM, MP4, MOV and AVI headers, or from the
 timestamps of MPEG-TS/M2TS files), so this happens
 even if nobody has a player open; the next one then waits for someone to open theirs. For links and other formats the room moves on once every
-participant's player has reached the end.
+participant's player has reached the end. An item that no player in the room can open is
+skipped.
 
 An item played to its end gets a ✓ (hover over an item to set or clear it by hand). Above
 the playlist, **Repeat all** starts again from the first item after the last one, **Repeat
