@@ -59,12 +59,15 @@ pub(crate) fn is_new(dir: &Path) -> bool {
     dir.join(NEW_FILE).is_file()
 }
 
-/// A server opens the room in `dir`.
-pub(crate) fn opened(dir: &Path) {
-    if let Err(e) = std::fs::remove_file(dir.join(NEW_FILE))
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!("cannot remove {}: {e}", dir.join(NEW_FILE).display());
+/// A server opens the room in `dir`. Whether [`is_new`] now tells of a later `add`: not if
+/// the file could not be removed.
+pub(crate) fn opened(dir: &Path) -> bool {
+    match std::fs::remove_file(dir.join(NEW_FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!("cannot remove {}: {e}", dir.join(NEW_FILE).display());
+            false
+        }
+        _ => true,
     }
 }
 
