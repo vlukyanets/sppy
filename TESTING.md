@@ -81,7 +81,8 @@ Run each instance with its own home so they do not share config and cache:
 8. A: Host → *Only the host*; B pauses in mpv, then seeks → both are taken back at once
    with "Only those who control the room can do that"; A's player does not flinch.
    Switch to *Selected participants*, tick `ctrl` for B → B can pause again.
-9. B: switch to **Preload**, select another item → progress bar in Participants
+9. B: switch to **Preload**, select another item → B's player pauses; progress bar in
+   Participants
    (point at it: "Downloading: 45%", growing), then playback from the cache. Settings shows
    the cache size; **Clear cache** keeps playlist files.
 10. A: while hosting, add a folder in Settings → My media folders and Save → it appears

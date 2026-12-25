@@ -147,6 +147,8 @@ pub(crate) struct Items {
     /// Items whose VobSub pairs were fetched (or could not be) once already.
     subtitles_tried: HashSet<ItemId>,
     pub ahead: Ahead,
+    /// The player still has the item before the current one.
+    before_open: bool,
 }
 
 /// Fetching the next item ahead.
@@ -210,6 +212,12 @@ impl ClientMachine {
 
     /// The current item is left: what was under way for it stops.
     fn leave_current(&mut self) {
+        if matches!(
+            self.items.current.as_ref().map(|c| &c.phase),
+            Some(Phase::Opening(_) | Phase::Following(_))
+        ) {
+            self.items.before_open = true;
+        }
         if let Some(c) = self.items.current.take()
             && matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
             && let Some(file_id) = c.file_id
@@ -223,15 +231,15 @@ impl ClientMachine {
     /// The current item is left, and none is there to take its place: the player does not
     /// play it on alone. Its window stays open.
     fn leave_for_nothing(&mut self) {
-        let handed_over = self
-            .items
-            .current
-            .as_ref()
-            .is_some_and(|c| matches!(c.phase, Phase::Opening(_) | Phase::Following(_)));
         self.leave_current();
         self.stop_prefetch();
-        // While an item is prepared, the player may still play the one before.
-        if handed_over || !self.player.paused {
+        // Its user may have played on the item before while the next one was prepared.
+        self.items.before_open |= !self.player.paused;
+        self.pause_item_before();
+    }
+
+    fn pause_item_before(&mut self) {
+        if std::mem::take(&mut self.items.before_open) {
             self.pause_player();
         }
     }
@@ -245,6 +253,7 @@ impl ClientMachine {
     /// The player is gone: it has nothing loaded any more.
     pub(crate) fn player_lost(&mut self) {
         self.items.current = None;
+        self.items.before_open = false;
         self.on_item_left();
     }
 
@@ -402,6 +411,13 @@ impl ClientMachine {
     }
 
     pub(crate) fn set_phase(&mut self, phase: Phase) {
+        match phase {
+            // Over in a moment: mostly the item is opened right after it.
+            Phase::Preparing(Step::Locating) => {}
+            Phase::Opening(_) | Phase::Following(_) => self.items.before_open = false,
+            // This can take long, or for ever: the item before does not play on meanwhile.
+            Phase::Preparing(_) | Phase::Unable { .. } => self.pause_item_before(),
+        }
         if let Some(c) = &mut self.items.current {
             c.phase = phase;
         }

@@ -3,7 +3,9 @@
 mod support;
 
 use sppy_client_machine::api::{ConnState, UiCommand, UiEvent};
-use sppy_client_machine::io::{ConnInput, Effect, Input, Located, PlayerInput, Purpose};
+use sppy_client_machine::io::{
+    ConnInput, DownloadInput, Effect, Input, Located, PlayerInput, Purpose,
+};
 use sppy_player_types::{PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use support::*;
@@ -306,4 +308,39 @@ fn the_player_is_paused_when_the_room_is_over_for_me() {
         assert_eq!(snap.connection, state);
         assert_eq!(snap.room, None, "the window offers to join a room again");
     }
+}
+
+/// The item before does not play on while everyone waits for the next one.
+#[test]
+fn the_player_is_paused_while_the_next_item_is_prepared() {
+    let next = |item: Item, found: Located| {
+        let mut h = playing();
+        let id = item.item_id;
+        h.msg(ServerMsg::Playlist { items: vec![file_item(1, Some(fp(1))), item] });
+        let mut effects = h.msg(ServerMsg::Playback(playback(Some(id.0), 0, 0, true)));
+        let epoch = h.m.epoch();
+        effects.extend(h.input(Input::Located {
+            item_id: id,
+            purpose: Purpose::Current,
+            found,
+            epoch,
+        }));
+        (h, effects)
+    };
+    let two = || file_item(2, Some(fp(2)));
+    let (mut h, effects) = next(two(), Located::default());
+    assert_eq!(pauses(&effects), 1, "downloading: {effects:?}");
+    // Downloaded, it is opened, and nothing pauses the player once more.
+    let done = DownloadInput::Done { file_id: file_id(&two()) };
+    assert_eq!(pauses(&h.input(Input::Download(done))), 0);
+
+    let link = url_item(2, "https://unknown.invalid/v", OTHER);
+    assert_eq!(pauses(&next(link, Located::default()).1), 1, "asking about a link");
+
+    let mut broken = two();
+    broken.source = Source::File { file_id: FileId("../x".into()) };
+    assert_eq!(pauses(&next(broken, Located::default()).1), 1, "not to be played");
+
+    let cached = Located { cached: Some("/cache/2".into()), ..Located::default() };
+    assert_eq!(pauses(&next(two(), cached).1), 0, "opened at once");
 }

@@ -161,7 +161,8 @@ packages already downloaded.
    in the room, the app asks first.
 
 When you leave the room or are removed from it, or the last item is taken off the
-playlist, your player pauses where it is; its window stays open. With *Catching up* set to leave your player
+playlist, your player pauses where it is; its window stays open. It pauses as well
+while the next item is still being downloaded. With *Catching up* set to leave your player
 alone it plays on.
 
 When an episode ends the room moves on to the next one by itself. For library files the
