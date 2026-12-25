@@ -110,8 +110,9 @@ cargo build --profile dist -p sppy-app -p sppy-server-cli   # into target/dist
 6. **Stop hosting** leaves the room and stops the server.
 
 **The playlist.** When an item ends, the next one starts. An item nobody can open, or a file
-that is gone, is skipped. Items played to the end get a ✓. **Repeat all**, **Repeat one** and
-**Shuffle** are above the playlist.
+that is gone, is skipped. What comes in place of a skipped or removed item plays only if the
+room was playing; otherwise it waits for **Play**. Items played to the end get a ✓.
+**Repeat all**, **Repeat one** and **Shuffle** are above the playlist.
 
 **Links.** Those to well-known video sites (YouTube, Vimeo, Twitch and a few others) play right
 away. For any other site added by someone else the app asks first, as your player would
@@ -368,7 +369,7 @@ stateDiagram-v2
     Paused --> Playing: play
     Playing --> Waiting: someone buffers too long
     Playing --> Waiting: item ended or another chosen
-    Paused --> Waiting: item ended or another chosen
+    Paused --> Waiting: another chosen
 ```
 
 - When the current item is removed and none comes after it, the room is `Empty` again,
@@ -377,6 +378,8 @@ stateDiagram-v2
   and are not marked *not waited for*. A wait is over when each of them is ready, or when
   someone in control presses **Start without them**. While nobody watches, only the latter
   ends it.
+- An item that someone chose, or that follows one played to its end, plays after its wait.
+  One that takes the place of a skipped or removed item does so only if the room was playing.
 - Play and pause during a wait decide what comes after it. Seeking and changing the speed
   never change the state.
 - Every start of an item has a new number, its *run*. Reports about another run are ignored;

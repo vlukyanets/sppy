@@ -213,7 +213,9 @@ Once with mpv in both windows, once with VLC in B. A is the host, *Start* **on R
    the last item the room pauses at its end. Move the file of the last item out of the
    shared folder and rescan the library: with **Repeat all** the one before it is followed by the first, and clicking
    the missing one says that the file is gone while the film plays on.
-3. **Shuffle** → the items after the current one change order, the same for A and B; the
+3. Pause, then remove the current item → the next one loads and stays paused until **Play**.
+   After the last item has ended, add another → nothing starts; **Play** goes on with it.
+4. **Shuffle** → the items after the current one change order, the same for A and B; the
    current item keeps playing. Restart the server → the order, the marks and the repeat
    mode are still there.
 

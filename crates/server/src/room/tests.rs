@@ -860,6 +860,7 @@ mod playlist {
     fn remove_current_advances() {
         let (mut r, h) = setup();
         add(&mut r, 0, h, vec![file_src("a"), file_src("b")], None);
+        r.command(0, h, ClientMsg::command(1, Action::Play { position_ms: None }));
         let effects =
             r.command(500, h, ClientMsg::command(1, Action::PlaylistRemove { item_id: ItemId(1) }));
         let p = r.playback();
@@ -3611,6 +3612,53 @@ mod dead_ends {
                     == NoticeAction::ItemSkipped { item_id: ItemId(1), reason }),
                 "{way}"
             );
+        }
+    }
+
+    /// Nobody pressed Play, or someone paused: what comes in the place of an item that is
+    /// skipped or removed waits for Play too.
+    #[test]
+    fn what_follows_a_skipped_or_removed_item_plays_only_if_the_room_did() {
+        for play in [true, false] {
+            let (mut r, h, g) = chosen(vec![link(1), link(2), link(3)]);
+            if !play {
+                act(&mut r, 0, h, Action::Pause { position_ms: None });
+            }
+            status(&mut r, 0, h, 1, failed());
+            status(&mut r, 0, g, 1, failed());
+            assert_eq!(r.playback().item_id, Some(ItemId(2)));
+            assert_eq!(r.playback().wants_to_play(), play, "skipped");
+            for pid in [h, g] {
+                status(&mut r, 1_000, pid, 2, ready());
+            }
+            assert_eq!(r.playback().is_playing(), play);
+            act(&mut r, 2_000, h, Action::PlaylistRemove { item_id: ItemId(2) });
+            assert_eq!(r.playback().item_id, Some(ItemId(3)));
+            assert_eq!(r.playback().wants_to_play(), play, "removed");
+        }
+    }
+
+    /// The last item is over and the room stands at its end. Play goes on with what was added
+    /// since, for a link as for a file.
+    #[test]
+    fn what_is_added_after_the_end_waits_for_play() {
+        for first in [link(1), file_src("a")] {
+            let (mut r, h, g) = chosen(vec![first.clone()]);
+            for pid in [h, g] {
+                status(&mut r, 0, pid, 1, ready());
+            }
+            for pid in [h, g] {
+                status(&mut r, 60_000, pid, 1, PlayerReport::Ended);
+            }
+            r.tick(60_250);
+            add(&mut r, 90_000, h, vec![file_src("b")], None);
+            r.tick(90_250);
+            assert_eq!(r.playback().item_id, Some(ItemId(1)), "{first:?}");
+            assert!(!r.playback().wants_to_play(), "{first:?}");
+            act(&mut r, 91_000, h, Action::Play { position_ms: None });
+            r.tick(91_250);
+            assert_eq!(r.playback().item_id, Some(ItemId(2)), "{first:?}");
+            assert!(r.playback().wants_to_play(), "{first:?}");
         }
     }
 
