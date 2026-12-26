@@ -19,6 +19,10 @@ env:
 jobs:
   # Hostile traffic against the server (tools/sppy-attack, a workspace of its own).
   attack:
+    # The commit of a release is tested by Release, which its tag starts.
+    if: >-
+      github.ref_type == 'tag' ||
+      !startsWith(github.event.head_commit.message, 'chore: release ')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -46,6 +50,9 @@ jobs:
         run: tools/sppy-attack/run-local.sh
 
   check:
+    if: >-
+      github.ref_type == 'tag' ||
+      !startsWith(github.event.head_commit.message, 'chore: release ')
     strategy:
       fail-fast: false
       matrix:
