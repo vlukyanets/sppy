@@ -1,4 +1,4 @@
-use super::playback::{GO_BACK_EVERY_MS, MAX_GO_BACK_MS};
+use super::lag::{ANSWER_MS, BETWEEN_STOPS_MS, SPARE_MS};
 use super::*;
 use sppy_proto::*;
 
@@ -1774,86 +1774,259 @@ mod lag_policy {
         assert_eq!(r.playback().expected_position_ms(10_000), 10_000);
     }
 
-    #[test]
-    fn the_room_goes_back_to_the_slowest() {
+    /// The guest is `behind` at 10 s, with "Room waits" on; what the tick then did.
+    fn lagging(behind: i64) -> (Room, ParticipantId, ParticipantId, Vec<Effect>) {
         let (mut r, h, g) = playing_room();
         follow_slowest(&mut r, h);
         drift(&mut r, 10_000, h, -50);
-        drift(&mut r, 10_000, g, -1_500);
+        drift(&mut r, 10_000, g, -behind);
         let effects = r.tick(10_000);
-        assert_eq!(r.playback().expected_position_ms(10_000), 8_500);
+        (r, h, g, effects)
+    }
+
+    /// The same 2 s behind; the guest's client has said that it is on its way.
+    fn stopped() -> (Room, ParticipantId, ParticipantId) {
+        let (mut r, h, g, _) = lagging(2_000);
+        status(&mut r, 10_100, g, 1, PlayerReport::Stalled);
+        assert_eq!(waited_for(&r), [g]);
+        (r, h, g)
+    }
+
+    fn waited_for(r: &Room) -> Vec<ParticipantId> {
+        r.playback().wait().map(|w| w.waiting_for.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_room_waits_until_the_laggard_is_there() {
+        let (mut r, _, g, effects) = lagging(2_000);
+        let wait = Wait { reason: WaitReason::Stalled, waiting_for: vec![g], then_play: true };
+        assert_eq!(r.playback().wait(), Some(&wait));
+        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitStarted { wait: wait.clone() }));
         assert!(
             effects.iter().any(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playback(_) }))
         );
-        assert!(has_notice(&effects, |a| *a
-            == NoticeAction::WentBackFor { participant_id: g, back_ms: 1_500 }));
-        // Measured against the old position: not used twice.
-        r.tick(10_250);
-        assert_eq!(r.playback().expected_position_ms(10_250), 8_750);
+        status(&mut r, 10_100, g, 1, PlayerReport::Stalled);
+        for now in (10_250..12_000).step_by(250) {
+            assert_eq!(
+                r.tick(now)
+                    .iter()
+                    .filter(|e| matches!(e, Effect::Broadcast { msg: ServerMsg::Playback(_) }))
+                    .count(),
+                0
+            );
+            assert_eq!(r.playback().expected_position_ms(now), 10_000, "it stands still");
+        }
+        let effects = status(&mut r, 12_000, g, 1, ready());
+        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded));
+        assert!(r.playback().is_playing());
+        assert_eq!(r.playback().expected_position_ms(12_000), 10_000, "it never went back");
     }
 
     #[test]
-    fn a_small_lag_is_left_to_the_participant() {
+    fn only_a_lag_worth_a_stop_stops_the_room() {
+        let (short, far) = (FOLLOW_SLOWEST_MS as i64, MAX_WAITED_LAG_MS as i64);
+        for (behind, stops) in
+            [(-3_000, false), (short, false), (short + 1, true), (far, true), (far + 1, false)]
+        {
+            let (r, ..) = lagging(behind);
+            assert_eq!(r.playback().wait().is_some(), stops, "{behind} ms behind");
+        }
+    }
+
+    #[test]
+    fn everyone_who_lags_is_waited_for() {
+        let (mut r, h, g) = playing_room();
+        let far = join(&mut r, "far");
+        status(&mut r, 0, far, 1, ready());
+        follow_slowest(&mut r, h);
+        drift(&mut r, 10_000, h, -1_200);
+        drift(&mut r, 10_000, g, -3_000);
+        drift(&mut r, 10_000, far, -30_000);
+        r.tick(10_000);
+        assert_eq!(waited_for(&r), [h, g]);
+        status(&mut r, 10_100, h, 1, PlayerReport::Stalled);
+        status(&mut r, 10_100, g, 1, PlayerReport::Stalled);
+        status(&mut r, 11_200, h, 1, ready());
+        assert!(r.playback().wait().is_some());
+        status(&mut r, 13_000, g, 1, ready());
+        assert!(r.playback().is_playing());
+    }
+
+    /// A 0.9.0 client jumps to the room and has nothing to say.
+    #[test]
+    fn a_laggard_who_says_nothing_is_not_waited_for_long() {
+        let (mut r, h, _, _) = lagging(9_000);
+        // Someone else's report does not end it sooner.
+        status(&mut r, 10_100, h, 1, PlayerReport::Stalled);
+        status(&mut r, 10_200, h, 1, ready());
+        r.tick(10_000 + ANSWER_MS - 1);
+        assert!(r.playback().wait().is_some());
+        r.tick(10_000 + ANSWER_MS);
+        assert!(r.playback().is_playing());
+    }
+
+    #[test]
+    fn a_laggard_who_never_arrives_is_left_behind() {
+        let (mut r, _, g) = stopped();
+        let over = 10_000 + 2_000 + SPARE_MS;
+        r.tick(over - 1);
+        assert!(r.playback().wait().is_some());
+        let effects = r.tick(over);
+        assert!(r.playback().is_playing());
+        assert!(has_notice(&effects, |a| *a == NoticeAction::WaitEnded));
+        // Really buffering, they hold the room again only after a stall's time.
+        r.tick(over + 9_000);
+        assert!(r.playback().is_playing());
+        r.tick(over + 10_000);
+        assert_eq!(waited_for(&r), [g]);
+    }
+
+    #[test]
+    fn at_half_speed_a_laggard_gets_twice_the_time() {
         let (mut r, h, g) = playing_room();
         follow_slowest(&mut r, h);
-        drift(&mut r, 10_000, g, -(FOLLOW_SLOWEST_MS as i64) + 1);
+        r.command(0, h, ClientMsg::command(8, Action::SetSpeed { speed: 0.5 }));
+        drift(&mut r, 10_000, g, -4_000);
         r.tick(10_000);
-        assert_eq!(r.playback().expected_position_ms(10_000), 10_000);
+        status(&mut r, 10_100, g, 1, PlayerReport::Stalled);
+        r.tick(10_000 + 8_000 + SPARE_MS - 1);
+        assert!(r.playback().wait().is_some());
+        r.tick(10_000 + 8_000 + SPARE_MS);
+        assert!(r.playback().is_playing());
     }
 
     #[test]
-    fn a_buffering_or_absent_participant_does_not_pull_the_room_back() {
+    fn the_room_plays_a_while_between_two_stops() {
+        let (mut r, _, g) = stopped();
+        status(&mut r, 12_000, g, 1, ready());
+        drift(&mut r, 12_100, g, -2_000);
+        r.tick(12_000 + BETWEEN_STOPS_MS - 1);
+        assert!(r.playback().is_playing());
+        r.tick(12_000 + BETWEEN_STOPS_MS);
+        assert_eq!(waited_for(&r), [g]);
+    }
+
+    #[test]
+    fn a_buffering_or_absent_participant_is_no_laggard() {
         let (mut r, h, g) = playing_room();
         follow_slowest(&mut r, h);
         drift(&mut r, 10_000, g, -5_000);
         // Long stalls are what the stall wait is for.
         status(&mut r, 10_000, g, 1, PlayerReport::Stalled);
         r.tick(10_000);
-        assert_eq!(r.playback().expected_position_ms(10_000), 10_000);
+        assert!(r.playback().is_playing());
         status(&mut r, 10_000, g, 1, ready());
         drift(&mut r, 10_000, g, -5_000);
         r.disconnected(10_000, g);
         r.tick(10_000);
-        assert_eq!(r.playback().expected_position_ms(10_000), 10_000);
+        assert!(r.playback().is_playing());
     }
 
     #[test]
     fn a_paused_room_stays_where_it_is() {
         let (mut r, h, g) = playing_room();
         follow_slowest(&mut r, h);
-        drift(&mut r, 10_000, g, -2_000);
         r.command(10_000, h, ClientMsg::command(9, Action::Pause { position_ms: Some(10_000) }));
         drift(&mut r, 10_000, g, -2_000);
         r.tick(10_000);
+        assert_eq!(r.playback().wait(), None);
         assert_eq!(r.playback().position_ms, 10_000);
     }
 
-    /// Someone without rights cannot rewind the room at will by reporting a lag.
     #[test]
-    fn a_claimed_lag_moves_the_room_back_little_and_seldom() {
+    fn a_laggard_who_goes_away_holds_nobody_up() {
+        let gone: [fn(&mut Room, ParticipantId); 3] = [
+            |r, g| drop(r.leave(11_000, g)),
+            |r, g| drop(r.disconnected(11_000, g)),
+            |r, g| drop(status(r, 11_000, g, 1, PlayerReport::Closed)),
+        ];
+        for (i, go) in gone.into_iter().enumerate() {
+            // Also before their client has answered.
+            for (mut r, g) in [(lagging(2_000).0, lagging(2_000).2), {
+                let (r, _, g) = stopped();
+                (r, g)
+            }] {
+                go(&mut r, g);
+                assert!(r.playback().is_playing(), "case {i}");
+            }
+        }
+    }
+
+    /// As with any wait: the item would play to an empty room.
+    #[test]
+    fn with_nobody_there_the_stop_lasts() {
+        let (mut r, h, g) = stopped();
+        r.disconnected(10_500, h);
+        r.disconnected(10_500, g);
+        r.tick(30_000);
+        assert!(!r.playback().is_playing());
+        r.resume(31_000, "sess-guest", "new".into()).unwrap();
+        r.tick(31_250);
+        assert!(r.playback().is_playing(), "someone is there, and the time is long over");
+    }
+
+    #[test]
+    fn those_in_control_may_go_on_without_the_laggard() {
+        let without = |g| Action::SetWait { participant_id: g, wait: false };
+        for action in [|_| Action::StartWithoutWaiting, without] as [fn(_) -> Action; 2] {
+            let (mut r, h, g) = stopped();
+            r.command(10_500, h, ClientMsg::command(9, action(g)));
+            assert!(r.playback().is_playing());
+            r.tick(12_000);
+            r.tick(25_000);
+            let marked = !participant(&r, g).unwrap().waited_for;
+            assert!(marked || r.playback().is_playing(), "the same stall does not hold it again");
+        }
+    }
+
+    #[test]
+    fn a_pause_during_the_stop_lasts() {
+        let (mut r, h, g) = stopped();
+        r.command(10_500, h, ClientMsg::command(9, Action::Pause { position_ms: None }));
+        status(&mut r, 10_600, g, 1, ready());
+        assert_eq!(r.playback().stage, Stage::Paused);
+        assert_eq!(r.playback().position_ms, 10_000);
+    }
+
+    /// There may be more to play now than when the room stopped.
+    #[test]
+    fn a_seek_during_the_stop_gives_the_laggard_time_anew() {
+        let (mut r, h, g) = stopped();
+        r.command(11_000, h, ClientMsg::command(9, Action::Seek { position_ms: 15_000 }));
+        let over = 11_000 + MAX_WAITED_LAG_MS + SPARE_MS;
+        r.tick(over - 1);
+        assert_eq!(waited_for(&r), [g]);
+        r.tick(over);
+        assert!(r.playback().is_playing());
+    }
+
+    #[test]
+    fn another_item_leaves_nothing_of_the_stop() {
+        let (mut r, h, g) = stopped();
+        r.command(10_500, h, ClientMsg::command(9, Action::PlaylistSelect { item_id: ItemId(1) }));
+        // Slow to load: no limit of the stop ends the wait for the start.
+        r.tick(60_000);
+        assert_eq!(r.playback().wait().map(|w| w.reason), Some(WaitReason::ItemStart));
+        status(&mut r, 60_000, h, 1, ready());
+        status(&mut r, 60_000, g, 1, ready());
+        assert!(r.playback().is_playing());
+    }
+
+    /// Someone without rights cannot keep the room from playing by claiming a lag.
+    #[test]
+    fn a_claimed_lag_stops_the_room_shortly_and_seldom() {
         let (mut r, h, g) = playing_room();
-        r.command(
-            0,
-            h,
-            ClientMsg::command(8, Action::SetControlMode { mode: ControlMode::HostOnly }),
-        );
+        let mode = Action::SetControlMode { mode: ControlMode::HostOnly };
+        r.command(0, h, ClientMsg::command(8, mode));
         follow_slowest(&mut r, h);
-        // An hour behind is no lag: such a player jumps, or buffers.
-        drift(&mut r, 60_000, g, -3_600_000);
-        r.tick(60_000);
-        assert_eq!(r.playback().expected_position_ms(60_000), 60_000);
-        // Far behind: back by at most MAX_GO_BACK_MS.
-        drift(&mut r, 60_000, g, -30_000);
-        r.tick(60_000);
-        assert_eq!(r.playback().expected_position_ms(60_000), 60_000 - MAX_GO_BACK_MS);
-        // And not again right away.
-        drift(&mut r, 61_000, g, -2_000);
-        r.tick(61_000);
-        assert_eq!(r.playback().expected_position_ms(61_000), 61_000 - MAX_GO_BACK_MS);
-        drift(&mut r, 60_000 + GO_BACK_EVERY_MS, g, -2_000);
-        r.tick(60_000 + GO_BACK_EVERY_MS);
-        let now = 60_000 + GO_BACK_EVERY_MS;
-        assert_eq!(r.playback().expected_position_ms(now), now - MAX_GO_BACK_MS - 2_000);
+        let mut stood = 0;
+        for now in (0..60_000).step_by(250) {
+            drift(&mut r, now, g, -3_000);
+            r.tick(now);
+            stood += u64::from(!r.playback().is_playing()) * 250;
+        }
+        assert!(stood <= 60_000 * ANSWER_MS / BETWEEN_STOPS_MS, "stood still for {stood} ms");
+        assert_eq!(r.playback().expected_position_ms(59_750), 59_750 - stood, "never back");
     }
 }
 
@@ -2479,7 +2652,7 @@ mod gaps {
     }
 
     #[test]
-    fn a_lag_from_before_the_connection_dropped_does_not_take_the_room_back() {
+    fn a_lag_from_before_the_connection_dropped_does_not_stop_the_room() {
         let (mut r, h, g) = playing();
         let policy = LagPolicy::FollowSlowest;
         r.command(0, h, ClientMsg::command(7, Action::SetLagPolicy { policy }));
@@ -2488,6 +2661,7 @@ mod gaps {
         r.disconnected(12_100, g);
         r.resume(30_000, "sess-guest", "new".into()).unwrap();
         r.tick(30_000);
+        assert!(r.playback().is_playing());
         assert_eq!(r.playback().expected_position_ms(30_000), 30_000);
     }
 
@@ -2808,15 +2982,17 @@ mod do_not_wait {
     }
 
     #[test]
-    fn going_back_for_someone_is_a_delay_too() {
+    fn stopping_for_a_laggard_is_a_delay_too() {
         let (mut r, h, a, b) = playing();
         let policy = Action::SetLagPolicy { policy: LagPolicy::FollowSlowest };
         r.command(0, h, ClientMsg::command(4, policy));
         let mut told = Vec::new();
         for i in 1..=3 {
-            let now = i * 2 * GO_BACK_EVERY_MS;
+            let now = i * 4 * BETWEEN_STOPS_MS;
             r.command(now, b, telemetry(&r, Delivery::Stream, Some(-3_000)));
             told.push(hints(&r.tick(now)));
+            assert!(r.playback().wait().is_some());
+            r.tick(now + ANSWER_MS);
         }
         assert_eq!(told, [vec![], vec![], vec![(h, b), (a, b)]]);
     }

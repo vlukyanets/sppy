@@ -2,6 +2,7 @@
 
 mod delays;
 mod gate;
+mod lag;
 mod participants;
 mod permissions;
 mod persist;
@@ -181,8 +182,10 @@ pub struct Room {
     room_dirty: bool,
     /// Items players' reports changed: each goes out with the next tick, once.
     items_dirty: Vec<ItemId>,
-    /// When the room last went back for a participant behind.
-    went_back_at: Option<u64>,
+    /// Set while the room waits for participants who were behind.
+    lag_stop: Option<lag::LagStop>,
+    /// When the last such wait ended.
+    lag_stopped_at: Option<u64>,
 }
 
 impl Room {
@@ -215,7 +218,8 @@ impl Room {
             last_progress_ms: None,
             room_dirty: false,
             items_dirty: Vec::new(),
-            went_back_at: None,
+            lag_stop: None,
+            lag_stopped_at: None,
         }
     }
 
@@ -288,7 +292,8 @@ impl Room {
         effects.extend(self.expire_disconnected(now_ms));
         effects.extend(self.check_slow_start(now_ms));
         effects.extend(self.check_stalls(now_ms));
-        effects.extend(self.follow_slowest(now_ms));
+        effects.extend(self.check_lag_stop(now_ms));
+        effects.extend(self.stop_for_laggards(now_ms));
         effects.extend(self.flush_progress(now_ms));
         effects.extend(self.check_item_end(now_ms));
         effects
@@ -407,7 +412,7 @@ impl Room {
     }
 
     /// Whether the room reckons with `pid` when it decides anything: whom a start or a stall
-    /// waits for, whom it goes back for, who must have reached the end.
+    /// waits for, whom it stops for, who must have reached the end.
     fn counts(&self, pid: ParticipantId) -> bool {
         self.member(pid).is_some_and(|m| m.info.takes_part())
     }
