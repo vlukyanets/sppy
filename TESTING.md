@@ -416,7 +416,8 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
 
 ## Manual: hostile traffic
 
-Run [tools/sppy-attack](tools/sppy-attack/README.md) (built by hand, not in CI):
+CI runs all the server attacks of [tools/sppy-attack](tools/sppy-attack/README.md) against a
+server of its own (`tools/sppy-attack/run-local.sh`, also here). By hand:
 
 1. Against `sppy-server` with a shared folder holding a video:
    `sppy-attack all <invite link> --host-link <host link>` → every line OK, exit code 0.
