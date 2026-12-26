@@ -111,6 +111,7 @@ impl Room {
         m.info.status = player.clone();
         if player == PlayerReport::Stalled {
             self.stalled_since.entry(pid).or_insert(now_ms);
+            self.on_the_way(pid);
         } else {
             self.stalled_since.remove(&pid);
         }
@@ -213,19 +214,29 @@ impl Room {
         let holds = |pid: &ParticipantId| {
             self.member(*pid).is_some_and(|m| {
                 self.counts(m.info.id)
-                    && (!m.info.status.is_ready() || (wants_ready && !m.info.ready))
+                    && (!m.info.status.is_ready()
+                        || (wants_ready && !m.info.ready)
+                        || self.may_be_on_the_way(m.info.id))
             })
         };
         wait.waiting_for.iter().copied().filter(holds).collect()
     }
 
+    /// Whether anyone has a player with the item, waited for or not.
+    pub(super) fn watched(&self) -> bool {
+        self.members.iter().any(|m| m.info.is_watching())
+    }
+
     /// End the wait once everyone it waits for is ready or inactive. While nobody watches
     /// it goes on: the item would play to an empty room.
     pub(super) fn reevaluate_wait(&mut self, now_ms: u64) -> Vec<Effect> {
-        let watched = self.members.iter().any(|m| m.info.is_watching());
-        if self.stage.wait().is_none() || !watched || !self.holding_up().is_empty() {
+        if self.stage.wait().is_none() || !self.watched() || !self.holding_up().is_empty() {
             return Vec::new();
         }
+        self.end_wait(now_ms)
+    }
+
+    pub(super) fn end_wait(&mut self, now_ms: u64) -> Vec<Effect> {
         self.go(now_ms, StageEvent::WaitOver);
         self.playback_changed();
         self.cause = None;
@@ -402,12 +413,16 @@ impl Room {
     }
 
     /// How the item arrives at `pid`. About an earlier start it says nothing of this one.
-    pub(super) fn telemetry(&mut self, pid: ParticipantId, telemetry: Telemetry) -> Vec<Effect> {
+    pub(super) fn telemetry(
+        &mut self,
+        now_ms: u64,
+        pid: ParticipantId,
+        telemetry: Telemetry,
+    ) -> Vec<Effect> {
         let Telemetry { run, delivery, download_failed, drift_ms } = telemetry;
         let Some(item_id) = self.item_id.filter(|_| run == self.run) else { return Vec::new() };
-        if self.member(pid).is_none() {
-            return Vec::new();
-        }
+        let Some(m) = self.member_mut(pid) else { return Vec::new() };
+        m.told_drift_at = Some(now_ms);
         let fell_back = download_failed && delivery == Delivery::Stream;
         self.progress
             .insert(pid, ProgressEntry { participant_id: pid, item_id, delivery, drift_ms });

@@ -2,6 +2,7 @@
 
 mod delays;
 mod gate;
+mod lag;
 mod participants;
 mod permissions;
 mod persist;
@@ -132,6 +133,8 @@ struct Member {
     /// item, however often its reports go back and forth).
     fell_back: Option<ItemId>,
     resume_rate: TokenBucket,
+    /// When their client last told how far they are from the room.
+    told_drift_at: Option<u64>,
     /// How often they held the room up during the current item.
     delays: u32,
     /// Since when the stall last counted among them went on: one stall is one delay.
@@ -181,8 +184,10 @@ pub struct Room {
     room_dirty: bool,
     /// Items players' reports changed: each goes out with the next tick, once.
     items_dirty: Vec<ItemId>,
-    /// When the room last went back for a participant behind.
-    went_back_at: Option<u64>,
+    /// Set while the room waits for participants who were behind.
+    lag_stop: Option<lag::LagStop>,
+    /// When the last such wait ended.
+    lag_stopped_at: Option<u64>,
 }
 
 impl Room {
@@ -215,7 +220,8 @@ impl Room {
             last_progress_ms: None,
             room_dirty: false,
             items_dirty: Vec::new(),
-            went_back_at: None,
+            lag_stop: None,
+            lag_stopped_at: None,
         }
     }
 
@@ -288,7 +294,8 @@ impl Room {
         effects.extend(self.expire_disconnected(now_ms));
         effects.extend(self.check_slow_start(now_ms));
         effects.extend(self.check_stalls(now_ms));
-        effects.extend(self.follow_slowest(now_ms));
+        effects.extend(self.check_lag_stop(now_ms));
+        effects.extend(self.stop_for_laggards(now_ms));
         effects.extend(self.flush_progress(now_ms));
         effects.extend(self.check_item_end(now_ms));
         effects
@@ -319,7 +326,9 @@ impl Room {
                 Err(code) => self.denied(pid, req_id, code),
             },
             ClientMsg::Report(report) => self.report(now_ms, pid, report),
-            ClientMsg::Ping { telemetry: Some(telemetry), .. } => self.telemetry(pid, telemetry),
+            ClientMsg::Ping { telemetry: Some(telemetry), .. } => {
+                self.telemetry(now_ms, pid, telemetry)
+            }
             // Over the limit, chat is dropped: the app shows only what the room has.
             ClientMsg::Chat { text } => {
                 if self.member_mut(pid).is_some_and(|m| m.chat_rate.try_take(now_ms)) {
@@ -407,7 +416,7 @@ impl Room {
     }
 
     /// Whether the room reckons with `pid` when it decides anything: whom a start or a stall
-    /// waits for, whom it goes back for, who must have reached the end.
+    /// waits for, whom it stops for, who must have reached the end.
     fn counts(&self, pid: ParticipantId) -> bool {
         self.member(pid).is_some_and(|m| m.info.takes_part())
     }

@@ -411,7 +411,7 @@ fn a_held_seek_is_dropped_with_the_right_to_it() {
     assert_eq!(room_requests(&h.later(500).input(Input::Tick)), []);
 }
 
-/// The room comes back for those who lag. That is no way for a guest without control to
+/// The room stops for those who lag. That is no way for a guest without control to
 /// move it: their player is taken back like any other, and the jump is not told as a lag.
 #[test]
 fn a_guest_without_control_cannot_pass_a_seek_off_as_a_lag() {
@@ -435,7 +435,7 @@ fn told_last(effects: &[Effect]) -> Option<Option<i64>> {
 }
 
 /// A lag measured before a jump says nothing of the place after it: told after it, the
-/// room would go back from there.
+/// room would stop there for nothing.
 #[test]
 fn a_jump_forgets_the_drift_measured_before_it() {
     let lagging = |behind_ms| {
@@ -727,4 +727,292 @@ fn only_a_request_with_a_position_is_about_a_run() {
     assert_eq!(room_requests(&h.ui(UiCommand::Pause)), [pause]);
     let seek = ClientMsg::command_in(RunId(1), 2, Action::Seek { position_ms: 5_000 });
     assert_eq!(room_requests(&h.ui(UiCommand::Seek(5_000))), [seek]);
+}
+
+/// The room, playing, stops for `waiting_for`, all of whom were ready; my player is
+/// `behind_ms` behind it. What my client does at once.
+fn stopped_for(waiting_for: Vec<ParticipantId>, behind_ms: u64) -> (Harness, Vec<Effect>) {
+    let mut h = in_step();
+    h.msg(ServerMsg::Room(waiting_room(PlayerReport::Ready)));
+    let at = fall_behind(&mut h, behind_ms);
+    let effects = h.msg(ServerMsg::Playback(stop(at, waiting_for)));
+    (h, effects)
+}
+
+/// My player has been that far behind for a while. Where the room is.
+fn fall_behind(h: &mut Harness, behind_ms: u64) -> u64 {
+    h.later(18_000).event(PlayerEvent::TimePos(18_000 - behind_ms));
+    h.later(2_000).event(PlayerEvent::TimePos(STOP - behind_ms));
+    STOP
+}
+
+fn waiting_room(mine: PlayerReport) -> RoomState {
+    let mut r = RoomState { lag_policy: LagPolicy::FollowSlowest, ..room() };
+    r.participants[0].status = mine;
+    r.participants[1].status = PlayerReport::Ready;
+    r
+}
+
+fn stop(position_ms: u64, waiting_for: Vec<ParticipantId>) -> PlaybackState {
+    let wait = Wait { reason: WaitReason::Stalled, waiting_for, then_play: true };
+    PlaybackState { stage: Stage::Waiting(wait), ..playback(Some(1), position_ms, 0, false) }
+}
+
+/// Where the room of [`stopped_for`] stands.
+const STOP: u64 = 20_000;
+
+#[test]
+fn a_laggard_plays_on_to_where_the_room_stopped() {
+    let (mut h, effects) = stopped_for(vec![ME], 2_000);
+    assert_eq!(player_cmds(&effects), []);
+    assert_eq!(statuses(&effects), [PlayerReport::Stalled]);
+    assert!(drifts(&effects).is_empty());
+    assert_eq!(h.snap().laggards, [ME]);
+    for behind in [1_500, 1_000, 500] {
+        let mut effects = h.later(500).event(PlayerEvent::TimePos(STOP - behind));
+        effects.extend(h.input(Input::Tick));
+        assert_eq!(player_cmds(&effects), [], "{behind} ms before the stop");
+        assert_eq!(statuses(&effects), []);
+        assert!(drifts(&effects).is_empty(), "the room stands still: no drift to tell");
+    }
+    // There, without waiting for a tick.
+    let effects = h.later(500).event(PlayerEvent::TimePos(STOP));
+    assert_eq!(player_cmds(&effects), [PlayerCmd::Pause]);
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+/// Paused, a player may report a position a little before the one it was stopped at.
+#[test]
+fn a_laggard_that_is_there_does_not_start_again() {
+    let (mut h, _) = stopped_for(vec![ME], 2_000);
+    h.later(2_000).event(PlayerEvent::TimePos(STOP));
+    h.event(PlayerEvent::Pause(true));
+    h.event(PlayerEvent::TimePos(STOP - 40));
+    for _ in 0..8 {
+        let effects = h.later(250).input(Input::Tick);
+        assert!(!player_cmds(&effects).contains(&PlayerCmd::Play), "{effects:?}");
+        assert_eq!(statuses(&effects), []);
+    }
+}
+
+#[test]
+fn the_others_stand_still_while_a_laggard_plays_on() {
+    let (h, effects) = stopped_for(vec![OTHER], 0);
+    assert_eq!(player_cmds(&effects), [PlayerCmd::Pause]);
+    assert_eq!(statuses(&effects), []);
+    assert_eq!(h.snap().laggards, [OTHER]);
+}
+
+#[test]
+fn a_laggard_too_far_behind_jumps() {
+    let (_, effects) = stopped_for(vec![ME], MAX_WAITED_LAG_MS + 500);
+    assert_eq!(player_cmds(&effects), [PlayerCmd::Pause, PlayerCmd::Seek(STOP)]);
+    assert_eq!(statuses(&effects), []);
+}
+
+/// The wait for a player that really stalled is as with any other setting.
+#[test]
+fn a_player_that_ran_out_of_data_does_not_play_on() {
+    let mut h = in_step();
+    h.msg(ServerMsg::Room(waiting_room(PlayerReport::Stalled)));
+    let at = fall_behind(&mut h, 5_000);
+    let effects = h.msg(ServerMsg::Playback(stop(at, vec![ME])));
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
+    assert_eq!(h.snap().laggards, []);
+}
+
+/// Buffering on the way, it goes on from there afterwards.
+#[test]
+fn a_laggard_that_buffers_on_the_way_still_plays_on() {
+    let (mut h, _) = stopped_for(vec![ME], 2_000);
+    let mut effects = h.later(500).event(PlayerEvent::Buffering(true));
+    effects.extend(h.later(3_000).input(Input::Tick));
+    effects.extend(h.event(PlayerEvent::Buffering(false)));
+    effects.extend(h.later(250).input(Input::Tick));
+    assert_eq!(player_cmds(&effects), []);
+    assert_eq!(statuses(&effects), []);
+    let effects = h.later(1_500).event(PlayerEvent::TimePos(STOP));
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+/// Started without them, say.
+#[test]
+fn a_laggard_left_behind_jumps_at_once() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    h.later(1_000).event(PlayerEvent::TimePos(STOP - 3_000));
+    let now = h.now;
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), STOP, now, false)));
+    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+    assert_eq!(h.snap().laggards, []);
+}
+
+#[test]
+fn a_laggard_stands_with_the_room_once_it_is_paused() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    let mut paused = stop(STOP, vec![ME]);
+    if let Stage::Waiting(wait) = &mut paused.stage {
+        wait.then_play = false;
+    }
+    let effects = h.later(500).msg(ServerMsg::Playback(paused));
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+#[test]
+fn a_seek_during_the_stop_changes_what_is_left_to_play() {
+    let (mut h, _) = stopped_for(vec![ME], 2_000);
+    let effects = h.later(500).msg(ServerMsg::Playback(stop(STOP + 4_000, vec![ME])));
+    assert_eq!(player_cmds(&effects), [], "5.5 s to play");
+    let effects = h.later(500).msg(ServerMsg::Playback(stop(STOP + 60_000, vec![ME])));
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "too far: {effects:?}");
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+/// The host goes over to "They catch up".
+#[test]
+fn a_laggard_stops_playing_on_when_the_room_no_longer_works_that_way() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    let r =
+        RoomState { lag_policy: LagPolicy::CatchUpAlone, ..waiting_room(PlayerReport::Stalled) };
+    h.msg(ServerMsg::Room(r));
+    let effects = h.later(250).input(Input::Tick);
+    assert_eq!(player_cmds(&effects), [PlayerCmd::Pause, PlayerCmd::Seek(STOP)]);
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+#[test]
+fn a_laggard_plays_on_at_the_speed_of_the_room() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    let mut faster = stop(STOP, vec![ME]);
+    faster.speed = 2.0;
+    let mut effects = h.msg(ServerMsg::Playback(faster));
+    effects.extend(h.later(1_000).input(Input::Tick));
+    assert_eq!(speeds(&effects), [2.0]);
+}
+
+/// Of two laggards, whoever is there is no longer said to be catching up.
+#[test]
+fn a_laggard_that_has_arrived_is_none_any_more() {
+    let (mut h, _) = stopped_for(vec![ME, OTHER], 4_000);
+    let with = |status| {
+        let mut r = waiting_room(PlayerReport::Stalled);
+        r.participants[1].status = status;
+        ServerMsg::Room(r)
+    };
+    h.msg(with(PlayerReport::Stalled));
+    assert_eq!(h.snap().laggards, [ME, OTHER]);
+    h.msg(with(PlayerReport::Ready));
+    assert_eq!(h.snap().laggards, [ME]);
+}
+
+/// Whoever the room no longer waits for is no longer said to be catching up.
+#[test]
+fn a_laggard_who_is_not_waited_for_any_more_is_none() {
+    let (mut h, _) = stopped_for(vec![ME, OTHER], 4_000);
+    h.msg(ServerMsg::Playback(stop(STOP, vec![ME])));
+    assert_eq!(h.snap().laggards, [ME]);
+}
+
+#[test]
+fn a_laggard_that_is_as_good_as_there_does_not_play_on() {
+    let (_, effects) = stopped_for(vec![ME], 200);
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
+    assert_eq!(statuses(&effects), []);
+}
+
+/// It is left where it is, and the room is not kept waiting for it.
+#[test]
+fn a_player_left_alone_during_the_stop_does_not_hold_the_room() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    h.ui(UiCommand::SetCatchUp(CatchUp::Off));
+    let effects = h.later(250).input(Input::Tick);
+    assert_eq!(player_cmds(&effects), []);
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+/// The room would stop for a lag nobody is going to close.
+#[test]
+fn a_player_left_alone_takes_its_drift_back() {
+    let mut h = in_step();
+    report(&mut h, 2_500, 0);
+    assert_eq!(drifts(&report(&mut h, 1_500, 1_300)), [-1_300]);
+    h.ui(UiCommand::SetCatchUp(CatchUp::Off));
+    assert_eq!(told_last(&h.later(250).input(Input::Tick)), Some(None));
+}
+
+/// My connection drops during a stop and is back `later_ms` after, with the room as given.
+fn back_after(h: &mut Harness, later_ms: u64, room: RoomState, now: PlaybackState) -> Vec<Effect> {
+    h.conn(ConnInput::Disconnected { reason: "gone".into() });
+    h.later(later_ms);
+    let welcome = Welcome { room, ..welcome(vec![file_item(1, Some(fp(1)))], now) };
+    let mut effects = h.conn(ConnInput::Connected { welcome, resumed: true });
+    effects.extend(h.input(Input::Tick));
+    effects
+}
+
+/// The room went on while my connection was down.
+#[test]
+fn a_laggard_back_in_a_room_that_plays_jumps_to_it() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    let plays = playback(Some(1), STOP, h.now, false);
+    let effects = back_after(&mut h, 500, waiting_room(PlayerReport::Stalled), plays);
+    assert_eq!(seeks(&effects).len(), 1, "{effects:?}");
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+    assert_eq!(h.snap().laggards, []);
+}
+
+#[test]
+fn a_laggard_back_in_the_same_stop_plays_on() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    let still = stop(STOP, vec![ME]);
+    let effects = back_after(&mut h, 500, waiting_room(PlayerReport::Stalled), still);
+    assert!(!player_cmds(&effects).contains(&PlayerCmd::Pause), "{effects:?}");
+    assert!(seeks(&effects).is_empty());
+    assert_eq!(statuses(&effects), [PlayerReport::Stalled]);
+    assert_eq!(h.snap().laggards, [ME]);
+}
+
+#[test]
+fn whoever_is_back_after_the_stop_sees_nobody_catching_up() {
+    let (mut h, _) = stopped_for(vec![OTHER], 0);
+    let plays = playback(Some(1), STOP, h.now, false);
+    back_after(&mut h, 500, waiting_room(PlayerReport::Ready), plays);
+    assert_eq!(h.snap().laggards, []);
+}
+
+/// The others stand further on: my pause must not take them back to me.
+#[test]
+fn a_laggards_own_pause_does_not_move_the_room() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    let effects = h.later(1_000).event(PlayerEvent::Pause(true));
+    let pause = ClientMsg::command(1, Action::Pause { position_ms: None });
+    assert_eq!(room_requests(&effects), [pause]);
+    let effects = h.later(100).event(PlayerEvent::Pause(false));
+    let play = ClientMsg::command(2, Action::Play { position_ms: None });
+    assert_eq!(room_requests(&effects), [play]);
+}
+
+/// Playing on from there would keep everyone waiting for what they have seen already.
+#[test]
+fn a_guest_without_control_who_jumps_back_during_the_stop_is_taken_to_it() {
+    let (mut h, _) = stopped_for(vec![ME], 2_000);
+    let r = waiting_room(PlayerReport::Stalled);
+    h.msg(ServerMsg::Room(RoomState { control_mode: ControlMode::HostOnly, ..r }));
+    let effects = h.later(500).event(PlayerEvent::Seeked { position_ms: STOP - 9_000 });
+    assert_eq!(room_requests(&effects), []);
+    assert_eq!(seeks(&effects), [STOP]);
+    assert_eq!(statuses(&effects), [PlayerReport::Ready]);
+}
+
+/// Their pause is only undone: they still have a part to play.
+#[test]
+fn a_guest_without_control_who_pauses_during_the_stop_plays_on() {
+    let (mut h, _) = stopped_for(vec![ME], 4_000);
+    let r = waiting_room(PlayerReport::Stalled);
+    h.msg(ServerMsg::Room(RoomState { control_mode: ControlMode::HostOnly, ..r }));
+    let effects = h.later(500).event(PlayerEvent::Pause(true));
+    assert!(player_cmds(&effects).contains(&PlayerCmd::Play), "{effects:?}");
+    assert!(seeks(&effects).is_empty());
+    assert_eq!(statuses(&effects), []);
 }

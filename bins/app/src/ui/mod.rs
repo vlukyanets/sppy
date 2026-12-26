@@ -122,7 +122,7 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     if let (Some(room), Some(wait)) = (&snap.room, snap.playback.as_ref().and_then(|p| p.wait())) {
         theme::callout(ui, YELLOW, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(waiting_line(wait, room, &snap.progress, snap.me));
+                ui.label(waiting_line(wait, room, &snap.progress, snap.me, &snap.laggards));
                 if let Some(ready) = ready_button(ui, room, wait, snap.me) {
                     app.send(UiCommand::SetReady(ready));
                 }

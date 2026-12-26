@@ -269,6 +269,7 @@ impl ClientMachine {
     }
 
     fn on_welcome(&mut self, welcome: Welcome, resumed: bool) {
+        self.follow_before_welcome(&welcome.room, resumed);
         let c = &mut self.conn;
         c.state = ConnState::Connected;
         c.joined = true;
@@ -291,6 +292,7 @@ impl ClientMachine {
             self.emit(UiEvent::Motd(motd));
         }
         self.reports_on_joined(resumed);
+        self.follow_a_stop();
         self.on_joined();
     }
 
@@ -334,6 +336,7 @@ impl ClientMachine {
                 {
                     self.conn.is_host = p.is_host;
                 }
+                self.follow_on_room(&r);
                 self.conn.room = Some(r);
             }
             ServerMsg::Playlist { items } => {

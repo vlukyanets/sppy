@@ -395,11 +395,14 @@ fn catch_up_hint(m: CatchUp) -> &'static str {
     match m {
         CatchUp::Speed => {
             "A few percent faster or slower until the player is back with the room; a jump \
-             only when it is far off."
+             only when it is far off. When the host picked Room waits, the room pauses for \
+             you instead if you are 1 to 10 seconds behind."
         }
         CatchUp::Jumps => {
             "The player jumps to the room when it is half a second off. For players that \
-             cannot change speed, or when a change of tempo would be heard."
+             cannot change speed, or when a change of tempo would be heard. When the host \
+             picked Room waits, the room pauses for you instead if you are 1 to 10 seconds \
+             behind."
         }
         CatchUp::Off => {
             "sppy opens the items but does not play, pause or move your player, and what you \

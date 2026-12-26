@@ -103,6 +103,18 @@ fn script() -> Vec<(&'static str, Message)> {
     for id in 1..=7 {
         steps.push(("playing a tricky item", text(&ServerMsg::Playback(playback(id)))));
     }
+    // The room stops for the app's player, which should play on to the stop.
+    let mut me_ready = room();
+    me_ready.participants[0].status = PlayerReport::Ready;
+    steps.push(("a room in which the app's player is ready", text(&ServerMsg::Room(me_ready))));
+    for position_ms in [0, 5_000, FAR_MS, u64::MAX] {
+        for waiting_for in [vec![ParticipantId(1)], vec![ParticipantId(1); 10_000], vec![]] {
+            let wait = Wait { reason: WaitReason::Stalled, waiting_for, then_play: true };
+            let stop = PlaybackState { stage: Stage::Waiting(wait), position_ms, ..playback(1) };
+            steps.push(("a stop for the app to catch up with", text(&ServerMsg::Playback(stop))));
+            steps.push(("... which is over at once", text(&ServerMsg::Playback(playback(1)))));
+        }
+    }
     steps.extend([
         ("a message of an unknown kind", Message::text(r#"{"type":"FromTheFuture","x":1}"#)),
         ("not JSON at all", Message::text("not json")),

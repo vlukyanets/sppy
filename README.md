@@ -292,8 +292,13 @@ keeps your name, servers, media folders, trusted sites and invite addresses.
 The host picks in *Room* → *If someone lags*:
 
 - **They catch up** (default): the room plays on.
-- **Room waits**: the room goes back to whoever is more than a second behind, by at most 5 s
-  at a time, as in Syncplay.
+- **Room waits**: the room pauses for whoever is 1 to 10 s behind, until their player has played
+  on to where it stopped. They miss nothing, and nobody sees a part twice. It plays for at least
+  5 s between two such stops; whoever falls behind again sooner may have to jump.
+
+*Catching up* in each one's own settings closes what is left: every gap with **They catch up**,
+those under a second (or over 10 s, with a jump) with **Room waits**. The room does not wait for a
+player on **Leave my player alone**.
 
 Either way, the room pauses for someone who buffers longer than `stall_hold_secs` (10 s).
 
@@ -367,7 +372,7 @@ stateDiagram-v2
     Waiting --> Waiting: another item chosen
     Playing --> Paused: pause or last item ended
     Paused --> Playing: play
-    Playing --> Waiting: someone buffers too long
+    Playing --> Waiting: someone buffers too long, or lags with Room waits
     Playing --> Waiting: item ended or another chosen
     Paused --> Waiting: another chosen
 ```

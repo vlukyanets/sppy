@@ -76,6 +76,7 @@ impl Room {
             lengthened: None,
             fell_back: None,
             resume_rate: TokenBucket::new(now_ms, RESUME_BURST, RESUME_REFILL_MS),
+            told_drift_at: None,
             delays: 0,
             counted_stall: None,
             delays_told: false,

@@ -18,7 +18,7 @@ pub(super) struct LastOne {
 }
 
 impl Room {
-    /// The room stopped or went back because of `pid`.
+    /// The room stopped because of `pid`.
     pub(super) fn delayed_by(&mut self, pid: ParticipantId) -> Vec<Effect> {
         // A host is always waited for: there is nothing to suggest.
         let Some(m) = self.member_mut(pid).filter(|m| !m.info.is_host) else { return Vec::new() };

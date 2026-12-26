@@ -83,6 +83,12 @@ impl ClientMachine {
             (PlayerState::Open { .. }, Some(Phase::Following(m))) if self.has_ended(m) => {
                 PlayerReport::Ended
             }
+            // Not where the room waits for me yet.
+            (PlayerState::Open { .. }, Some(Phase::Following(m)))
+                if self.follow.playing_on && m.report() == PlayerReport::Ready =>
+            {
+                PlayerReport::Stalled
+            }
             (PlayerState::Open { .. }, Some(Phase::Following(m))) => m.report(),
             (PlayerState::Open { .. }, Some(Phase::Unable { message })) => {
                 PlayerReport::Failed { message: message.clone() }

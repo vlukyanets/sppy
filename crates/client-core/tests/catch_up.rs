@@ -151,19 +151,39 @@ async fn a_player_that_cannot_change_speed_jumps() {
 }
 
 #[tokio::test]
-async fn a_waiting_room_goes_back_to_the_latecomer() {
+async fn a_waiting_room_stops_until_the_latecomer_has_caught_up() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path(), test_config()).await;
     let a = host(&server, FakeConfig::default()).await;
     let b = guest(&server, "bob", FakeConfig::default()).await;
-    a.send(sppy_client_core::api::UiCommand::SetLagPolicy(sppy_proto::LagPolicy::FollowSlowest));
+    a.send(UiCommand::SetLagPolicy(sppy_proto::LagPolicy::FollowSlowest));
     add_and_play(&a, &["u1"]).await;
     eventually("both in sync", SYNC_SECS, || a.synced() && b.synced()).await;
-    let (a_before, b_before) = (seeks(&a), seeks(&b));
+    let b_before = seeks(&b);
     fall_behind_by(&b, 2_000).await;
-    // a, now 2 s ahead of the room, jumps back; b waits for the room instead of jumping.
-    eventually("a went back", 5, || seeks(&a) > a_before).await;
-    eventually("both in sync again", SYNC_SECS, || a.synced() && b.synced()).await;
-    assert_eq!(seeks(&b), b_before, "b caught up by itself as well");
+    let me = snap(&b.handle).me.unwrap();
+    eventually("the room stopped for b", 8, || {
+        let s = snap(&a.handle);
+        a.remote().paused() && s.laggards == [me]
+    })
+    .await;
+    let stop = snap(&a.handle).playback.unwrap().position_ms;
+    assert!(!b.remote().paused(), "b plays on");
+    assert!(b.remote().position_ms() < stop, "b is not there yet");
+    eventually("both go on in sync", SYNC_SECS, || is_playing(&a) && a.synced() && b.synced())
+        .await;
+    assert!(a.remote().position_ms() >= stop, "the room never went back");
+    // It may land a little past the stop, and is put right like any paused player.
+    let jumps: Vec<_> = b
+        .remote()
+        .commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCmd::Seek(to) => Some(to),
+            _ => None,
+        })
+        .skip(b_before)
+        .collect();
+    assert!(jumps.iter().all(|to| to.abs_diff(stop) < 500), "stop {stop}, jumps: {jumps:?}");
     server.shutdown().await;
 }

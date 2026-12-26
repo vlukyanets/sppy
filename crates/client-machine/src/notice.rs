@@ -62,12 +62,14 @@ pub fn osd_worthy(action: &NoticeAction, actor_is_me: bool) -> bool {
     }
 }
 
-/// "Waiting for: you (downloading 45%), yaroslav (buffering), ann (loading)".
+/// "Waiting for: you (downloading 45%), yaroslav (buffering), ann (loading)". `laggards`: see
+/// [`crate::api::Snapshot::laggards`].
 pub fn waiting_line(
     wait: &sppy_proto::Wait,
     room: &RoomState,
     progress: &std::collections::HashMap<ParticipantId, sppy_proto::ProgressEntry>,
     me: Option<ParticipantId>,
+    laggards: &[ParticipantId],
 ) -> String {
     use sppy_proto::PlayerReport;
     let wants_ready = room.ready_needed() && wait.reason.wants_ready();
@@ -76,6 +78,7 @@ pub fn waiting_line(
         let name = if Some(*pid) == me { "you".to_owned() } else { nickname(room, *pid) };
         let p = room.participants.iter().find(|p| p.id == *pid);
         let detail = match (p.map(|p| &p.status), progress.get(pid).and_then(percent)) {
+            _ if laggards.contains(pid) => "catching up".into(),
             (_, Some(percent)) => format!("downloading {percent}%"),
             (Some(PlayerReport::Stalled), _) => "buffering".into(),
             (Some(PlayerReport::Loading), _) => "loading".into(),
@@ -388,7 +391,7 @@ mod tests {
             waiting_for: vec![ParticipantId(1), ParticipantId(2)],
             then_play: true,
         };
-        let line = waiting_line(&wait, &r, &Default::default(), Some(ParticipantId(2)));
+        let line = waiting_line(&wait, &r, &Default::default(), Some(ParticipantId(2)), &[]);
         assert_eq!(line, "Waiting for: alice (not ready)");
     }
 
@@ -403,12 +406,12 @@ mod tests {
             waiting_for: vec![ParticipantId(1), ParticipantId(2)],
             then_play: true,
         };
-        let line = waiting_line(&gone, &r, &Default::default(), None);
+        let line = waiting_line(&gone, &r, &Default::default(), None, &[]);
         assert_eq!(line, "Waiting for: alice (loading)");
         r.participants[1].connected = true;
         for status in [PlayerReport::Closed, PlayerReport::Failed { message: "x".into() }] {
             r.participants[1].status = status;
-            let line = waiting_line(&gone, &r, &Default::default(), None);
+            let line = waiting_line(&gone, &r, &Default::default(), None, &[]);
             assert_eq!(line, "Waiting for: alice (loading)");
         }
     }
@@ -417,7 +420,7 @@ mod tests {
     #[test]
     fn an_empty_wait_says_what_it_waits_for() {
         let wait = Wait { reason: WaitReason::ItemStart, waiting_for: vec![], then_play: true };
-        let line = waiting_line(&wait, &room(), &Default::default(), Some(ParticipantId(2)));
+        let line = waiting_line(&wait, &room(), &Default::default(), Some(ParticipantId(2)), &[]);
         assert_eq!(line, "Waiting for a player to open the item");
         // The same once everyone it waited for has gone or closed the player.
         let mut r = room();
@@ -426,7 +429,7 @@ mod tests {
         }
         let ids = vec![ParticipantId(1), ParticipantId(7)];
         let wait = Wait { waiting_for: ids, ..wait };
-        let line = waiting_line(&wait, &r, &Default::default(), None);
+        let line = waiting_line(&wait, &r, &Default::default(), None, &[]);
         assert_eq!(line, "Waiting for a player to open the item");
     }
 
@@ -608,9 +611,22 @@ mod v2_tests {
             },
         );
         assert_eq!(
-            waiting_line(&wait, &room(), &progress, Some(ParticipantId(1))),
+            waiting_line(&wait, &room(), &progress, Some(ParticipantId(1)), &[]),
             "Waiting for: you (downloading 45%), yaroslav (buffering), ann (loading)"
         );
+    }
+
+    #[test]
+    fn whoever_the_room_stopped_for_is_catching_up() {
+        let bob = ParticipantId(2);
+        let wait = Wait { reason: WaitReason::Stalled, waiting_for: vec![bob], then_play: true };
+        // Before their client has answered the stop, and after.
+        for status in [PlayerReport::Ready, PlayerReport::Stalled] {
+            let mut r = room();
+            r.participants[1].status = status;
+            let line = waiting_line(&wait, &r, &Default::default(), None, &[bob]);
+            assert_eq!(line, format!("Waiting for: {} (catching up)", r.participants[1].nickname));
+        }
     }
 
     /// The numbers come from another participant, who may send any.
@@ -628,7 +644,7 @@ mod v2_tests {
             drift_ms: None,
         };
         let progress = HashMap::from([(ParticipantId(2), entry)]);
-        let line = waiting_line(&wait, &room(), &progress, None);
+        let line = waiting_line(&wait, &room(), &progress, None, &[]);
         assert!(line.contains("downloading 99%"), "{line}");
     }
 }
