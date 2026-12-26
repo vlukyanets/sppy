@@ -184,6 +184,21 @@ fn the_library_folders_and_invite_arrive_without_asking() {
     assert!(s.server_folders.is_some_and(|f| f.editable));
 }
 
+/// Told by the token, so a change made in the terminal or by another host is told as well.
+#[test]
+fn a_changed_invite_link_is_told_the_first_one_and_the_same_one_are_not() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let mut token = |token: &str| emitted(&h.msg(ServerMsg::InviteToken { token: token.into() }));
+    assert_eq!(token("first"), [], "on joining");
+    assert_eq!(token("first"), [], "sent again after a reconnect");
+    let told = token("second");
+    assert!(
+        matches!(&told[..], [UiEvent::Notice(t)] if t.contains("invite link has changed")),
+        "{told:?}"
+    );
+}
+
 #[test]
 fn the_room_progress_and_clock_follow_the_server() {
     let mut h = Harness::new();

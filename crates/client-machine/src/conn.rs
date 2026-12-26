@@ -386,7 +386,16 @@ impl ClientMachine {
                 self.emit(UiEvent::Error(text));
             }
             ServerMsg::Library { roots } => self.conn.library = Some(roots),
-            ServerMsg::InviteToken { token } => self.conn.invite_token = Some(token),
+            ServerMsg::InviteToken { token } => {
+                let before = self.conn.invite_token.replace(token);
+                if before.is_some() && before != self.conn.invite_token {
+                    self.emit(UiEvent::Notice(
+                        "The invite link has changed, old ones no longer work. Copy invite \
+                         link gives the new one"
+                            .into(),
+                    ));
+                }
+            }
             ServerMsg::MediaFolders { folders, editable, adding } => {
                 self.conn.server_folders = Some(ServerFolders { folders, editable, adding });
             }
