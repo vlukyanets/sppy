@@ -139,18 +139,49 @@ fn save_blocker(
     Some(format!("Sync settings: {}", problem.message))
 }
 
-/// "Reset to defaults", asked once more in place; whether the reset was confirmed.
-fn reset_control(ui: &mut egui::Ui, confirming: &mut bool) -> bool {
-    if !*confirming {
-        if ui
-            .button("Reset to defaults")
-            .on_hover_text("Player, yt-dlp, sync, downloads and the hosting address")
-            .clicked()
-        {
-            *confirming = true;
+/// The end of the window, in line with the cards above: Save, "Reset to defaults" at the
+/// other edge, and what Save does or why it cannot. Whether to save, and to reset.
+fn footer(ui: &mut egui::Ui, blocker: Option<String>, confirming: &mut bool) -> (bool, bool) {
+    let mut save = false;
+    let mut asked = false;
+    let margin = egui::Margin { left: 16, right: 16, top: 4, bottom: 12 };
+    let reset = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.separator();
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            save = ui.add_enabled(blocker.is_none(), theme::primary("Save")).clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let reset = ui
+                    .add_enabled(!*confirming, egui::Button::new("Reset to defaults"))
+                    .on_hover_text("Player, yt-dlp, sync, downloads and the hosting address");
+                asked = reset.clicked();
+                *confirming |= asked;
+            });
+        });
+        ui.add_space(2.0);
+        match blocker {
+            Some(blocker) => {
+                ui.colored_label(super::RED, blocker);
+            }
+            None => theme::muted(
+                ui,
+                "Downloads, hosting and the dead band change when sppy starts again, the \
+                 rest on Save.",
+            ),
         }
-        return false;
-    }
+        let confirmed = *confirming && reset_question(ui, confirming);
+        if asked {
+            // The question opens below what is in view.
+            ui.scroll_to_cursor(None);
+        }
+        confirmed
+    });
+    (save, reset.inner)
+}
+
+/// "Reset to defaults" was clicked: asked once more; whether it was confirmed.
+fn reset_question(ui: &mut egui::Ui, confirming: &mut bool) -> bool {
+    ui.add_space(4.0);
     let mut confirmed = false;
     theme::callout(ui, super::YELLOW, |ui| {
         ui.label(
@@ -671,25 +702,9 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
             }
             super::about::card(ui, &mut app.ui.licenses);
 
-            ui.add_space(4.0);
             let blocker =
                 save_blocker(&edited.numbers, &edited.config.advanced, &edited.ytdlp_options);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(blocker.is_none(), theme::primary("Save")).clicked() {
-                    save = true;
-                }
-                if let Some(blocker) = blocker {
-                    ui.colored_label(super::RED, blocker);
-                } else {
-                    theme::muted(
-                        ui,
-                        "Folders, languages, catching up and the offset apply on Save; \
-                         the dead band and hosting on the next start.",
-                    );
-                }
-            });
-            ui.add_space(4.0);
-            reset = reset_control(ui, &mut edited.confirm_reset);
+            (save, reset) = footer(ui, blocker, &mut edited.confirm_reset);
         });
     app.ui.settings_open = open;
     if check_now {
@@ -841,10 +856,10 @@ mod tests {
 
     #[test]
     fn reset_asks_first() {
-        let mut h = Harness::builder().with_size([600.0, 200.0]).build_ui_state(
+        let mut h = Harness::builder().with_size([600.0, 240.0]).build_ui_state(
             |ui, s: &mut (bool, u32)| {
                 theme::apply(ui.ctx());
-                if reset_control(ui, &mut s.0) {
+                if footer(ui, None, &mut s.0).1 {
                     s.1 += 1;
                 }
             },
@@ -1123,6 +1138,9 @@ mod tests {
         app.harness.state_mut().ui.settings_open = true;
         app.harness.run();
         click(&mut app, "Reset to defaults");
+        let cancel = app.harness.get_by_role_and_label(Role::Button, "Cancel").rect();
+        let window = app.harness.get_by_role_and_label(Role::Window, "Settings").rect();
+        assert!(window.contains_rect(cancel), "the question is in view: {cancel:?}, {window:?}");
         click(&mut app, "Reset");
         assert!(app.sent().contains(&UiCommand::SetOffset(0)));
         assert_eq!(saved(&app).player.offset_ms, 0);
