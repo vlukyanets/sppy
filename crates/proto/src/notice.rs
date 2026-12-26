@@ -46,6 +46,7 @@ pub enum NoticeAction {
         policy: LagPolicy,
     },
     /// The room went back by `back_ms` to the participant who had fallen furthest behind.
+    /// Only a 0.9.0 server does that and says so.
     WentBackFor {
         participant_id: ParticipantId,
         back_ms: u64,

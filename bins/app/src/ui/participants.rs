@@ -20,6 +20,20 @@ pub fn status_text(s: &PlayerReport) -> (&'static str, egui::Color32, Option<&st
     }
 }
 
+/// The status pill of `p`: whoever the room has stopped for is catching up, although their
+/// player may say that it lacks data, or that it is ready.
+fn pill_text<'a>(
+    p: &'a Participant,
+    laggards: &[ParticipantId],
+) -> (&'static str, egui::Color32, Option<&'a str>) {
+    match p.status {
+        PlayerReport::Ready | PlayerReport::Stalled if laggards.contains(&p.id) => {
+            ("catching up", YELLOW, None)
+        }
+        _ => status_text(&p.status),
+    }
+}
+
 /// `±20 ms`, colored by how far the participant is from the room: green inside the dead
 /// band, where sppy corrects nothing.
 pub fn sync_text(drift_ms: i64, dead_band_ms: u64) -> (String, egui::Color32) {
@@ -150,7 +164,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 // Second line: what their player is doing.
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(18.0);
-                    let (status, color, details) = status_text(&p.status);
+                    let (status, color, details) = pill_text(p, &snap.laggards);
                     let pill = theme::pill(ui, status, color);
                     if let Some(details) = details {
                         pill.on_hover_text(details);
@@ -384,6 +398,19 @@ mod tests {
         use crate::testing::TestApp;
 
         const LONG: &str = "Bartholomew the Third of Nottingham";
+
+        /// The room has stopped for ann, whose client has just said so.
+        #[test]
+        fn whoever_the_room_stopped_for_is_catching_up() {
+            use egui_kittest::kittest::Queryable;
+            let mut snap = waiting("ann");
+            let room = snap.room.as_mut().unwrap();
+            room.participants[3].status = PlayerReport::Stalled;
+            snap.laggards = vec![ParticipantId(4)];
+            let app = shown(snap);
+            app.harness.get_by_label("catching up");
+            assert!(app.harness.query_by_label("buffering").is_none());
+        }
 
         /// The host (1), me (2) in a room everyone controls, bob (3), who has the item, and
         /// `ann` (4), whom its start waits for.

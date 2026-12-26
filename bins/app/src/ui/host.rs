@@ -27,8 +27,9 @@ fn lag_hint(p: LagPolicy) -> &'static str {
             "The room plays on; whoever falls behind catches up by themselves."
         }
         LagPolicy::FollowSlowest => {
-            "When someone falls more than a second behind, the room goes back to them; the \
-             others slow down or jump back."
+            "When someone falls 1 to 10 seconds behind, the room pauses until they have \
+             played on to where it stopped. Smaller gaps they close by themselves; further \
+             behind, they jump."
         }
     }
 }

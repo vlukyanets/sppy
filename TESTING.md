@@ -147,9 +147,11 @@ Run each instance with its own home so they do not share config and cache:
 2. B → **Leave my player alone**, Save. A seeks and pauses → B's player does not follow;
    pausing or seeking in B's player does not affect A. B's drift is not shown in the list.
 3. B → **Speed up or slow down**, Save → B catches up with the room again.
-4. A (host) → *If someone lags* **Room waits**. Freeze B's player for 2 s → A's player jumps back
-   about 2 s with "Went back 2.0 s for B" on its OSD; B does not jump. Back to
-   **They catch up** → the same freeze makes B catch up and A plays on.
+4. A (host) → *If someone lags* **Room waits**. Freeze B's player for 3 s → within a few seconds
+   A's player pauses with "Waiting for B" on its OSD, the waiting line and the list say that B
+   is catching up; B plays on for about 3 s, without a jump, then both go on together. A never
+   goes back. Freeze it again and press **Start without them** while A stands → A plays on, B
+   jumps to it. Back to **They catch up** → the same freeze makes B catch up and A plays on.
 5. A (host) ticks *Start* **on Ready** under *Room*, then selects another item. Both players load it and
    show "Now playing: … Press Ready in sppy"; the list shows both as "loaded" and "not
    ready", the waiting line names both as "not ready" and has an **I'm ready** tick. A

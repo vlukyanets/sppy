@@ -83,8 +83,9 @@ Ask before changing any of these, and before other choices that are hard to reve
 - Sync policy: no micro-pauses. By default a participant who lags catches up alone
   (speed change of a few percent, a seek beyond 1.5 s; or only jumps, or not at all, as
   the participant chooses). The room waits for everyone only on item start and after a
-  stall longer than `stall_hold_secs`. Syncplay's "follow the slowest" exists only as a
-  host option (`LagPolicy::FollowSlowest`), never as the default.
+  stall longer than `stall_hold_secs`. Stopping for whoever is 1 to 10 s behind, who plays
+  on to the stop, exists only as a host option (`LagPolicy::FollowSlowest`), never as the
+  default. The room never goes back for anyone.
 - Playlist and position survive a server restart (`state.json`).
 - Local copies are found by fingerprint, whatever their name or folder.
 - VLC support is the next player after mpv.
