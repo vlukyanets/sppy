@@ -6,7 +6,7 @@ mod support;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use sppy_client_machine::api::{DeliveryMode, UiCommand};
+use sppy_client_machine::api::{ConnState, DeliveryMode, UiCommand};
 use sppy_client_machine::io::{
     ConnInput, DownloadInput, Effect, Input, Located, PlayerInput, Priority, Purpose,
 };
@@ -237,6 +237,12 @@ fn noise(rng: &mut Rng, h: &mut Harness) -> Input {
             _ => UiCommand::SetMode(rng.pick(&[DeliveryMode::Stream, DeliveryMode::Preload])),
         }),
         38 => Input::Clock(Some(rng.below(2_000) as i64 - 1_000)),
+        // Back in the same session, the room is where it went on to meanwhile.
+        40..=49 if matches!(h.snap().connection, ConnState::Reconnecting { .. }) => {
+            let room = some_room(rng);
+            let welcome = Welcome { room, ..welcome(some_playlist(rng), some_playback(rng, now)) };
+            Input::Conn(ConnInput::Connected { welcome, resumed: true })
+        }
         _ => {
             h.later(rng.below(2_000));
             Input::Tick

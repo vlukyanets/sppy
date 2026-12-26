@@ -274,6 +274,10 @@ impl ClientMachine {
         // The server would refuse it, a round trip later: back to where the room is now.
         if !self.controls_room() {
             self.say_why_not();
+            // Playing on from where they jumped to would make the room wait for that.
+            if let UserAction::Seek { .. } = action {
+                self.follow.playing_on = false;
+            }
             self.follow.controller.catch_up_now(now);
             self.follow_room();
             return;
@@ -281,11 +285,14 @@ impl ClientMachine {
         // The room's timeline, not my shifted one.
         let offset = self.settings.offset_ms;
         let room = |p| sppy_sync::room_position(p, offset);
+        // On its way to where the room stands, my player must not take it back.
+        let playing_on = self.follow.playing_on;
+        let here = |p| (!playing_on).then(|| room(p));
         let req = match action {
             UserAction::Pause { position_ms } => {
                 // It carries the position: a seek held back is no longer needed.
                 self.follow.held_seek = None;
-                let position_ms = Some(room(position_ms));
+                let position_ms = here(position_ms);
                 Some(self.request(Action::Pause { position_ms }))
             }
             UserAction::Play { position_ms } => {
@@ -295,7 +302,7 @@ impl ClientMachine {
                     self.osd(&text);
                 }
                 self.follow.held_seek = None;
-                let position_ms = Some(room(position_ms));
+                let position_ms = here(position_ms);
                 Some(self.request(Action::Play { position_ms }))
             }
             UserAction::Seek { position_ms } => self.seek_room(room(position_ms)),
@@ -384,8 +391,24 @@ impl ClientMachine {
         self.follow_a_stop();
     }
 
+    /// What was said while my connection was down is only in the Welcome. For a newcomer,
+    /// participants may be numbered anew.
+    pub(crate) fn follow_before_welcome(&mut self, room: &RoomState, resumed: bool) {
+        if resumed {
+            self.follow_on_room(room);
+        } else {
+            self.forget_the_stop();
+        }
+    }
+
+    fn forget_the_stop(&mut self) {
+        self.follow.laggards.clear();
+        self.follow.playing_on = false;
+        self.follow.in_a_stop = false;
+    }
+
     /// The room stops for participants who are behind, or goes on.
-    fn follow_a_stop(&mut self) {
+    pub(crate) fn follow_a_stop(&mut self) {
         let wait = self.conn.playback.as_ref().and_then(|pb| pb.wait());
         let wait = wait.filter(|w| w.reason == WaitReason::Stalled);
         let was_in_a_stop = std::mem::replace(&mut self.follow.in_a_stop, wait.is_some());
@@ -428,8 +451,9 @@ impl ClientMachine {
     /// Whether my player still has a part to play before it is where the room stands, and
     /// the room still waits for that.
     fn still_playing_on(&self) -> bool {
+        let wait = self.conn.playback.as_ref().and_then(|pb| pb.wait());
         self.catch_up() != CatchUp::Off
-            && self.conn.playback.as_ref().is_some_and(|pb| pb.wants_to_play())
+            && wait.is_some_and(|w| w.reason == WaitReason::Stalled && w.then_play)
             && self.conn.room.as_ref().is_some_and(|r| r.lag_policy == LagPolicy::FollowSlowest)
             && self.behind_ms().is_some_and(|behind| behind <= MAX_WAITED_LAG_MS)
     }
@@ -535,6 +559,11 @@ impl ClientMachine {
             target.playing = true;
         }
         // A player left alone is no measure for the room.
+        if catch_up == CatchUp::Off
+            && let Some(m) = self.media_mut()
+        {
+            m.drift_ms = None;
+        }
         if catch_up != CatchUp::Off
             && target.playing
             && !self.follow.playing_on
@@ -620,9 +649,7 @@ impl ClientMachine {
     pub(crate) fn follow_forget_server(&mut self) {
         self.follow.undo = None;
         self.follow.undoing = None;
-        self.follow.laggards.clear();
-        self.follow.playing_on = false;
-        self.follow.in_a_stop = false;
+        self.forget_the_stop();
         self.follow.awaiting = None;
         self.follow.held_seek = None;
         self.follow.last_seek_ms = None;
