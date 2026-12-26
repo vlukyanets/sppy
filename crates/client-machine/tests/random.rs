@@ -72,13 +72,24 @@ fn some_playback(rng: &mut Rng, now: u64) -> PlaybackState {
     }
     if p.item_id.is_some() && rng.below(4) == 0 {
         let then_play = p.wants_to_play();
-        p.stage = Stage::Waiting(Wait {
-            reason: WaitReason::ItemStart,
-            waiting_for: vec![OTHER],
-            then_play,
-        });
+        // For the start, or for whoever stalled or is behind: me as well.
+        let (reason, waiting_for) = match rng.below(3) {
+            0 => (WaitReason::ItemStart, vec![OTHER]),
+            1 => (WaitReason::Stalled, vec![ME]),
+            _ => (WaitReason::Stalled, vec![ME, OTHER]),
+        };
+        p.stage = Stage::Waiting(Wait { reason, waiting_for, then_play });
     }
     p
+}
+
+fn some_room(rng: &mut Rng) -> RoomState {
+    let lag_policy = rng.pick(&[LagPolicy::FollowSlowest, LagPolicy::CatchUpAlone]);
+    let mut r = RoomState { lag_policy, ..room() };
+    for p in &mut r.participants {
+        p.status = rng.pick(&[PlayerReport::Ready, PlayerReport::Ready, PlayerReport::Stalled]);
+    }
+    r
 }
 
 fn some_playlist(rng: &mut Rng) -> Vec<Item> {
@@ -122,6 +133,8 @@ struct Reached {
     corrections: u32,
     room_requests: u32,
     asked_links: u32,
+    /// Steps while the room had stopped for a laggard: me.
+    stops_for_me: u32,
 }
 
 impl Reached {
@@ -146,6 +159,9 @@ impl Reached {
         }
         if snap.link_question.is_some() {
             self.asked_links += 1;
+        }
+        if snap.laggards.contains(&ME) {
+            self.stops_for_me += 1;
         }
     }
 }
@@ -182,7 +198,7 @@ fn noise(rng: &mut Rng, h: &mut Harness) -> Input {
         10..=11 => {
             Input::Conn(ConnInput::Message(ServerMsg::Playlist { items: some_playlist(rng) }))
         }
-        12 => Input::Conn(ConnInput::Message(ServerMsg::Room(room()))),
+        12 => Input::Conn(ConnInput::Message(ServerMsg::Room(some_room(rng)))),
         13..=17 => Input::Ui(match rng.below(4) {
             0 => UiCommand::Play,
             1 => UiCommand::Pause,
@@ -386,6 +402,11 @@ fn check(h: &Harness, w: &mut World, input: &Input, effects: &[Effect]) -> Resul
     if snap.player_position_ms.is_some() && !(snap.player_open && snap.playback.is_some()) {
         return Err("a position without a loaded item".into());
     }
+    // (f) nobody is catching up unless the room waits for them.
+    let waited = snap.playback.as_ref().and_then(|p| p.wait());
+    if !snap.laggards.iter().all(|p| waited.is_some_and(|w| w.waiting_for.contains(p))) {
+        return Err(format!("{:?} are catching up, the wait is {waited:?}", snap.laggards));
+    }
     Ok(())
 }
 
@@ -433,6 +454,7 @@ fn random_inputs_keep_the_invariants() {
             r.corrections,
             r.room_requests,
             r.asked_links,
+            r.stops_for_me,
         ];
         assert!(least.iter().all(|n| *n >= 20), "the inputs rarely get far: {reached:?}");
     }
