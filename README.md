@@ -293,8 +293,8 @@ The host picks in *Room* → *If someone lags*:
 
 - **They catch up** (default): the room plays on.
 - **Room waits**: the room pauses for whoever is 1 to 10 s behind, until their player has played
-  on to where it stopped. Nobody misses a part or sees one twice. It plays for at least 5 s
-  between two such stops.
+  on to where it stopped. They miss nothing, and nobody sees a part twice. It plays for at least
+  5 s between two such stops; whoever falls behind again sooner may have to jump.
 
 *Catching up* in each one's own settings closes what is left: every gap with **They catch up**,
 those under a second (or over 10 s, with a jump) with **Room waits**. The room does not wait for a

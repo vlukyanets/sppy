@@ -16,6 +16,9 @@ pub(super) const BETWEEN_STOPS_MS: u64 = 5_000;
 pub(super) const ANSWER_MS: u64 = 1_000;
 /// How much longer than it should a laggard may take.
 pub(super) const SPARE_MS: u64 = 5_000;
+/// A lag told longer ago than this stops nobody: the player may have caught up since. A
+/// client tells it with every ping (every 2 s), and the room looks four times a second.
+pub(super) const LAG_IS_NEWS_MS: u64 = 1_000;
 
 /// The current wait is for participants who were behind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +44,11 @@ impl Room {
             .progress
             .values()
             .filter(|e| Some(e.item_id) == self.item_id)
+            .filter(|e| {
+                self.member(e.participant_id)
+                    .and_then(|m| m.told_drift_at)
+                    .is_some_and(|t| now_ms.saturating_sub(t) <= LAG_IS_NEWS_MS)
+            })
             .filter(|e| {
                 self.counts(e.participant_id)
                     && self
@@ -78,6 +86,11 @@ impl Room {
     /// Called every tick: a laggard who does not answer is not waited for, nor is anyone
     /// for ever.
     pub(super) fn check_lag_stop(&mut self, now_ms: u64) -> Vec<Effect> {
+        // Everyone has gone or closed the player: from now on it is a wait like any other,
+        // for whoever is the first to come.
+        if !self.watched() {
+            self.lag_stop = None;
+        }
         let Some(stop) = &mut self.lag_stop else { return Vec::new() };
         if now_ms < stop.over_at_ms {
             if now_ms < stop.answer_by_ms || stop.unanswered.is_empty() {
@@ -85,9 +98,6 @@ impl Room {
             }
             stop.unanswered.clear();
             return self.reevaluate_wait(now_ms);
-        }
-        if !self.watched() {
-            return Vec::new();
         }
         // Whoever is still missing jumps now. If their player has really stalled, that
         // counts from here: the time so far was theirs to catch up in.

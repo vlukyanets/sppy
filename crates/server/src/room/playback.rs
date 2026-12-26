@@ -31,6 +31,7 @@ impl Room {
             return self.denied(pid, req_id, ErrorCode::InvalidRequest);
         }
         let current = self.expected_position_ms(now_ms);
+        let speed_before = self.speed;
         let action = match cmd {
             PlaybackCmd::Play(pos) => {
                 self.rebase(now_ms, pos.unwrap_or(current));
@@ -52,7 +53,9 @@ impl Room {
                 NoticeAction::SpeedChanged { speed }
             }
         };
-        self.lag_stop_moved(now_ms);
+        if self.position_ms != current || self.speed != speed_before {
+            self.lag_stop_moved(now_ms);
+        }
         self.playback_changed();
         self.cause = Some(Cause { participant_id: pid, req_id });
         vec![self.broadcast_playback(), Self::notice(Some(pid), action), Effect::Persist]

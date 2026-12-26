@@ -413,12 +413,16 @@ impl Room {
     }
 
     /// How the item arrives at `pid`. About an earlier start it says nothing of this one.
-    pub(super) fn telemetry(&mut self, pid: ParticipantId, telemetry: Telemetry) -> Vec<Effect> {
+    pub(super) fn telemetry(
+        &mut self,
+        now_ms: u64,
+        pid: ParticipantId,
+        telemetry: Telemetry,
+    ) -> Vec<Effect> {
         let Telemetry { run, delivery, download_failed, drift_ms } = telemetry;
         let Some(item_id) = self.item_id.filter(|_| run == self.run) else { return Vec::new() };
-        if self.member(pid).is_none() {
-            return Vec::new();
-        }
+        let Some(m) = self.member_mut(pid) else { return Vec::new() };
+        m.told_drift_at = Some(now_ms);
         let fell_back = download_failed && delivery == Delivery::Stream;
         self.progress
             .insert(pid, ProgressEntry { participant_id: pid, item_id, delivery, drift_ms });

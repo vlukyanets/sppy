@@ -133,6 +133,8 @@ struct Member {
     /// item, however often its reports go back and forth).
     fell_back: Option<ItemId>,
     resume_rate: TokenBucket,
+    /// When their client last told how far they are from the room.
+    told_drift_at: Option<u64>,
     /// How often they held the room up during the current item.
     delays: u32,
     /// Since when the stall last counted among them went on: one stall is one delay.
@@ -324,7 +326,9 @@ impl Room {
                 Err(code) => self.denied(pid, req_id, code),
             },
             ClientMsg::Report(report) => self.report(now_ms, pid, report),
-            ClientMsg::Ping { telemetry: Some(telemetry), .. } => self.telemetry(pid, telemetry),
+            ClientMsg::Ping { telemetry: Some(telemetry), .. } => {
+                self.telemetry(now_ms, pid, telemetry)
+            }
             // Over the limit, chat is dropped: the app shows only what the room has.
             ClientMsg::Chat { text } => {
                 if self.member_mut(pid).is_some_and(|m| m.chat_rate.try_take(now_ms)) {

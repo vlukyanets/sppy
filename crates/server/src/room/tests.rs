@@ -1,4 +1,4 @@
-use super::lag::{ANSWER_MS, BETWEEN_STOPS_MS, SPARE_MS};
+use super::lag::{ANSWER_MS, BETWEEN_STOPS_MS, LAG_IS_NEWS_MS, SPARE_MS};
 use super::*;
 use sppy_proto::*;
 
@@ -1899,7 +1899,7 @@ mod lag_policy {
     fn the_room_plays_a_while_between_two_stops() {
         let (mut r, _, g) = stopped();
         status(&mut r, 12_000, g, 1, ready());
-        drift(&mut r, 12_100, g, -2_000);
+        drift(&mut r, 12_000 + BETWEEN_STOPS_MS - 100, g, -2_000);
         r.tick(12_000 + BETWEEN_STOPS_MS - 1);
         assert!(r.playback().is_playing());
         r.tick(12_000 + BETWEEN_STOPS_MS);
@@ -1961,8 +1961,53 @@ mod lag_policy {
         r.tick(30_000);
         assert!(!r.playback().is_playing());
         r.resume(31_000, "sess-guest", "new".into()).unwrap();
-        r.tick(31_250);
-        assert!(r.playback().is_playing(), "someone is there, and the time is long over");
+        status(&mut r, 31_100, g, 1, ready());
+        assert!(r.playback().is_playing());
+    }
+
+    /// Everyone closed the player during the stop: the first to open it again must not miss
+    /// what plays while it loads.
+    #[test]
+    fn whoever_opens_the_player_again_after_the_stop_is_waited_for() {
+        let (mut r, h, g) = stopped();
+        status(&mut r, 10_500, h, 1, PlayerReport::Closed);
+        status(&mut r, 10_500, g, 1, PlayerReport::Closed);
+        r.tick(10_750);
+        status(&mut r, 60_000, h, 1, PlayerReport::Loading);
+        r.tick(60_250);
+        assert!(!r.playback().is_playing(), "the only player still loads");
+        status(&mut r, 62_000, h, 1, ready());
+        assert!(r.playback().is_playing());
+    }
+
+    /// Nothing more to play than before: no more time for it either.
+    #[test]
+    fn an_impatient_play_does_not_make_the_stop_longer() {
+        let (mut r, h, g) = stopped();
+        for now in [11_000, 13_000, 16_000] {
+            r.command(now, h, ClientMsg::command(9, Action::Play { position_ms: None }));
+            r.command(now, h, ClientMsg::command(9, Action::Pause { position_ms: None }));
+            r.command(now, h, ClientMsg::command(9, Action::Play { position_ms: None }));
+        }
+        let over = 10_000 + 2_000 + SPARE_MS;
+        r.tick(over - 1);
+        assert_eq!(waited_for(&r), [g]);
+        r.tick(over);
+        assert!(r.playback().is_playing());
+    }
+
+    /// They may have caught up since, and tell it only with their next ping.
+    #[test]
+    fn a_lag_told_a_while_ago_does_not_stop_the_room() {
+        let (mut r, _, g) = stopped();
+        status(&mut r, 12_000, g, 1, ready());
+        let free = 12_000 + BETWEEN_STOPS_MS;
+        drift(&mut r, free - LAG_IS_NEWS_MS - 1, g, -2_000);
+        r.tick(free);
+        assert!(r.playback().is_playing());
+        drift(&mut r, free + 500, g, -2_000);
+        r.tick(free + 500);
+        assert_eq!(waited_for(&r), [g]);
     }
 
     #[test]
