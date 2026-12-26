@@ -334,6 +334,7 @@ impl ClientMachine {
                 {
                     self.conn.is_host = p.is_host;
                 }
+                self.follow_on_room(&r);
                 self.conn.room = Some(r);
             }
             ServerMsg::Playlist { items } => {

@@ -195,6 +195,8 @@ pub struct Snapshot {
     pub link_question: Option<LinkQuestion>,
     pub undo_seek: Option<UndoSeek>,
     pub delay_hint: Option<DelayHint>,
+    /// For whom the room has stopped until they have caught up; also in the waiting line.
+    pub laggards: Vec<ParticipantId>,
 }
 
 impl Snapshot {

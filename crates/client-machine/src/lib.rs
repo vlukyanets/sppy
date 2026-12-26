@@ -109,6 +109,7 @@ impl ClientMachine {
             player_position_ms: self.loaded_media().map(|m| m.position(now_ms)),
             undo_seek: self.follow.undo.clone(),
             delay_hint: self.delay_hint(),
+            laggards: self.follow.laggards.clone(),
         }
     }
 

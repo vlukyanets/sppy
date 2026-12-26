@@ -2,7 +2,10 @@
 //! pause), taking the user's own actions to it, and the undo of someone's jump.
 
 use sppy_player_types::{PlayerCmd, PlayerEvent};
-use sppy_proto::{Action, LagPolicy, ParticipantId, ReqId, Right};
+use sppy_proto::{
+    Action, FOLLOW_SLOWEST_MS, LagPolicy, MAX_WAITED_LAG_MS, ParticipantId, PlayerReport, ReqId,
+    Right, RoomState, WaitReason,
+};
 use sppy_sync::{
     CatchUp, Classified, Correction, DriftController, EchoFilter, Observed, PendingOp, RawEvent,
     SyncParams, Target, UserAction,
@@ -30,6 +33,8 @@ const SAY_WHY_EVERY_MS: u64 = 2000;
 /// A player this far past the end of its copy shows that it is not the end: a live stream
 /// grows after it was opened.
 const PAST_THE_END_MS: u64 = 1000;
+/// The room has stopped for me, but I am closer than this: no distance to play.
+const AS_GOOD_AS_THERE_MS: u64 = 250;
 /// Once the room is this far past it, and my player past it as well, the room is no longer
 /// told that length: it would take the item for over (10 s past it).
 const NO_LENGTH_MS: u64 = 5000;
@@ -51,6 +56,12 @@ pub(crate) struct Follow {
     undo_since: u64,
     /// I took a jump back to this position: its own notice offers no undo.
     undoing: Option<u64>,
+    /// The room waits for participants whose player stalled or is behind.
+    in_a_stop: bool,
+    /// For whom the room has stopped until they catch up, as far as they are not there yet.
+    pub laggards: Vec<ParticipantId>,
+    /// I am one of them, and my player plays on to where the room stands.
+    pub playing_on: bool,
 }
 
 impl Follow {
@@ -65,6 +76,9 @@ impl Follow {
             undo: None,
             undo_since: 0,
             undoing: None,
+            in_a_stop: false,
+            laggards: Vec::new(),
+            playing_on: false,
         }
     }
 }
@@ -154,6 +168,10 @@ impl ClientMachine {
                     m.foreign_jump_until = now + FOREIGN_JUMP_GRACE_MS;
                 }
                 m.arrived(ms, now);
+                // Not only on the next tick: every bit past the stop has to be taken back.
+                if self.follow.playing_on && !self.still_playing_on() {
+                    self.follow_room();
+                }
                 return;
             }
             PlayerEvent::Pause(paused) => {
@@ -320,7 +338,7 @@ impl ClientMachine {
     fn waiting_text(&self) -> Option<String> {
         let wait = self.conn.playback.as_ref()?.wait()?;
         let room = self.conn.room.as_ref()?;
-        Some(waiting_line(wait, room, &self.conn.progress, self.conn.me))
+        Some(waiting_line(wait, room, &self.conn.progress, self.conn.me, &self.follow.laggards))
     }
 
     /// The room plays, but not yet as far in as my negative offset: my player waits at
@@ -363,6 +381,69 @@ impl ClientMachine {
             self.follow.awaiting = None;
         }
         self.expire_undo();
+        self.follow_a_stop();
+    }
+
+    /// The room stops for participants who are behind, or goes on.
+    fn follow_a_stop(&mut self) {
+        let wait = self.conn.playback.as_ref().and_then(|pb| pb.wait());
+        let wait = wait.filter(|w| w.reason == WaitReason::Stalled);
+        let was_in_a_stop = std::mem::replace(&mut self.follow.in_a_stop, wait.is_some());
+        let Some(wait) = wait else {
+            self.follow.laggards.clear();
+            // It went on without me: it does not stop again for the same lag.
+            if std::mem::take(&mut self.follow.playing_on) {
+                self.follow.controller.catch_up_now(self.now);
+            }
+            return;
+        };
+        let me = self.conn.me;
+        let named = |pid: &ParticipantId| wait.waiting_for.contains(pid);
+        if was_in_a_stop {
+            self.follow.laggards.retain(named);
+        } else {
+            // Waited for although their player has what it needs: they are behind.
+            self.follow.laggards = match &self.conn.room {
+                Some(room) if room.lag_policy == LagPolicy::FollowSlowest => room
+                    .participants
+                    .iter()
+                    .filter(|p| named(&p.id) && p.status == PlayerReport::Ready)
+                    .map(|p| p.id)
+                    .collect(),
+                _ => Vec::new(),
+            };
+        }
+        let mine = me.is_some_and(|me| self.follow.laggards.contains(&me));
+        self.follow.playing_on = mine
+            && self.still_playing_on()
+            && self.behind_ms().is_some_and(|behind| behind > AS_GOOD_AS_THERE_MS);
+    }
+
+    /// How far my player is behind the room; `None` if it is not.
+    fn behind_ms(&self) -> Option<u64> {
+        let target = self.target()?;
+        target.position_ms.checked_sub(self.player_position()?).filter(|behind| *behind > 0)
+    }
+
+    /// Whether my player still has a part to play before it is where the room stands, and
+    /// the room still waits for that.
+    fn still_playing_on(&self) -> bool {
+        self.catch_up() != CatchUp::Off
+            && self.conn.playback.as_ref().is_some_and(|pb| pb.wants_to_play())
+            && self.conn.room.as_ref().is_some_and(|r| r.lag_policy == LagPolicy::FollowSlowest)
+            && self.behind_ms().is_some_and(|behind| behind <= MAX_WAITED_LAG_MS)
+    }
+
+    /// Someone the room has stopped for has arrived.
+    pub(crate) fn follow_on_room(&mut self, new: &RoomState) {
+        let status = |room: &RoomState, pid| {
+            room.participants.iter().find(|p| p.id == pid).map(|p| p.status.clone())
+        };
+        let Some(old) = &self.conn.room else { return };
+        self.follow.laggards.retain(|pid| {
+            status(old, *pid) != Some(PlayerReport::Stalled)
+                || status(new, *pid) == Some(PlayerReport::Stalled)
+        });
     }
 
     pub(crate) fn follow_on_denied(&mut self, req: ReqId) {
@@ -439,15 +520,24 @@ impl ClientMachine {
         }
         let observed = Observed { position_ms: m.position(now), paused: m.paused, speed: m.speed };
         let measured_at = m.drift_at_ms;
-        let Some(target) = self.target() else { return };
+        let Some(mut target) = self.target() else { return };
         let catch_up = self.catch_up();
         self.follow.controller.set_catch_up(catch_up);
         let waits =
             self.conn.room.as_ref().is_some_and(|r| r.lag_policy == LagPolicy::FollowSlowest);
-        self.follow.controller.set_room_comes_back(waits.then_some(sppy_proto::FOLLOW_SLOWEST_MS));
+        self.follow
+            .controller
+            .set_room_waits(waits.then_some(FOLLOW_SLOWEST_MS + 1..=MAX_WAITED_LAG_MS));
+        // Once there, or too far off, it stands with the room like any other.
+        self.follow.playing_on &= self.still_playing_on();
+        if self.follow.playing_on {
+            target.position_ms = observed.position_ms;
+            target.playing = true;
+        }
         // A player left alone is no measure for the room.
         if catch_up != CatchUp::Off
             && target.playing
+            && !self.follow.playing_on
             && now.saturating_sub(measured_at) >= DRIFT_REPORT_MS
             && let Some(m) = self.media_mut()
         {
@@ -530,6 +620,9 @@ impl ClientMachine {
     pub(crate) fn follow_forget_server(&mut self) {
         self.follow.undo = None;
         self.follow.undoing = None;
+        self.follow.laggards.clear();
+        self.follow.playing_on = false;
+        self.follow.in_a_stop = false;
         self.follow.awaiting = None;
         self.follow.held_seek = None;
         self.follow.last_seek_ms = None;

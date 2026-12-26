@@ -190,9 +190,11 @@ impl RoomState {
     }
 }
 
-/// With [`LagPolicy::FollowSlowest`]: the room goes back to a participant this far behind.
-/// Less, the participant closes alone; more, it waits for the room instead of catching up.
+/// With [`LagPolicy::FollowSlowest`]: the room stops for a participant further behind than
+/// this, who plays on to where it stopped. Less, the participant closes alone.
 pub const FOLLOW_SLOWEST_MS: u64 = 1000;
+/// Nobody waits for a participant further behind than this: their player jumps.
+pub const MAX_WAITED_LAG_MS: u64 = 10_000;
 
 /// What the room does about a participant who falls behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -200,7 +202,7 @@ pub enum LagPolicy {
     /// The room plays on; the participant catches up by itself.
     #[default]
     CatchUpAlone,
-    /// The room goes back to the slowest participant; the others slow down or jump back.
+    /// The room stops until the slowest participants have played on to where it stopped.
     FollowSlowest,
 }
 

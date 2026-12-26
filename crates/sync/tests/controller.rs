@@ -275,10 +275,10 @@ fn off_mode_leaves_the_player_alone() {
     assert!(c.update(5_000, &target(60_000), &obs(1_000, 1.3)).is_empty());
 }
 
-/// The room goes back to whoever is more than a second behind.
+/// The room stops for whoever is one to ten seconds behind.
 fn waited_for() -> DriftController {
     let mut c = ctl();
-    c.set_room_comes_back(Some(1_000));
+    c.set_room_waits(Some(1_001..=10_000));
     c
 }
 
@@ -297,10 +297,16 @@ fn being_ahead_is_corrected_as_usual() {
 #[test]
 fn a_latecomer_stops_waiting_when_the_room_does_not_come() {
     let mut c = waited_for();
-    // Catching up as well would overshoot once the room has come back.
+    // Jumping before the room stops would miss a part.
     assert!(c.update(0, &target(10_000), &obs(8_000, 1.0)).is_empty());
     assert!(c.update(2_000, &target(12_000), &obs(10_000, 1.0)).is_empty());
     let out = c.update(3_100, &target(13_100), &obs(11_100, 1.0));
+    assert!(out.iter().any(|c| matches!(c, Correction::Seek { .. })), "{out:?}");
+}
+
+#[test]
+fn too_far_behind_for_the_room_it_jumps_at_once() {
+    let out = waited_for().update(0, &target(20_000), &obs(9_000, 1.0));
     assert!(out.iter().any(|c| matches!(c, Correction::Seek { .. })), "{out:?}");
 }
 
@@ -321,7 +327,7 @@ fn huge_thresholds_do_not_overflow() {
     for catch_up in [CatchUp::Speed, CatchUp::Jumps] {
         let mut k = DriftController::new(p.clone());
         k.set_catch_up(catch_up);
-        k.set_room_comes_back(Some(1 << 63));
+        k.set_room_waits(Some(1 << 63..=u64::MAX));
         k.reset_settle(1000);
         k.update(2000, &target(10_000), &Observed { position_ms: 0, paused: true, speed: 1.0 });
         k.update(3000, &target(50_000), &obs(0, 1.0));

@@ -1,5 +1,7 @@
 //! Continuous drift correction: nothing / speed / seek (spec §6.3).
 
+use std::ops::RangeInclusive;
+
 use crate::{CatchUp, SyncParams};
 
 /// Where the room says the player should be.
@@ -29,16 +31,16 @@ pub enum Correction {
 const SPEED_EPS: f64 = 0.001;
 /// Consecutive compensating re-seeks allowed after one seek.
 const MAX_RESEEKS: u32 = 2;
-/// How long a latecomer waits for the room to come back before catching up after all.
+/// How long a latecomer waits for the room to stop before catching up after all.
 const LATECOMER_WAIT_MS: u64 = 3000;
 
 #[derive(Debug, Clone)]
 pub struct DriftController {
     p: SyncParams,
     catch_up: CatchUp,
-    /// The room goes back to a participant this far behind (it waits for latecomers).
-    room_comes_back_ms: Option<u64>,
-    /// Since when this player has been waiting for the room to come back.
+    /// How far behind a participant may be for the room to stop for them.
+    room_waits_ms: Option<RangeInclusive<u64>>,
+    /// Since when this player has been waiting for the room to stop.
     waiting_since: Option<u64>,
     settle_until: u64,
     correcting: bool,
@@ -59,7 +61,7 @@ impl DriftController {
         DriftController {
             p,
             catch_up: CatchUp::Speed,
-            room_comes_back_ms: None,
+            room_waits_ms: None,
             waiting_since: None,
             settle_until: 0,
             correcting: false,
@@ -105,14 +107,14 @@ impl DriftController {
         self.catch_up = catch_up;
     }
 
-    /// Set when the room waits for latecomers: it goes back to whoever is more than this
-    /// behind, so such a player does not catch up as well (that would overshoot).
-    pub fn set_room_comes_back(&mut self, after_ms: Option<u64>) {
-        self.room_comes_back_ms = after_ms;
+    /// Set when the room waits for latecomers: it stops for whoever is this far behind, so
+    /// such a player does not catch up by itself first (it would miss a part).
+    pub fn set_room_waits(&mut self, behind_ms: Option<RangeInclusive<u64>>) {
+        self.room_waits_ms = behind_ms;
     }
 
-    /// Being behind is the user's own doing, not a lag the room comes back for: do not wait
-    /// for it to.
+    /// The room does not stop for this lag (it is the user's own doing, or the room has
+    /// gone on without this player): do not wait for it to.
     pub fn catch_up_now(&mut self, now_ms: u64) {
         self.waiting_since = Some(now_ms.saturating_sub(LATECOMER_WAIT_MS));
     }
@@ -180,9 +182,7 @@ impl DriftController {
         }
         self.paused_aligned_to = None;
 
-        if let Some(after) = self.room_comes_back_ms
-            && drift < -i64::try_from(after).unwrap_or(i64::MAX)
-        {
+        if drift < 0 && self.room_waits_ms.as_ref().is_some_and(|waited| waited.contains(&abs)) {
             let since = *self.waiting_since.get_or_insert(now_ms);
             if now_ms.saturating_sub(since) < LATECOMER_WAIT_MS {
                 self.correcting = false;
