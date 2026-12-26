@@ -1,5 +1,6 @@
 # Tries to break a sppy server, or the sppy app, with hostile or broken traffic.
-# Not part of the workspace: CI and the release builds never build it. Build it by hand:
+# Not part of the workspace: the release builds never build it. CI runs it (run-local.sh).
+# By hand:
 #   cd tools/sppy-attack && cargo run --release -- --help
 # Use it only against servers and apps of your own.
 [package]

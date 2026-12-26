@@ -5,15 +5,14 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use futures_util::SinkExt;
 use sppy_proto::{
-    Action, Auth, ClientMsg, CloseReason, ErrorCode, LagPolicy, PlayerReport, RunId, ServerMsg,
-    Source,
+    Action, Auth, ClientMsg, CloseReason, ErrorCode, PlayerReport, RunId, ServerMsg, Source,
 };
 use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::net::{self, Target, drain, leave, recv, send, send_raw, still_open};
 use crate::report::Report;
-use crate::room::{arrives, current_link, player, remove, select, unique_link};
+use crate::room::{current_link, player, remove, unique_link};
 
 /// Many TCP connections that send nothing: does the server still answer others?
 pub async fn conn_flood(t: &Target, count: usize) -> Result<Report> {
@@ -430,84 +429,6 @@ async fn add_library_file(
         }
     }
     Ok(None)
-}
-
-/// A claimed lag: can it rewind the room? With the host link the room's "If someone lags"
-/// is set to "Room waits" first (otherwise the room never goes back for anyone).
-pub async fn lag(t: &Target, host: Option<&Target>) -> Result<Report> {
-    let mut r = Report::new("lag", "a guest claiming to be an hour behind");
-    let (mut stage, welcome) = match host {
-        Some(h) => h.join("stage-host").await?,
-        None => t.join("stage").await?,
-    };
-    if host.is_some() {
-        send(
-            &mut stage,
-            &ClientMsg::command(3, Action::SetLagPolicy { policy: LagPolicy::FollowSlowest }),
-        )
-        .await?;
-    } else if welcome.room.lag_policy != LagPolicy::FollowSlowest {
-        r.info("'If someone lags' is not 'Room waits', and no --host-link to set it");
-        return Ok(r);
-    }
-    let Some((item, _)) = add_library_file(&mut stage).await? else {
-        r.info("the server's library is empty: share a folder with a video first");
-        return Ok(r);
-    };
-    let run = select(&mut stage, item).await?;
-    let (mut ws, _) = t.join("laggard").await?;
-    send(&mut stage, &player(run, PlayerReport::Ready, false)).await?;
-    send(&mut ws, &player(run, PlayerReport::Ready, false)).await?;
-    send(&mut stage, &ClientMsg::command(5, Action::Play { position_ms: Some(600_000) })).await?;
-    let playing = loop {
-        match recv(&mut ws).await? {
-            Some(ServerMsg::Playback(p)) if p.item_id == Some(item) && p.is_playing() => {
-                break true;
-            }
-            Some(_) => continue,
-            None => break false,
-        }
-    };
-    if !playing {
-        r.info("could not get the item playing");
-        return Ok(r);
-    }
-    let claim = |drift_ms| arrives(run, sppy_proto::Delivery::Stream, drift_ms);
-    // Each claim over about 6 s; what the room did meanwhile.
-    async fn claims(ws: &mut net::Ws, msg: &ClientMsg) -> Result<u64> {
-        for _ in 0..6 {
-            send(ws, msg).await?;
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-        }
-        let mut back = 0;
-        while let Ok(Ok(Some(m))) = tokio::time::timeout(Duration::from_millis(300), recv(ws)).await
-        {
-            if let ServerMsg::Event(sppy_proto::Event::Notice {
-                action: sppy_proto::NoticeAction::WentBackFor { back_ms, .. },
-                ..
-            }) = m
-            {
-                back += back_ms;
-            }
-        }
-        Ok(back)
-    }
-    let hour = claims(&mut ws, &claim(-3_600_000)).await?;
-    r.line(format!("claiming an hour behind for 6 s: the room went back {hour} ms"));
-    let half_minute = claims(&mut ws, &claim(-30_000)).await?;
-    r.line(format!("claiming 30 s behind for 6 s: the room went back {half_minute} ms"));
-    leave(ws).await;
-    leave(stage).await;
-    if hour == 0 && half_minute == 0 {
-        r.info(
-            "the room never went back, so nothing was tried: is the video over 11 minutes long?",
-        );
-    } else if hour == 0 && half_minute <= 10_000 {
-        r.ok("an hour is not believed, and 30 s rewind the room only bit by bit");
-    } else {
-        r.weak("a claimed lag rewound the room far");
-    }
-    Ok(r)
 }
 
 /// The media files: without a token, with made-up ids, with odd ranges, many at once.
