@@ -62,6 +62,9 @@ fn build(config: ClientConfig, update_url: String, updates: bool) -> TestApp {
         // Symbols such as ⚙ come from the system's fonts, which the app gets from eframe
         // and a test has not.
         .allow_missing_glyphs()
+        // The app asks for a frame from another thread when it gets a snapshot. That may come
+        // in the middle of a run, which then takes a few frames more than the default 4.
+        .with_max_steps(20)
         .build_eframe(move |cc| {
             let update_dir = paths.cache_dir.join("update");
             let mut app = SppyApp::new(cc, rt, handle, launcher, config, paths, None);
