@@ -1,7 +1,7 @@
 name: Server image
 
 # The headless server as a container image: ghcr.io/<owner>/sppy-server:<version> and
-# :latest. The release workflow runs it for every tag once the checks have passed; run
+# :latest. The release workflow runs it for every tag once the release is published; run
 # it by hand with a tag to publish (or publish again) the image of that release.
 on:
   workflow_call:
