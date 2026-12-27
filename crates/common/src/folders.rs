@@ -1,6 +1,6 @@
 //! Shared media folders: checks for a new folder, and the `[[media]]` list in `server.toml`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sppy_proto::MediaFolderProblem;
 
@@ -26,6 +26,22 @@ pub fn new_folder(
     path: &Path,
     name: Option<&str>,
 ) -> Result<MediaRoot, MediaFolderProblem> {
+    new_folder_beside(existing, path, name, real_path)
+}
+
+/// `path` with all links followed, as far as that can be told.
+fn real_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// [`new_folder`], with `real` telling where the existing folders really are: they are not
+/// looked at, as one of them may be on a drive that does not answer.
+pub fn new_folder_beside(
+    existing: &[MediaRoot],
+    path: &Path,
+    name: Option<&str>,
+    real: impl Fn(&Path) -> PathBuf,
+) -> Result<MediaRoot, MediaFolderProblem> {
     if !path.is_absolute() {
         return Err(MediaFolderProblem::NotAbsolute);
     }
@@ -33,8 +49,7 @@ pub fn new_folder(
     if !meta.is_dir() {
         return Err(MediaFolderProblem::NotAFolder);
     }
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let wanted = real(path);
+    let wanted = real_path(path);
     if existing.iter().any(|r| r.path == path || real(&r.path) == wanted) {
         return Err(MediaFolderProblem::AlreadyShared);
     }
@@ -158,6 +173,19 @@ mod tests {
             new_folder(&existing, &other, Some("Movies")),
             Err(MediaFolderProblem::NameTaken)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_folder_is_checked_without_a_look_at_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let (films, link) = (dir.path().join("Films"), dir.path().join("link"));
+        std::fs::create_dir(&films).unwrap();
+        std::os::unix::fs::symlink(&films, &link).unwrap();
+        let existing = [root("Link", &link)];
+        let add = |real: &Path| new_folder_beside(&existing, &films, None, |_| real.to_path_buf());
+        assert_eq!(add(&link), Ok(root("Films", &films)), "the link was followed");
+        assert_eq!(add(&real_path(&films)), Err(MediaFolderProblem::AlreadyShared));
     }
 
     #[test]

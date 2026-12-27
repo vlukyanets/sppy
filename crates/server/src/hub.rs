@@ -2,8 +2,8 @@
 //! channel. The rooms share the library; the main room's host is the server's admin.
 
 use sppy_common::config::MediaRoot;
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::clock::ServerClock;
 use crate::library::Library;
+use crate::looks::{Looks, Seen};
 use crate::media::{SharedMedia, scan_with_fingerprints};
 use crate::room::{Effect, FileInfo, JoinRequest, JoinRole, Joined, Room, RoomConfig};
 use crate::{rooms, tokens};
@@ -81,6 +82,30 @@ pub enum HubInput {
     },
     /// The embedding app replaced the shared folders.
     SetMediaFolders(Vec<MediaRoot>),
+    /// A shared folder being looked at has not answered in time; it still may.
+    FolderSilent {
+        path: PathBuf,
+    },
+    /// The look at a shared folder is over; `None` if it failed.
+    FolderLooked {
+        path: PathBuf,
+        seen: Option<Seen>,
+    },
+    /// A folder the host wants to add was looked at.
+    FolderChecked {
+        wanted: NewFolder,
+        /// The folders shared when it was: it must not be one of them.
+        among: Vec<MediaRoot>,
+        found: Result<(MediaRoot, Seen), MediaFolderProblem>,
+    },
+}
+
+/// A folder the host asked to add.
+pub struct NewFolder {
+    seat: Seat,
+    req_id: sppy_proto::ReqId,
+    path: PathBuf,
+    name: Option<String>,
 }
 
 /// The shared folders and how they may change.
@@ -101,6 +126,7 @@ pub struct Folders {
 }
 
 /// Which folders of this machine the host may add over the protocol.
+#[derive(Clone)]
 pub enum Adding {
     Anywhere,
     Within(PathBuf),
@@ -315,6 +341,14 @@ pub struct Hub {
     scanning: bool,
     /// A scan was asked for while one ran: it starts when that one ends.
     scan_wanted: bool,
+    /// The shared folders are looked at apart from the rooms: one that does not answer must
+    /// not stop them.
+    looks: Looks,
+    /// What the last looks found; a folder not looked at yet is taken to be there.
+    seen: HashMap<PathBuf, Seen>,
+    /// The folders being looked at, and whether to look once more after that. One that does
+    /// not answer holds one thread, not one more each time it is asked for.
+    looking: HashMap<PathBuf, bool>,
     self_tx: mpsc::UnboundedSender<HubInput>,
     /// When the rooms folder was last looked at for new rooms.
     rooms_looked_up: Option<u64>,
@@ -342,6 +376,9 @@ impl Hub {
             scan_generation: 0,
             scanning: false,
             scan_wanted: false,
+            looks: Looks::default(),
+            seen: HashMap::new(),
+            looking: HashMap::new(),
             self_tx,
             rooms_looked_up: None,
         }
@@ -379,7 +416,104 @@ impl Hub {
         });
     }
 
+    /// See which folders are there; the answers come back one by one, as `FolderLooked`.
+    fn look_at_folders(&mut self) {
+        let paths: HashSet<_> = self.folders.roots.iter().map(|r| r.path.clone()).collect();
+        self.seen.retain(|path, _| paths.contains(path) || self.looking.contains_key(path));
+        for path in paths {
+            match self.looking.get_mut(&path) {
+                Some(again) => *again = true,
+                None => self.look_at_folder(path),
+            }
+        }
+    }
+
+    fn look_at_folder(&mut self, path: PathBuf) {
+        let mut look = self.looks.at(&path, Seen::at);
+        self.looking.insert(path.clone(), false);
+        let wait = self.looks.wait;
+        let tx = self.self_tx.clone();
+        tokio::spawn(async move {
+            let seen = match tokio::time::timeout(wait, &mut look).await {
+                Ok(seen) => seen,
+                Err(_) => {
+                    let _ = tx.send(HubInput::FolderSilent { path: path.clone() });
+                    look.await
+                }
+            };
+            let _ = tx.send(HubInput::FolderLooked { path, seen: seen.ok() });
+        });
+    }
+
+    /// `None`: it does not answer, or the look failed.
+    fn folder_seen(&mut self, path: PathBuf, seen: Option<Seen>) {
+        let before = self.folders_msg();
+        let last = self.seen.remove(&path);
+        let seen = seen.unwrap_or(Seen { there: false, real: last.and_then(|s| s.real) });
+        self.seen.insert(path, seen);
+        if self.folders_msg() != before {
+            self.tell_folders();
+        }
+    }
+
+    /// See whether the folder may be added; the answer comes back as `FolderChecked`. The
+    /// folders already shared are not looked at: one that does not answer would keep all
+    /// others from being added.
+    fn check_folder(&self, wanted: NewFolder) {
+        let among = self.folders.roots.clone();
+        let adding = self.folders.adding.clone();
+        let (name, roots) = (wanted.name.clone(), among.clone());
+        let real: HashMap<PathBuf, PathBuf> =
+            self.seen.iter().filter_map(|(p, s)| Some((p.clone(), s.real.clone()?))).collect();
+        let check = self.looks.at(&wanted.path, move |path| {
+            match &adding {
+                Adding::Anywhere => {}
+                Adding::Within(root) => folders::check_within(path, root)?,
+                Adding::NoMediaRoot => return Err(MediaFolderProblem::NoMediaRoot),
+            }
+            let real = |p: &Path| real.get(p).cloned().unwrap_or_else(|| p.to_owned());
+            let root = folders::new_folder_beside(&roots, path, name.as_deref(), real)?;
+            Ok((root, Seen::at(path)))
+        });
+        let wait = self.looks.wait;
+        let tx = self.self_tx.clone();
+        tokio::spawn(async move {
+            let found = match tokio::time::timeout(wait, check).await {
+                Ok(Ok(found)) => found,
+                _ => {
+                    tracing::warn!("cannot add {}: it does not answer", wanted.path.display());
+                    Err(MediaFolderProblem::NotFound)
+                }
+            };
+            let _ = tx.send(HubInput::FolderChecked { wanted, among, found });
+        });
+    }
+
+    /// The host may have a new connection by now, or none: it is their folder all the same.
+    fn folder_checked(
+        &mut self,
+        wanted: NewFolder,
+        among: Vec<MediaRoot>,
+        found: Result<(MediaRoot, Seen), MediaFolderProblem>,
+    ) {
+        // Others were added or taken away meanwhile.
+        if among != self.folders.roots {
+            self.check_folder(wanted);
+            return;
+        }
+        let NewFolder { seat, req_id, .. } = wanted;
+        let roots = self.check_change(seat).and_then(|()| {
+            let (root, seen) = found?;
+            self.seen.insert(root.path.clone(), seen);
+            let mut roots = among;
+            roots.push(root);
+            Ok(roots)
+        });
+        self.change_folders(seat, req_id, roots);
+    }
+
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<HubInput>) {
+        self.look_at_folders();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -443,6 +577,7 @@ impl Hub {
                             if room == MAIN {
                                 let msg = self.folders_msg();
                                 self.slots[MAIN].send(participant_id, msg);
+                                self.look_at_folders();
                             }
                         }
                         // The server sends all state first: nobody asks for it.
@@ -484,22 +619,13 @@ impl Hub {
                 }
                 match action {
                     Action::RotateInvite => self.rotate_invite(seat, req_id),
-                    Action::AddMediaFolder { path, name } => {
-                        let result = self.check_change(seat).and_then(|()| {
-                            let path = std::path::Path::new(&path);
-                            match &self.folders.adding {
-                                Adding::Anywhere => {}
-                                Adding::Within(root) => folders::check_within(path, root)?,
-                                Adding::NoMediaRoot => Err(MediaFolderProblem::NoMediaRoot)?,
-                            }
-                            let root =
-                                folders::new_folder(&self.folders.roots, path, name.as_deref())?;
-                            let mut roots = self.folders.roots.clone();
-                            roots.push(root);
-                            Ok(roots)
-                        });
-                        self.change_folders(seat, req_id, result);
-                    }
+                    Action::AddMediaFolder { path, name } => match self.check_change(seat) {
+                        Ok(()) => {
+                            let path = PathBuf::from(path);
+                            self.check_folder(NewFolder { seat, req_id, path, name });
+                        }
+                        Err(code) => self.deny(seat, req_id, code),
+                    },
                     Action::RemoveMediaFolder { name } => {
                         let result = self.check_change(seat).and_then(|()| {
                             let mut roots = self.folders.roots.clone();
@@ -564,6 +690,17 @@ impl Hub {
                 slot.apply(effects);
             }
             HubInput::SetMediaFolders(roots) => self.set_folders(roots),
+            HubInput::FolderSilent { path } => self.folder_seen(path, None),
+            HubInput::FolderLooked { path, seen } => {
+                let again = self.looking.remove(&path) == Some(true);
+                if again && self.folders.roots.iter().any(|r| r.path == path) {
+                    self.look_at_folder(path.clone());
+                }
+                self.folder_seen(path, seen);
+            }
+            HubInput::FolderChecked { wanted, among, found } => {
+                self.folder_checked(wanted, among, found);
+            }
             HubInput::LibraryUpdated { generation, library } => {
                 self.scanning = false;
                 if std::mem::take(&mut self.scan_wanted) {
@@ -710,6 +847,11 @@ impl Hub {
         if let Some((infos, tree)) = left {
             self.publish_library(self.clock.now_ms(), infos, tree);
         }
+        self.tell_folders();
+        self.look_at_folders();
+    }
+
+    fn tell_folders(&mut self) {
         let msg = self.folders_msg();
         let main = &mut self.slots[MAIN];
         for pid in main.hosts() {
@@ -735,7 +877,7 @@ impl Hub {
             .map(|r| MediaFolder {
                 name: r.name.clone(),
                 path: r.path.to_string_lossy().into_owned(),
-                available: r.path.is_dir(),
+                available: self.seen.get(&r.path).is_none_or(|s| s.there),
             })
             .collect();
         let adding = match &self.folders.adding {
@@ -989,6 +1131,19 @@ mod tests {
         (hub, self_rx)
     }
 
+    /// Hand the hub what it sends itself until a scan is among it.
+    async fn scanned(hub: &mut Hub, rx: &mut mpsc::UnboundedReceiver<HubInput>) {
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(10), rx.recv());
+            let input = next.await.expect("a scan in time").unwrap();
+            let scan = matches!(input, HubInput::LibraryUpdated { .. });
+            hub.handle(input);
+            if scan {
+                return;
+            }
+        }
+    }
+
     /// Rescans asked for while one runs wait for it and come as one: scans at once would
     /// hash the same files again and write the fingerprint cache through the same
     /// temporary file.
@@ -1007,6 +1162,139 @@ mod tests {
             hub.handle(input);
         }
         assert_eq!(scans, 2, "the first, then one for the two asked for meanwhile");
+    }
+
+    /// A hub whose host may add any folder; no scan starts during the test.
+    fn hub_sharing(roots: &[(&str, &Path)]) -> (Hub, mpsc::UnboundedReceiver<HubInput>) {
+        let (mut hub, rx) = test_hub(600_000);
+        let root = |(name, path): &(&str, &Path)| MediaRoot {
+            name: (*name).into(),
+            path: path.to_path_buf(),
+        };
+        hub.folders.roots = roots.iter().map(root).collect();
+        hub.folders.editable = true;
+        hub.folders.adding = Adding::Anywhere;
+        (hub, rx)
+    }
+
+    async fn seated(hub: &mut Hub, auth: Auth, conn_id: u64) -> (Seat, crate::outbound::Inbound) {
+        let (out, sent) = crate::outbound::channel();
+        let (reply, seat) = oneshot::channel();
+        hub.handle(HubInput::Join { auth, nickname: "a".into(), conn_id, out, reply });
+        (seat.await.unwrap().expect("joined"), sent)
+    }
+
+    fn add(hub: &mut Hub, seat: Seat, req_id: u32, path: &Path) {
+        let path = path.to_string_lossy().into();
+        let action = Action::AddMediaFolder { path, name: None };
+        hub.handle(HubInput::Msg { seat, msg: ClientMsg::command(req_id, action) });
+    }
+
+    /// Hand the hub what it sends itself until `done`.
+    async fn run_until(
+        hub: &mut Hub,
+        rx: &mut mpsc::UnboundedReceiver<HubInput>,
+        done: impl Fn(&Hub) -> bool,
+    ) {
+        while !done(hub) {
+            let next = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+            hub.handle(next.expect("an answer in time").unwrap());
+        }
+    }
+
+    fn shown(hub: &Hub) -> Vec<(String, bool)> {
+        let ServerMsg::MediaFolders { folders, .. } = hub.folders_msg() else { unreachable!() };
+        folders.into_iter().map(|f| (f.name, f.available)).collect()
+    }
+
+    async fn denied(sent: &mut crate::outbound::Inbound) -> (u32, ErrorCode) {
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(10), sent.recv()).await;
+            let msg = next.expect("told").unwrap();
+            if let ServerMsg::Denied { req_id, code, .. } =
+                sppy_proto::decode_server(msg.text().as_str()).unwrap()
+            {
+                return (req_id, code);
+            }
+        }
+    }
+
+    /// A network folder whose server is gone: the rooms go on, the host is told, and other
+    /// folders can be added. It is there again as soon as it answers.
+    #[tokio::test]
+    async fn a_folder_that_does_not_answer_holds_up_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let [gone, good] = ["gone", "good"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::create_dir(&good).unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[("Films", &gone)]);
+        let (answer, answers) = std::sync::mpsc::channel::<()>();
+        let answers = std::sync::Mutex::new(answers);
+        hub.looks.wait = Duration::from_millis(100);
+        let held = gone.clone();
+        // Until `answer` is dropped.
+        hub.looks.before = Arc::new(move |path| {
+            if path.starts_with(&held) {
+                let _ = answers.lock().unwrap().recv();
+            }
+        });
+        let (seat, mut sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+        let shows = |films| move |hub: &Hub| shown(hub).contains(&("Films".into(), films));
+        run_until(&mut hub, &mut rx, shows(false)).await;
+        add(&mut hub, seat, 7, &gone.join("more"));
+        let run = run_until(&mut hub, &mut rx, |_| false);
+        let told = tokio::select! { told = denied(&mut sent) => told, () = run => unreachable!() };
+        let problem = MediaFolderProblem::NotFound;
+        assert_eq!(told, (7, ErrorCode::MediaFolder { problem }));
+        hub.looks.wait = Duration::from_secs(10);
+        add(&mut hub, seat, 8, &good);
+        run_until(&mut hub, &mut rx, |hub| hub.folders.roots.len() == 2).await;
+        assert_eq!(shown(&hub), [("Films".into(), false), ("good".into(), true)]);
+        drop(answer);
+        run_until(&mut hub, &mut rx, shows(true)).await;
+    }
+
+    /// The host's connection may break while the folder is looked at.
+    #[tokio::test]
+    async fn a_folder_is_added_although_its_host_reconnected_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[]);
+        let (seat, _sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+        add(&mut hub, seat, 7, dir.path());
+        let session_token = hub.slots[MAIN].room.session_tokens().next().unwrap().0.to_owned();
+        hub.handle(HubInput::Disconnected { seat });
+        let (again, _sent) = seated(&mut hub, Auth::Resume { session_token }, 2).await;
+        assert_eq!(again.pid, seat.pid);
+        run_until(&mut hub, &mut rx, |hub| !hub.folders.roots.is_empty()).await;
+    }
+
+    /// Nothing forbids it in a config file written by hand.
+    #[tokio::test]
+    async fn a_folder_shared_under_two_names_is_there_under_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[("A", dir.path()), ("B", dir.path())]);
+        hub.look_at_folders();
+        run_until(&mut hub, &mut rx, |hub| hub.looking.is_empty()).await;
+        assert_eq!(shown(&hub), [("A".into(), true), ("B".into(), true)]);
+        assert!(hub.seen.contains_key(dir.path()));
+    }
+
+    /// A folder already shared through a link is known by where the last look found it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_shared_through_a_link_is_not_added_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (films, link) = (dir.path().join("films"), dir.path().join("link"));
+        std::fs::create_dir(&films).unwrap();
+        std::os::unix::fs::symlink(&films, &link).unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[("Link", &link)]);
+        let (seat, mut sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+        run_until(&mut hub, &mut rx, |hub| hub.looking.is_empty()).await;
+        add(&mut hub, seat, 7, &films);
+        let run = run_until(&mut hub, &mut rx, |_| false);
+        let told = tokio::select! { told = denied(&mut sent) => told, () = run => unreachable!() };
+        let problem = MediaFolderProblem::AlreadyShared;
+        assert_eq!(told, (7, ErrorCode::MediaFolder { problem }));
     }
 
     /// A player may ask for the media the moment its client has the Welcome: the token in it
@@ -1050,8 +1338,7 @@ mod tests {
         let (mut hub, mut rx) = test_hub(0);
         hub.data_dir = dir.path().join("data");
         hub.set_folders(vec![a.clone(), b]);
-        let scanned = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
-        hub.handle(scanned.await.unwrap().unwrap());
+        scanned(&mut hub, &mut rx).await;
         let key = hub.folders.key.clone();
         let id = |name: &str| {
             let (root, rel) = (dir.path().join(name), format!("{name}.mkv"));
@@ -1075,10 +1362,6 @@ mod tests {
         std::fs::write(path.join("x.mkv"), "x").unwrap();
         let (mut hub, mut rx) = test_hub(0);
         hub.data_dir = dir.path().join("data");
-        let scanned = async |hub: &mut Hub, rx: &mut mpsc::UnboundedReceiver<HubInput>| {
-            let next = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
-            hub.handle(next.await.unwrap().unwrap());
-        };
         hub.set_folders(vec![MediaRoot { name: "Old".into(), path: path.clone() }]);
         scanned(&mut hub, &mut rx).await;
         let id = hub.media.library.read().unwrap().files().next().unwrap().file_id.0.clone();

@@ -40,6 +40,13 @@ impl SharedPlaces {
         self.roots.retain(|path| roots.iter().any(|r| r.path == *path));
     }
 
+    /// The folder `path` is in before the others: those are asked only about a link into
+    /// them, so that one that does not answer holds up nothing else.
+    fn own_first(&self, path: &Path) -> impl Iterator<Item = &PathBuf> {
+        let own = |root: &&PathBuf| path.starts_with(root);
+        self.roots.iter().filter(own).chain(self.roots.iter().filter(move |r| !own(r)))
+    }
+
     /// Whether `path`, all links followed, lies in a shared folder, or need not.
     pub(super) fn holds(&self, path: &Path) -> bool {
         if self.links == OutsideLinks::Followed {
@@ -47,8 +54,7 @@ impl SharedPlaces {
         }
         match fs::canonicalize(path) {
             Ok(real) => self
-                .roots
-                .iter()
+                .own_first(path)
                 .any(|root| fs::canonicalize(root).is_ok_and(|root| real.starts_with(root))),
             // Some Windows drives (RAM disks, for one) cannot tell real paths.
             Err(_) => self.roots.iter().any(|root| without_links(path, root)),
@@ -65,6 +71,14 @@ impl SharedPlaces {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_of_a_file_is_asked_first() {
+        let roots = ["/gone", "/films", "/other"].map(PathBuf::from);
+        let places = SharedPlaces { roots: roots.to_vec(), links: OutsideLinks::LeftOut };
+        let first: Vec<_> = places.own_first(Path::new("/films/a.mkv")).collect();
+        assert_eq!(first, ["/films", "/gone", "/other"].map(Path::new));
+    }
 
     #[test]
     fn a_link_anywhere_below_the_folder_is_seen() {

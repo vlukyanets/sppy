@@ -6,6 +6,7 @@ pub mod error;
 mod http;
 mod hub;
 pub mod library;
+mod looks;
 mod media;
 mod outbound;
 pub mod paths;
