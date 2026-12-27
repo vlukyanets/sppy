@@ -83,6 +83,8 @@ pub enum HubInput {
     },
     /// A folder a scan had left out answers after all.
     FolderBack,
+    /// The pause after a scan that missed something is over.
+    RescanDue,
     /// The embedding app replaced the shared folders.
     SetMediaFolders(Vec<MediaRoot>),
     /// A shared folder being looked at has not answered in time; it still may.
@@ -350,6 +352,14 @@ pub struct Hub {
     scanning: bool,
     /// A scan was asked for while one ran: it starts when that one ends.
     scan_wanted: bool,
+    /// The last scan has not seen all there is: something does not answer, or is not there.
+    missed: bool,
+    /// How many scans in a row were made for that.
+    rescans: u32,
+    /// The pause before the next of them goes on.
+    rescan_waits: bool,
+    /// The first pause.
+    rescan_pause: Duration,
     /// The shared folders are looked at apart from the rooms: one that does not answer must
     /// not stop them.
     looks: Looks,
@@ -365,6 +375,15 @@ pub struct Hub {
     self_tx: mpsc::UnboundedSender<HubInput>,
     /// When the rooms folder was last looked at for new rooms.
     rooms_looked_up: Option<u64>,
+}
+
+/// Before a scan that missed something is made again.
+const RESCAN_PAUSE: Duration = Duration::from_secs(60);
+
+/// The pause after `rescans` that did not help: longer and longer, as what is missed may be
+/// away for good.
+fn rescan_pause(first: Duration, rescans: u32) -> Duration {
+    first * 2u32.pow(rescans.min(6))
 }
 
 /// A full scan, files read included (blocking). What was read is kept for the next one.
@@ -384,7 +403,7 @@ fn scan(
     let before = cache.clone();
     let scanned = scanner.scan(key, roots, links, &mut cache, Metadata::Read(&save));
     // The files on a drive that does not answer are not gone.
-    if scanned.silent.is_empty() && scanned.library.is_complete() {
+    if scanned.complete {
         cache.forget_absent(scanned.library.files().map(|f| f.abs_path.as_path()));
     }
     if cache != before {
@@ -417,6 +436,10 @@ impl Hub {
             scan_generation: 0,
             scanning: false,
             scan_wanted: false,
+            missed: false,
+            rescans: 0,
+            rescan_waits: false,
+            rescan_pause: RESCAN_PAUSE,
             looks: Looks::default(),
             seen: HashMap::new(),
             looking: HashMap::new(),
@@ -462,6 +485,22 @@ impl Hub {
                 scan.await.inspect_err(|e| tracing::error!("library scan failed: {e}")).ok();
             let _ = tx.send(HubInput::LibraryUpdated { generation, scanned });
         });
+    }
+
+    /// A scan has ended, and `missed` something or not. What it missed may be back without
+    /// anyone noticing, so it is made again after a pause.
+    fn rescan_later(&mut self, missed: bool) {
+        self.missed = missed;
+        if !missed {
+            self.rescans = 0;
+        } else if !std::mem::replace(&mut self.rescan_waits, true) {
+            let pause = rescan_pause(self.rescan_pause, self.rescans);
+            let tx = self.self_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(pause).await;
+                let _ = tx.send(HubInput::RescanDue);
+            });
+        }
     }
 
     /// See which folders are there; the answers come back one by one, as `FolderLooked`.
@@ -773,13 +812,23 @@ impl Hub {
                 self.scan_again();
                 self.look_at_folders();
             }
+            HubInput::RescanDue => {
+                self.rescan_waits = false;
+                // Something else may have brought a scan meanwhile that saw all.
+                if self.missed {
+                    self.rescans += 1;
+                    self.scan_again();
+                    self.look_at_folders();
+                }
+            }
             HubInput::LibraryUpdated { generation, scanned } => {
                 self.scanning = false;
                 if std::mem::take(&mut self.scan_wanted) {
                     self.start_scan();
                 }
                 let scanned = scanned.filter(|_| generation == self.scan_generation);
-                let Some(Scanned { library: mut lib, silent }) = scanned else { return };
+                let Some(Scanned { library: mut lib, silent, complete }) = scanned else { return };
+                self.rescan_later(!complete);
                 let mut library = self.media.library.write().expect("library lock");
                 lib.keep_files(&silent, &library);
                 let (infos, tree) = (lib.file_infos(), lib.tree());
@@ -1368,6 +1417,41 @@ mod tests {
         std::fs::write(dir.path().join("gone/more.mkv"), "z").unwrap();
         drop(answer);
         run_until(&mut hub, &mut rx, |hub| titles(hub).len() == 4).await;
+    }
+
+    /// However it went away, and though nobody saw it come back.
+    #[tokio::test]
+    async fn a_scan_that_missed_something_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let [films, away] = ["films", "away"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&films).unwrap();
+        std::fs::write(films.join("film.mkv"), "x").unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[("A", &films)]);
+        hub.folders.hash_delay_ms = 0;
+        hub.data_dir = dir.path().join("data");
+        hub.rescan_pause = Duration::from_millis(50);
+        let count = |hub: &Hub| hub.media.library.read().unwrap().files().count();
+        for more in 1..3 {
+            std::fs::rename(&films, &away).unwrap();
+            hub.spawn_scan();
+            // More than once: it is still away after the first pause.
+            for _ in 0..3 {
+                scanned(&mut hub, &mut rx).await;
+            }
+            std::fs::write(away.join(format!("{more}.mkv")), "x").unwrap();
+            std::fs::rename(&away, &films).unwrap();
+            run_until(&mut hub, &mut rx, |hub| count(hub) == 1 + more).await;
+        }
+        // Nothing is missed now: no more scans.
+        run_until(&mut hub, &mut rx, |hub| !hub.scanning && !hub.rescan_waits).await;
+        let quiet = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await;
+        assert!(quiet.is_err(), "scanned for no reason");
+    }
+
+    #[test]
+    fn the_pauses_before_rescans_grow_to_about_an_hour() {
+        let minutes = [0, 1, 2, 6, 7, 1000].map(|n| rescan_pause(RESCAN_PAUSE, n).as_secs() / 60);
+        assert_eq!(minutes, [1, 2, 4, 64, 64, 64]);
     }
 
     /// It may do so again and again: were the scan running then given up, none would ever

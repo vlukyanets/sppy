@@ -18,6 +18,8 @@ pub struct Scanned {
     pub library: Library,
     /// The folders that did not answer or are not there: `library` has none of their files.
     pub silent: Vec<PathBuf>,
+    /// All there is was seen, and read if that was asked for.
+    pub complete: bool,
 }
 
 /// Whether the files are read for what the cache does not know of them.
@@ -40,7 +42,7 @@ pub struct Scanner {
     /// Called when such a folder answers after all: a new scan would find its files.
     back: Arc<dyn Fn() + Send + Sync>,
     /// What it was called for since that last answered in time: one that is too slow every
-    /// time would be scanned again and again.
+    /// time would be scanned again and again without a pause.
     retried: Arc<Mutex<HashSet<(PathBuf, Kind)>>>,
     /// What threads have read, also those no scan waited for any more.
     read: Arc<Mutex<FingerprintCache>>,
@@ -151,11 +153,13 @@ impl Scanner {
             tracing::warn!("media folder {} cannot be reached, leaving it out", path.display());
         }
         let mut library = Library::empty(roots, links);
+        let mut complete = silent.is_empty();
         for (root, mut files) in found {
             let done = match metadata {
                 Metadata::Known => true,
                 Metadata::Read(save) => self.read(root, files.clone(), cache, save),
             };
+            complete &= done && files.is_complete();
             // The files are known, whatever became of reading them.
             files.fill_known_metadata(cache);
             library.add(files);
@@ -163,7 +167,7 @@ impl Scanner {
                 self.answered(&root.path, Kind::Read);
             }
         }
-        Scanned { library, silent }
+        Scanned { library, silent, complete }
     }
 
     /// Read what the cache does not know of `files`; whether it came to the end.
@@ -585,7 +589,7 @@ mod tests {
         let (scanner, answer, back) = scanner(&drive.path, &[0]);
         let mut scanned = scan(&scanner, &roots);
         assert_eq!(titles(&scanned), ["good"]);
-        assert!(!scanned.library.is_complete(), "or its files would be forgotten");
+        assert!(!scanned.complete, "or its files would be forgotten");
         scanned.library.keep_files(&scanned.silent, &before.library);
         assert_eq!(titles(&scanned), ["good", "drive"]);
         drop(answer);
