@@ -446,6 +446,41 @@ mod tests {
         assert!(problem.contains("invisible"), "{problem}");
     }
 
+    /// The form offers the last server next time: not a mistyped address or a dead link
+    /// instead of the one that worked.
+    #[test]
+    fn a_server_is_remembered_once_it_let_one_in() {
+        let mut config = testing::config();
+        let good = "sppys://good.example/x";
+        config.servers.push(sppy_client_core::config::SavedServer { address: good.into() });
+        let mut app = testing::app(config);
+        let remembered = |app: &testing::TestApp| -> Vec<String> {
+            app.harness.state().config.servers.iter().map(|s| s.address.clone()).collect()
+        };
+        let try_join = |app: &mut testing::TestApp, address: &str| {
+            app.harness.state_mut().ui.nickname = "Sam".into();
+            app.harness.state_mut().ui.address = address.into();
+            app.harness.state_mut().connect();
+            app.show(Snapshot { connection: ConnState::Connecting, ..Snapshot::default() });
+        };
+        try_join(&mut app, "sppys://typo.example/x");
+        assert_eq!(remembered(&app), [good]);
+        assert_eq!(app.harness.state().config.nickname, "Sam", "that much is right");
+        // Given up; the room of the own server is not the one that was typed.
+        app.show(Snapshot::default());
+        app.harness.get_by_role_and_label(Role::Button, "Become host").click();
+        app.wait_for("the host to join", |c| {
+            matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
+        });
+        app.show(as_host("INVITE"));
+        assert_eq!(remembered(&app), [good]);
+
+        app.show(Snapshot::default());
+        try_join(&mut app, "sppys://new.example/x");
+        app.show(testing::in_room(1, "bob"));
+        assert_eq!(remembered(&app), [good, "sppys://new.example/x"]);
+    }
+
     /// An address that does not answer: the attempt goes on until it is given up.
     #[test]
     fn a_connection_attempt_can_be_given_up() {
