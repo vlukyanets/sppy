@@ -1133,10 +1133,20 @@ mod tests {
         assert_eq!(slot.invite(), fresh.invite);
     }
 
+    /// Held by each test in which a save fails. `tracing` asks only the thread that comes to a
+    /// log line first whether anyone listens: another test would silence it for the one that
+    /// reads the log.
+    static FAILING_SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn failing_saves() -> std::sync::MutexGuard<'static, ()> {
+        FAILING_SAVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A full disk stays full for a while: tried again as often as other saves, not four
     /// times a second, each time with a line in the log.
     #[test]
     fn a_save_that_failed_is_tried_again_later() {
+        let _alone = failing_saves();
         let dir = tempfile::tempdir().unwrap();
         let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
         // A folder in the way: nothing can be renamed over it.
@@ -1155,6 +1165,7 @@ mod tests {
     /// for hours and the log said so back then.
     #[tokio::test]
     async fn a_failed_last_save_is_told_again() {
+        let _alone = failing_saves();
         #[derive(Clone, Default)]
         struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for Log {
