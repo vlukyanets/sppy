@@ -398,4 +398,28 @@ mod tests {
         assert!(app.harness.query_by_label("Check now").is_none());
         assert!(app.harness.query_by_label_contains("is available").is_none());
     }
+
+    /// The click came with no room to leave; the download took a while.
+    #[test]
+    fn a_room_joined_during_the_download_is_asked_about() {
+        let url = release_with_installer(b"the new installer", good_sums);
+        let mut app = testing::app_asking(checking_config(), url);
+        app.wait_for_label("sppy 99.0.0 is available");
+        let ctx = app.harness.ctx.clone();
+        app.harness.state_mut().install_update(&ctx, false);
+        app.ends.state.send(testing::in_room(1, "bob")).unwrap();
+        app.wait_for_label("you leave the room");
+        assert!(app.launched.lock().unwrap().is_empty());
+        app.harness.get_by_label("Cancel").click();
+        app.harness.run();
+
+        // Downloaded already: installed as soon as it is wanted.
+        app.harness.get_by_label("Install and restart").click();
+        app.harness.run();
+        app.harness.get_by_label("Close and install").click();
+        app.wait_for_label("Closing to install the update");
+        let launched = app.launched.lock().unwrap().clone();
+        assert_eq!(launched.len(), 1);
+        assert_eq!(std::fs::read(&launched[0]).unwrap(), b"the new installer");
+    }
 }

@@ -1,6 +1,7 @@
 //! Application state and the top-level layout.
 
 use sppy_client_core::api::{ClientHandle, Snapshot, UiCommand, UiEvent};
+use sppy_common::link::ServerAddress;
 use std::time::{Duration, Instant};
 
 use sppy_client_core::config::{ClientConfig, ClientPaths, SavedServer};
@@ -12,7 +13,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
 
 use crate::log::EventLog;
-pub use crate::log::LogKind;
+pub use crate::log::{ChatLine, LogKind};
 use crate::ui;
 
 const LOG_LINES: usize = 300;
@@ -90,6 +91,8 @@ pub struct SppyApp {
     /// Runs the client core and the embedded server; must outlive the window.
     pub rt: Runtime,
     pub handle: ClientHandle,
+    /// The server last joined with a link; `None` for the one running here.
+    joined: Option<ServerAddress>,
     /// Shared with the client core: changing it affects the next player launch.
     pub launcher: AnyLauncher,
     /// What the launcher starts now; Save restarts the player when the settings differ.
@@ -112,6 +115,10 @@ pub struct SppyApp {
     /// looks for updates nor installs them.
     pub updater: Option<crate::updater::Updater>,
     install_download: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    /// Whether leaving the room for the update was agreed to before the download.
+    install_confirmed: bool,
+    /// Downloaded, but a room was joined meanwhile: kept until installing it is agreed to.
+    install_ready: Option<std::path::PathBuf>,
 }
 
 impl SppyApp {
@@ -198,7 +205,10 @@ impl SppyApp {
             update_check: None,
             start_check_done: false,
             updater,
+            joined: None,
             install_download: None,
+            install_confirmed: false,
+            install_ready: None,
         }
     }
 
@@ -223,6 +233,22 @@ impl SppyApp {
         self.launcher.set_setup(self.player_setup.clone());
         self.ui.player_problem = None;
         self.send(UiCommand::RestartPlayer);
+    }
+
+    /// Join the server the form names.
+    pub fn connect(&mut self) {
+        let address = self.ui.address.trim().to_owned();
+        self.joining(sppy_common::link::parse_address(&address).ok());
+        self.remember_server(&address);
+        let nickname = self.ui.nickname.trim().to_owned();
+        self.send(UiCommand::Connect { address, nickname });
+    }
+
+    /// Another try to join a room, at `server` or (`None`) the one running here. What went
+    /// wrong in the last one is not about it.
+    fn joining(&mut self, server: Option<ServerAddress>) {
+        self.joined = server;
+        self.ui.last_error = None;
     }
 
     /// Remember the nickname and server for next time.
@@ -282,6 +308,7 @@ impl SppyApp {
         if self.host.is_some() || self.host_starting.is_some() {
             return;
         }
+        self.ui.last_error = None;
         self.save_nickname();
         let (tx, rx) = std::sync::mpsc::channel();
         let (cfg, dir) = (self.config.host.clone(), self.paths.host_data_dir.clone());
@@ -310,6 +337,7 @@ impl SppyApp {
 
     /// Join the room of the server running here again (after Disconnect).
     pub fn rejoin_own_room(&mut self) {
+        self.joining(None);
         let Some(host) = &self.host else { return };
         let cmd = UiCommand::BecomeHostConnect {
             listen: host.local_addr,
@@ -374,6 +402,11 @@ impl SppyApp {
             self.ui.confirm_install = true;
             return;
         }
+        if let Some(msi) = self.install_ready.take() {
+            self.start_installer(ctx, Ok(msi));
+            return;
+        }
+        self.install_confirmed = confirmed;
         let (tx, rx) = std::sync::mpsc::channel();
         let (dir, ctx) = (updater.dir.clone(), ctx.clone());
         self.rt.spawn(async move {
@@ -394,6 +427,24 @@ impl SppyApp {
             }
         };
         self.install_download = None;
+        if let Ok(msi) = &downloaded
+            && !self.install_confirmed
+            && self.in_a_room()
+        {
+            self.install_ready = Some(msi.clone());
+            self.ui.install = None;
+            self.ui.confirm_install = true;
+            return;
+        }
+        self.start_installer(ctx, downloaded);
+    }
+
+    /// Run the downloaded installer and close, or say why not.
+    fn start_installer(
+        &mut self,
+        ctx: &egui::Context,
+        downloaded: Result<std::path::PathBuf, String>,
+    ) {
         let started = downloaded.and_then(|msi| {
             let updater = self.updater.as_ref().ok_or("this install does not update itself")?;
             (updater.launch)(&msi).map_err(|e| format!("cannot start the installer: {e}"))?;
@@ -428,6 +479,7 @@ impl SppyApp {
                 }
                 self.update_check = None;
                 self.ui.update = Some(found);
+                self.install_ready = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.update_check = None,
@@ -443,6 +495,7 @@ impl SppyApp {
         match rx.try_recv() {
             Ok(Ok(handle)) => {
                 self.host_starting = None;
+                self.joined = None;
                 self.send(UiCommand::BecomeHostConnect {
                     listen: handle.local_addr,
                     host_token: handle.host_token.clone(),
@@ -472,8 +525,17 @@ impl SppyApp {
         (options, chosen)
     }
 
-    /// Invite link for the embedded server.
+    /// Whether the room is, or would be, on the server running here.
+    pub fn in_own_room(&self) -> bool {
+        self.host.is_some() && self.joined.is_none()
+    }
+
+    /// Invite link for the room: at the address it was joined at, or for the embedded server
+    /// the one chosen to be reached by.
     pub fn invite_link(&self, token: &str) -> Option<String> {
+        if let Some(server) = &self.joined {
+            return Some(ServerAddress { token: Some(token.into()), ..server.clone() }.to_link());
+        }
         let host = self.host.as_ref()?;
         let (port, pin) = (host.local_addr.port(), host.cert_pin.as_str());
         let (options, chosen) = self.invite_hosts();
@@ -505,9 +567,9 @@ impl SppyApp {
     fn drain_events(&mut self) {
         loop {
             match self.events.try_recv() {
-                Ok(UiEvent::Chat(c)) => self.push_log(LogKind::Chat, chat_line(&c)),
+                Ok(UiEvent::Chat(c)) => self.ui.log.push_chat(chat_line(c)),
                 Ok(UiEvent::ChatHistory(h)) => {
-                    self.ui.log.add_history(h.iter().map(chat_line).collect());
+                    self.ui.log.add_history(h.into_iter().map(chat_line).collect());
                 }
                 Ok(UiEvent::Notice(t)) => self.push_log(LogKind::Notice, t),
                 Ok(UiEvent::Error(t)) => self.push_log(LogKind::Error, t),
@@ -531,8 +593,8 @@ impl SppyApp {
     }
 }
 
-fn chat_line(c: &sppy_proto::ChatMessage) -> String {
-    format!("{}: {}", c.nickname, c.text)
+fn chat_line(c: sppy_proto::ChatMessage) -> ChatLine {
+    ChatLine { from: c.nickname, text: c.text }
 }
 
 impl eframe::App for SppyApp {
@@ -600,12 +662,18 @@ impl eframe::App for SppyApp {
             .min_size(240.0)
             .max_size(460.0)
             .show(ui, |ui| {
-                ui::theme::section(ui, "Participants");
-                ui::participants::show(self, ui, &snap);
-                if snap.is_host {
-                    ui.add_space(6.0);
-                    ui::host::show(self, ui, &snap);
-                }
+                // The chat keeps its place: what does not fit above it scrolls.
+                egui::ScrollArea::vertical()
+                    .max_height((ui.available_height() - ui::chat::MIN_HEIGHT).max(60.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui::theme::section(ui, "Participants");
+                        ui::participants::show(self, ui, &snap);
+                        if snap.is_host {
+                            ui.add_space(6.0);
+                            ui::host::show(self, ui, &snap);
+                        }
+                    });
                 ui.add_space(8.0);
                 ui::chat::show(self, ui);
             });

@@ -2,16 +2,15 @@
 
 use sppy_common::text::one_line;
 use sppy_proto::{
-    ChatMessage, Delivery, ErrorCode, Event, NoticeAction, ParticipantId, PlayerReport,
-    ProgressEntry, Repeat, Report, ReqId, ServerMsg, SkipReason, Source, Stage, Telemetry, Wait,
-    WaitReason,
+    ChatMessage, Delivery, ErrorCode, Event, MAX_CHAT_CHARS, NoticeAction, ParticipantId,
+    PlayerReport, ProgressEntry, Repeat, Report, ReqId, ServerMsg, SkipReason, Source, Stage,
+    Telemetry, Wait, WaitReason,
 };
 
 use super::stage::{is_starting, without};
 use super::{Effect, MAX_REPORTED_CHARS, MAX_REPORTED_DURATION_MS, Member, Room, StageEvent};
 
 const CHAT_HISTORY: usize = 50;
-const MAX_CHAT_CHARS: usize = 500;
 const PROGRESS_INTERVAL_MS: u64 = 1000;
 /// Without a duration of its own, the server moves on this long after the largest
 /// reported end even if not every player has reported reaching it.

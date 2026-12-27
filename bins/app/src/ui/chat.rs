@@ -5,6 +5,9 @@ use sppy_client_core::api::UiCommand;
 use super::theme;
 use crate::app::{LogKind, SppyApp};
 
+/// The least the chat needs: its heading, a few lines and the input line.
+pub const MIN_HEIGHT: f32 = 190.0;
+
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         theme::section(ui, "Chat");
@@ -27,22 +30,16 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
                     for e in app.ui.log.iter() {
                         match e.kind {
                             LogKind::Chat => {
-                                let text = e.display();
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
-                                    match text.split_once(": ") {
-                                        Some((nick, msg)) => {
-                                            ui.label(
-                                                egui::RichText::new(format!("{nick}  "))
-                                                    .strong()
-                                                    .color(theme::ACCENT),
-                                            );
-                                            ui.label(msg);
-                                        }
-                                        None => {
-                                            ui.label(text);
-                                        }
+                                    if let Some(nick) = &e.from {
+                                        ui.label(
+                                            egui::RichText::new(format!("{nick}  "))
+                                                .strong()
+                                                .color(theme::ACCENT),
+                                        );
                                     }
+                                    ui.label(&e.text);
                                 });
                             }
                             LogKind::Notice if app.ui.show_events => {
@@ -67,9 +64,11 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
     let r = ui.add(
         egui::TextEdit::singleline(&mut app.ui.chat)
             .hint_text("Message…")
+            .char_limit(sppy_proto::MAX_CHAT_CHARS)
             .margin(egui::Margin::symmetric(10, 6))
             .desired_width(f32::INFINITY),
     );
+    ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Message"));
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         let text = app.ui.chat.trim().to_owned();
         if !text.is_empty() {
@@ -153,6 +152,58 @@ mod tests {
         app.ends.events.send(UiEvent::ChatHistory(said(&["one", "two", "three"]))).unwrap();
         app.ends.events.send(UiEvent::Chat(said(&["four"]).remove(0))).unwrap();
         app.show(testing::in_room(3, "bob"));
-        assert_eq!(log(&app), ["bob: one", "bob: two", "bob: three", "bob: four"]);
+        assert_eq!(log(&app), ["one", "two", "three", "four"]);
+    }
+
+    /// Who said it is told by the server, not read out of the line.
+    #[test]
+    fn a_nickname_does_not_put_words_into_anothers_mouth() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "Ann: I agree"));
+        let line = ChatMessage {
+            from: ParticipantId(2),
+            nickname: "Ann: I agree".into(),
+            text: "to stop here".into(),
+        };
+        app.ends.events.send(UiEvent::Chat(line)).unwrap();
+        app.harness.run();
+        app.harness.get_by_label("Ann: I agree  ");
+        app.harness.get_by_label("to stop here");
+        assert!(app.harness.query_by_label("Ann  ").is_none());
+    }
+
+    /// The server drops a longer one, and the field is empty by then.
+    #[test]
+    fn a_message_is_no_longer_than_the_server_takes() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob"));
+        let field = app.harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Message");
+        field.focus();
+        field.type_text(&"a".repeat(MAX_CHAT_CHARS + 100));
+        app.harness.run();
+        assert_eq!(app.harness.state().ui.chat.chars().count(), MAX_CHAT_CHARS);
+    }
+
+    /// The host's side panel is the fullest; the narrowest window and the one it starts with.
+    #[test]
+    fn the_message_field_stays_in_view_however_many_are_here() {
+        for (size, people) in [([640.0, 420.0], 2), ([980.0, 640.0], 2), ([980.0, 640.0], 12)] {
+            let mut app = testing::app(testing::config());
+            app.harness.set_size(size.into());
+            let mut snap = Snapshot { is_host: true, ..testing::in_room(1, "bob") };
+            let room = snap.room.as_mut().unwrap();
+            for id in 3..=people {
+                let mut other = room.participants[0].clone();
+                other.id = ParticipantId(id);
+                other.nickname = format!("guest {id}");
+                room.participants.push(other);
+            }
+            app.show(snap);
+            app.harness.run();
+            let role = egui::accesskit::Role::TextInput;
+            let field = app.harness.get_by_role_and_label(role, "Message").rect();
+            let status = app.harness.get_by_label_contains("protocol v").rect();
+            assert!(field.bottom() <= status.top(), "{size:?}, {people}: {field:?} {status:?}");
+        }
     }
 }

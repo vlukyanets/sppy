@@ -1,13 +1,14 @@
 //! Settings window. Saved to client.toml; player and sync settings apply on the next launch.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sppy_client_core::api::{ClientHandle, ServerFolders, Snapshot, UiCommand};
 use sppy_client_core::config::{
     CatchUp, ClientConfig, MsField, PlayerConfig, SyncParams, YtDlpConfig,
 };
 use sppy_client_core::netaddr;
+use sppy_common::config::MediaRoot;
 use sppy_common::folders;
 use sppy_player::any::PlayerKind;
 use sppy_proto::{FolderAdding, MediaFolderProblem};
@@ -411,6 +412,20 @@ fn catch_up_hint(m: CatchUp) -> &'static str {
     }
 }
 
+/// More than any disk holds; far less than client.toml can.
+const MAX_CACHE_GB: u64 = 1_000_000;
+
+/// The folder picked as one to share, or why it cannot be.
+fn folder_to_share(shared: &[MediaRoot], path: &Path) -> Result<MediaRoot, String> {
+    if path.to_str().is_none() {
+        return Err("This folder's path is not valid Unicode: rename it to share it".into());
+    }
+    folders::new_folder(shared, path, None).map_err(|e| match e {
+        MediaFolderProblem::AlreadyShared => "This folder is already in the list".into(),
+        _ => "Cannot read this folder".into(),
+    })
+}
+
 fn pick_folder() -> Option<PathBuf> {
     rfd::FileDialog::new().pick_folder()
 }
@@ -531,16 +546,12 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     if ui.button("Add folder…").clicked()
                         && let Some(path) = pick_folder()
                     {
-                        match folders::new_folder(&c.host.media, &path, None) {
+                        match folder_to_share(&c.host.media, &path) {
                             Ok(root) => {
                                 c.host.media.push(root);
                                 edited.folder_error = None;
                             }
-                            Err(MediaFolderProblem::AlreadyShared) => {
-                                edited.folder_error =
-                                    Some("This folder is already in the list".into());
-                            }
-                            Err(_) => edited.folder_error = Some("Cannot read this folder".into()),
+                            Err(e) => edited.folder_error = Some(e),
                         }
                     }
                     if ui
@@ -606,7 +617,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                         &mut edited.numbers,
                         &mut c.cache_limit_gb,
                         |v| v.to_string(),
-                        |t| numbers::whole(t, "GB", 1, None),
+                        |t| numbers::whole(t, "GB", 1, Some(MAX_CACHE_GB)),
                         "GB",
                     );
                     ui.end_row();
@@ -837,7 +848,7 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     struct Sync {
         drafts: HashMap<&'static str, Draft>,
@@ -1154,5 +1165,34 @@ mod tests {
     fn languages_split_on_commas_and_spaces() {
         assert_eq!(language_list(" ru, en  ja,,"), ["ru", "en", "ja"]);
         assert!(language_list("  ").is_empty());
+    }
+
+    #[test]
+    fn a_cache_limit_past_any_disk_is_refused() {
+        let mut app = crate::testing::app(crate::testing::config());
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        app.harness.get_by_role_and_label(Role::TextInput, "Cache limit").scroll_to_me();
+        app.harness.run();
+        let field = app.harness.get_by_role_and_label(Role::TextInput, "Cache limit");
+        field.focus();
+        field.type_text("99999999999999999");
+        app.harness.run();
+        app.harness.get_by_label("From 1 to 1000000");
+        let save = app.harness.get_by_role_and_label(Role::Button, "Save");
+        assert!(save.accesskit_node().is_disabled());
+    }
+
+    /// client.toml is text: such a path cannot be written into it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_name_is_not_unicode_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"vid\xe9os"));
+        std::fs::create_dir(&odd).unwrap();
+        let refused = folder_to_share(&[], &odd).unwrap_err();
+        assert!(refused.contains("rename"), "{refused}");
+        assert!(folder_to_share(&[], dir.path()).is_ok());
     }
 }

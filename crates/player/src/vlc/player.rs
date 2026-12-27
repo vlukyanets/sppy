@@ -327,7 +327,7 @@ impl VlcPlayer {
 
         let (tx, events) = mpsc::unbounded_channel();
         let (requests, rx) = mpsc::unbounded_channel();
-        tokio::spawn(drive(Link { read, write }, rx, tx.clone(), cfg.ytdlp.clone()));
+        tokio::spawn(drive(Link::new(read, write), rx, tx.clone(), cfg.ytdlp.clone()));
 
         let (kill_tx, kill_rx) = oneshot::channel::<()>();
         tokio::spawn(async move {
@@ -361,23 +361,49 @@ impl Drop for VlcPlayer {
 struct Link {
     read: BufReader<OwnedReadHalf>,
     write: OwnedWriteHalf,
+    /// The reply being read: kept when a command is given up on in the middle of a line.
+    line: Vec<u8>,
+    /// Replies still to come for commands given up on. The module answers in order and
+    /// says no more than that, so they are counted off before a later command's own.
+    owed: u32,
 }
 
 impl Link {
+    fn new(read: BufReader<OwnedReadHalf>, write: OwnedWriteHalf) -> Link {
+        Link { read, write, line: Vec::new(), owed: 0 }
+    }
+
     async fn call(&mut self, cmd: &Command) -> PlayerResult<String> {
         let mut line = cmd.encode()?;
         line.push('\n');
         // A failing connection is VLC's end as much as a closed one: a process that dies
         // with something unread resets it.
         self.write.write_all(line.as_bytes()).await.map_err(|_| PlayerError::Gone)?;
-        let mut reply = String::new();
-        match tokio::time::timeout(REPLY_TIMEOUT, self.read.read_line(&mut reply)).await {
-            Ok(Ok(0)) => Err(PlayerError::Gone),
-            Ok(Ok(_)) => Ok(reply.trim_end_matches(['\r', '\n']).to_owned()),
+        match tokio::time::timeout(REPLY_TIMEOUT, self.own_reply()).await {
             // Not a line of text: the next one may be.
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => Err(ipc_error(e)),
-            Ok(Err(_)) => Err(PlayerError::Gone),
-            Err(_) => Err(PlayerError::Ipc("VLC did not answer".into())),
+            Ok(reply) => String::from_utf8(reply?).map_err(ipc_error),
+            Err(_) => {
+                self.owed += 1;
+                Err(PlayerError::Ipc("VLC did not answer".into()))
+            }
+        }
+    }
+
+    /// The reply to the command sent last, without its line end.
+    async fn own_reply(&mut self) -> PlayerResult<Vec<u8>> {
+        loop {
+            let read = self.read.read_until(b'\n', &mut self.line).await;
+            if !matches!(read, Ok(n) if n > 0) {
+                return Err(PlayerError::Gone);
+            }
+            let mut reply = std::mem::take(&mut self.line);
+            if self.owed == 0 {
+                while matches!(reply.last(), Some(b'\r' | b'\n')) {
+                    reply.pop();
+                }
+                return Ok(reply);
+            }
+            self.owed -= 1;
         }
     }
 
@@ -764,13 +790,38 @@ mod tests {
         let (read, write) = stream.into_split();
         let (tx, mut events) = mpsc::unbounded_channel();
         let (_requests, rx) = mpsc::unbounded_channel();
-        let link = Link { read: BufReader::new(read), write };
+        let link = Link::new(BufReader::new(read), write);
         tokio::spawn(drive(link, rx, tx, YtDlpSetup::default()));
         // The first status request is there, and stays unread.
         vlc.readable().await.unwrap();
         drop(vlc);
         let end = tokio::time::timeout(Duration::from_secs(5), events.recv()).await;
         assert_eq!(end.expect("the driver goes on asking"), None);
+    }
+
+    /// A link to a VLC played by the test, which gets the other end.
+    async fn link() -> (Link, tokio::net::TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let vlc = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, write) = stream.into_split();
+        (Link::new(BufReader::new(read), write), vlc)
+    }
+
+    /// The replies VLC owes after a stall belong to the commands given up on, even one that
+    /// came in part before that: a later command must not take them for its own.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_stall_replies_match_their_commands() {
+        let (mut link, mut vlc) = link().await;
+        vlc.write_all(b"sta").await.unwrap();
+        for _ in 0..2 {
+            let given_up = link.call(&Command::Status).await;
+            assert!(matches!(given_up, Err(PlayerError::Ipc(_))), "{given_up:?}");
+        }
+        vlc.write_all(b"tus\tone\nstatus\ttwo\nok\nstatus\tthree\n").await.unwrap();
+        let sent = link.send(&Command::Pause).await;
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(link.call(&Command::Status).await.unwrap(), "status\tthree");
     }
 
     /// Every user of the machine sees the arguments of every process.

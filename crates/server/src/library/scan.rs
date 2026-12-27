@@ -121,6 +121,14 @@ impl Library {
             .collect()
     }
 
+    /// Fill in the fingerprints and durations the cache has, without reading any file.
+    pub fn fill_known_metadata(&mut self, cache: &FingerprintCache) {
+        for f in &mut self.files {
+            f.fingerprint = cache.get(&f.abs_path, f.size, f.mtime).cloned();
+            f.duration_ms = cache.duration(&f.abs_path, f.size, f.mtime).flatten();
+        }
+    }
+
     /// Fill in fingerprints and durations, from the cache or by reading the files. Returns
     /// how many files were read.
     pub fn fill_metadata(&mut self, cache: &mut FingerprintCache) -> usize {

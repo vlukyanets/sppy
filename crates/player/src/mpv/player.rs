@@ -103,10 +103,31 @@ impl PlayerLauncher for MpvLauncher {
     }
 }
 
+/// The load asked for last. mpv goes on telling of the item before for a while, and that
+/// must not be taken for the new one's: its playlist entry has a lower number.
+#[derive(Debug, Default)]
+struct Loading {
+    /// Subtitles to add once the item is open.
+    subs: Vec<String>,
+    /// The lowest entry that can be of this load.
+    first_entry: u64,
+    /// The highest entry heard of.
+    last_entry: u64,
+}
+
+impl Loading {
+    fn is_past(&self, entry: Option<u64>) -> bool {
+        entry.is_some_and(|e| e < self.first_entry)
+    }
+}
+
+/// An event and, if it is about opening an item, its playlist entry.
+type ItemEvent = (Option<u64>, PlayerEvent);
+
 pub struct MpvPlayer {
     ipc: Arc<MpvIpc>,
-    events: mpsc::UnboundedReceiver<PlayerEvent>,
-    pending_subs: Arc<Mutex<Vec<String>>>,
+    events: mpsc::UnboundedReceiver<ItemEvent>,
+    loading: Arc<Mutex<Loading>>,
     kill: Option<oneshot::Sender<()>>,
     /// Temporary UTF-8 symlinks for non-UTF-8 paths of the current item.
     links: Vec<PathBuf>,
@@ -197,8 +218,8 @@ impl MpvPlayer {
         ipc.command(vec![json!("request_log_messages"), json!("warn")]).await?;
 
         let (tx, events) = mpsc::unbounded_channel();
-        let pending_subs: Arc<Mutex<Vec<String>>> = Arc::default();
-        tokio::spawn(pump(ipc.clone(), raw_events, tx.clone(), pending_subs.clone()));
+        let loading: Arc<Mutex<Loading>> = Arc::default();
+        tokio::spawn(pump(ipc.clone(), raw_events, tx.clone(), loading.clone()));
 
         let path_for_player = ipc_path.clone();
         let (kill_tx, kill_rx) = oneshot::channel::<()>();
@@ -210,7 +231,7 @@ impl MpvPlayer {
                     None
                 }
             };
-            let _ = tx.send(PlayerEvent::Exited { code });
+            let _ = tx.send((None, PlayerEvent::Exited { code }));
             #[cfg(unix)]
             {
                 let IpcPath::Socket(p) = &ipc_path;
@@ -220,7 +241,7 @@ impl MpvPlayer {
         Ok(MpvPlayer {
             ipc,
             events,
-            pending_subs,
+            loading,
             kill: Some(kill_tx),
             links: Vec::new(),
             ipc_path: path_for_player,
@@ -241,6 +262,17 @@ impl MpvPlayer {
     /// Ask mpv to quit (exit code 0).
     pub async fn quit(&self) {
         let _ = self.ipc.command(vec![json!("quit"), json!(0)]).await;
+    }
+
+    async fn loadfile(&self, args: Vec<Value>) -> PlayerResult {
+        let command = std::iter::once(json!("loadfile")).chain(args).collect();
+        let reply = self.ipc.command(command).await?;
+        if let Some(entry) = reply.get("playlist_entry_id").and_then(Value::as_u64) {
+            let mut loading = self.loading.lock().expect("loading");
+            loading.first_entry = entry;
+            loading.last_entry = loading.last_entry.max(entry);
+        }
+        Ok(())
     }
 
     async fn cmd(&self, args: Vec<Value>) -> PlayerResult {
@@ -298,9 +330,12 @@ async fn failure_reason(
 async fn pump(
     ipc: Arc<MpvIpc>,
     mut raw: mpsc::UnboundedReceiver<MpvIncoming>,
-    tx: mpsc::UnboundedSender<PlayerEvent>,
-    pending_subs: Arc<Mutex<Vec<String>>>,
+    tx: mpsc::UnboundedSender<ItemEvent>,
+    loading: Arc<Mutex<Loading>>,
 ) {
+    let is_past = |entry| loading.lock().expect("loading").is_past(entry);
+    // The playlist entry mpv is opening or has open.
+    let mut current = None;
     let mut seeking = false;
     let mut cache_ms = 0u64;
     let mut cache_eof = false;
@@ -316,8 +351,10 @@ async fn pump(
                 None => return,
             },
         };
-        let (event, name, data, reason) = match msg {
-            MpvIncoming::Event { event, name, data, reason } => (event, name, data, reason),
+        let (event, name, data, reason, entry) = match msg {
+            MpvIncoming::Event { event, name, data, reason, entry } => {
+                (event, name, data, reason, entry)
+            }
             MpvIncoming::Log { prefix, text } => {
                 if prefix == "ytdl_hook" {
                     ytdl_log.push_str(&text);
@@ -335,7 +372,7 @@ async fn pump(
                     // not be: the position comes first (see `PlayerEvent::Pause`).
                     let pos = ipc.command(vec![json!("get_property"), json!("time-pos")]).await;
                     if let Some(ms) = pos.ok().and_then(|v| secs_to_ms(&v)) {
-                        let _ = tx.send(PlayerEvent::TimePos(ms));
+                        let _ = tx.send((None, PlayerEvent::TimePos(ms)));
                     }
                     Some(PlayerEvent::Pause(true))
                 }
@@ -369,13 +406,24 @@ async fn pump(
                     .and_then(|v| secs_to_ms(&v))
                     .map(|position_ms| PlayerEvent::Seeked { position_ms })
             }
+            "file-loaded" if is_past(current) => None,
             "file-loaded" => {
                 let duration = ipc.command(vec![json!("get_property"), json!("duration")]).await;
                 let title = ipc.command(vec![json!("get_property"), json!("media-title")]).await;
-                let subs = std::mem::take(&mut *pending_subs.lock().expect("subs"));
+                let subs = {
+                    let mut loading = loading.lock().expect("loading");
+                    match loading.is_past(current) {
+                        true => Vec::new(),
+                        false => std::mem::take(&mut loading.subs),
+                    }
+                };
                 // The first subtitle (the caller orders them by preference) is shown right away;
                 // the others are only added as tracks.
                 for (i, sub) in subs.into_iter().enumerate() {
+                    // mpv adds a subtitle to whatever it has open by now.
+                    if is_past(current) {
+                        break;
+                    }
                     let flag = if i == 0 { "select" } else { "auto" };
                     if let Err(e) =
                         ipc.command(vec![json!("sub-add"), json!(sub), json!(flag)]).await
@@ -389,20 +437,30 @@ async fn pump(
                 })
             }
             "start-file" => {
+                current = entry;
+                if let Some(e) = entry {
+                    let mut loading = loading.lock().expect("loading");
+                    loading.last_entry = loading.last_entry.max(e);
+                }
                 ytdl_log.clear();
                 // A seek under way in the previous file ends with it: the new file's
                 // playback-restart is no seek, but its start.
                 seeking = false;
                 None
             }
-            "end-file" if reason.as_deref() == Some("error") => {
+            "end-file" if reason.as_deref() == Some("error") && !is_past(entry) => {
                 let message = failure_reason(&mut raw, &mut deferred, &mut ytdl_log).await;
                 Some(PlayerEvent::LoadFailed { message })
             }
             _ => None,
         };
+        let entry = match &out {
+            Some(PlayerEvent::FileLoaded { .. }) => current,
+            Some(PlayerEvent::LoadFailed { .. }) => entry,
+            _ => None,
+        };
         if let Some(ev) = out
-            && tx.send(ev).is_err()
+            && tx.send((entry, ev)).is_err()
         {
             return;
         }
@@ -423,16 +481,19 @@ impl Player for MpvPlayer {
             .collect::<PlayerResult<Vec<_>>>()?;
         let src = source_arg(&media, &mut links)?;
         self.links = links;
-        *self.pending_subs.lock().expect("subs") = subs;
+        {
+            let mut loading = self.loading.lock().expect("loading");
+            loading.subs = subs;
+            loading.first_entry = loading.last_entry + 1;
+        }
         // mpv runs yt-dlp on every http URL; the server's own files need none, and a
         // file the server cannot give would fail behind yt-dlp's message.
         if matches!(media, MediaSource::Link(_)) {
-            return self.cmd(vec![json!("loadfile"), json!(src), json!("replace")]).await;
+            return self.loadfile(vec![json!(src), json!("replace")]).await;
         }
         if !self.old_loadfile {
-            let new =
-                vec![json!("loadfile"), json!(src), json!("replace"), json!(-1), json!(NO_YTDL)];
-            match self.cmd(new).await {
+            let new = vec![json!(src), json!("replace"), json!(-1), json!(NO_YTDL)];
+            match self.loadfile(new).await {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     tracing::debug!("loadfile with an index refused ({e}): mpv before 0.38");
@@ -440,7 +501,7 @@ impl Player for MpvPlayer {
                 }
             }
         }
-        self.cmd(vec![json!("loadfile"), json!(src), json!("replace"), json!(NO_YTDL)]).await
+        self.loadfile(vec![json!(src), json!("replace"), json!(NO_YTDL)]).await
     }
 
     async fn set_track_languages(&mut self, languages: &crate::TrackLanguages) -> PlayerResult {
@@ -472,7 +533,12 @@ impl Player for MpvPlayer {
     }
 
     async fn next_event(&mut self) -> Option<PlayerEvent> {
-        self.events.recv().await
+        loop {
+            let (entry, event) = self.events.recv().await?;
+            if !self.loading.lock().expect("loading").is_past(entry) {
+                return Some(event);
+            }
+        }
     }
 }
 
@@ -555,7 +621,7 @@ mod failure_tests {
     use super::*;
 
     fn event(name: &str) -> MpvIncoming {
-        MpvIncoming::Event { event: name.into(), name: None, data: None, reason: None }
+        MpvIncoming::Event { event: name.into(), name: None, data: None, reason: None, entry: None }
     }
 
     fn ytdl(text: &str) -> MpvIncoming {

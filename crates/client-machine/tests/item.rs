@@ -178,6 +178,68 @@ fn a_failed_download_falls_back_to_streaming() {
     assert_eq!(progress(&effects), [Delivery::Stream]);
 }
 
+/// Preload with a download that failed as the connection was down, now opened as a stream.
+fn fallen_back() -> (Harness, Item) {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    found(&mut h, 1, Located::default());
+    h.conn(ConnInput::Disconnected { reason: "reset".into() });
+    h.input(Input::Download(DownloadInput::Failed { file_id: file_id(&item), attempts: 5 }));
+    found(&mut h, 1, Located::default());
+    (h, item)
+}
+
+fn reconnected(h: &mut Harness, item: &Item) -> Vec<Effect> {
+    h.conn(ConnInput::Connected {
+        welcome: welcome(vec![item.clone()], playback(Some(1), 0, 0, false)),
+        resumed: true,
+    })
+}
+
+#[test]
+fn a_download_that_failed_with_the_connection_goes_on_once_it_is_back() {
+    let (mut h, item) = fallen_back();
+    h.event(failure());
+    assert_eq!(locates(&reconnected(&mut h, &item)).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), [(file_id(&item), Priority::Current)]);
+}
+
+/// The stream was still opening when the connection came back, and broke only later.
+#[test]
+fn a_fallback_that_opens_after_the_reconnect_stays_a_stream() {
+    let (mut h, item) = fallen_back();
+    reconnected(&mut h, &item);
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    assert_eq!(locates(&h.event(failure())).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), []);
+    assert_eq!(loads(&effects).len(), 1);
+}
+
+/// The player gave up on the stream only after the connection was back.
+#[test]
+fn a_fallback_that_never_opened_is_downloaded_after_the_reconnect() {
+    let (mut h, item) = fallen_back();
+    reconnected(&mut h, &item);
+    assert_eq!(locates(&h.event(failure())).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), [(file_id(&item), Priority::Current)]);
+}
+
+/// Going back to a download in the middle would take it out of the room's playback.
+#[test]
+fn a_fallback_that_plays_stays_a_stream() {
+    let (mut h, item) = fallen_back();
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    reconnected(&mut h, &item);
+    assert_eq!(locates(&h.event(failure())).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), []);
+    assert_eq!(loads(&effects).len(), 1);
+}
+
 #[test]
 fn an_unknown_fingerprint_waits_then_gives_up() {
     let mut h = preload();
@@ -378,6 +440,34 @@ fn subtitles_go_with_the_media() {
     );
 }
 
+/// One that could not be downloaded, or that the host added since.
+#[test]
+fn a_cached_item_gets_missing_subtitles_from_the_server() {
+    let mut h = preload();
+    let mut item = file_item(1, Some(fp(1)));
+    item.subtitles =
+        (0..2).map(|index| Subtitle { index, label: None, ext: "srt".into() }).collect();
+    let id = file_id(&item).0;
+    playing(&mut h, vec![item]);
+    let effects = found(
+        &mut h,
+        1,
+        Located {
+            cached: Some("/cache/x".into()),
+            subtitles_present: vec![false, true],
+            ..Located::default()
+        },
+    );
+    let on_disk = PathBuf::from("/cache").join(format!("{id}.sub1.srt"));
+    assert_eq!(
+        loads(&effects),
+        [(
+            MediaSource::Path("/cache/x".into()),
+            vec![MediaSource::Url(subtitle_url(RELAY, &id, 0)), MediaSource::Path(on_disk)]
+        )]
+    );
+}
+
 #[test]
 fn a_malformed_file_id_is_refused() {
     let mut h = preload();
@@ -460,6 +550,17 @@ fn a_new_item_cancels_the_old_download() {
     let effects = h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
     assert_eq!(cancels(&effects), [file_id(&first)]);
     assert_eq!(locates(&effects)[0].0, ItemId(2));
+}
+
+/// Left going, it would hold up the download of whatever the room is at by the time the
+/// player is opened again: there is one download at a time.
+#[test]
+fn a_closed_player_cancels_the_download() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    found(&mut h, 1, Located::default());
+    assert_eq!(cancels(&h.player(PlayerInput::Gone { code: Some(0) })), [file_id(&item)]);
 }
 
 #[test]

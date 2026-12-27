@@ -218,6 +218,11 @@ impl ClientMachine {
         ) {
             self.items.before_open = true;
         }
+        self.drop_current();
+    }
+
+    /// Forget the current item, and stop its download: another item's would wait for it.
+    fn drop_current(&mut self) {
         if let Some(c) = self.items.current.take()
             && matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
             && let Some(file_id) = c.file_id
@@ -252,9 +257,8 @@ impl ClientMachine {
 
     /// The player is gone: it has nothing loaded any more.
     pub(crate) fn player_lost(&mut self) {
-        self.items.current = None;
         self.items.before_open = false;
-        self.on_item_left();
+        self.drop_current();
     }
 
     pub(crate) fn on_player_opened(&mut self) {
@@ -269,6 +273,15 @@ impl ClientMachine {
     }
 
     pub(crate) fn items_on_joined(&mut self) {
+        // Downloads may work again. What plays as a stream, or is about to, stays one: a
+        // download would take it out of the room's playback.
+        let streamed = self
+            .items
+            .current
+            .as_ref()
+            .filter(|c| matches!(c.phase, Phase::Opening(_) | Phase::Following(_)))
+            .map(|c| c.id);
+        self.items.stream_fallback.retain(|id| Some(*id) == streamed);
         let wanted = self.current_item_id();
         if let Some(c) = &mut self.items.current
             && Some(c.id) == wanted
@@ -292,6 +305,10 @@ impl ClientMachine {
         let Some(c) = &mut self.items.current else { return };
         if c.cut_off && joined {
             let id = c.id;
+            if matches!(c.phase, Phase::Opening(_)) {
+                // It never played: a download takes nothing away.
+                self.items.stream_fallback.remove(&id);
+            }
             self.resolve(id);
             return;
         }
@@ -469,7 +486,7 @@ impl ClientMachine {
                 if let Some(file_id) = c.file_id.clone() {
                     self.out.push(Effect::CancelDownload(file_id));
                 }
-                let subtitles = self.subtitle_sources(&found.subtitles_present);
+                let subtitles = self.subtitle_sources(&found.subtitles_present, false);
                 self.load(MediaSource::Path(path), subtitles, Delivery::Local);
             }
             _ => {}
@@ -512,17 +529,10 @@ impl ClientMachine {
         // Chosen again later, it fetches them again if they are gone by then.
         self.items.subtitles_tried.remove(&c.id);
         if let Some(path) = self.items.overrides.get(&c.id).cloned().or(found.local.clone()) {
-            let subtitles = self.subtitle_sources(&found.subtitles_present);
+            let subtitles = self.subtitle_sources(&found.subtitles_present, false);
             self.load(MediaSource::Path(path), subtitles, Delivery::Local);
         } else if let Some(path) = found.cached.clone() {
-            let subtitles = paths
-                .map(|(_, subs)| subs)
-                .unwrap_or_default()
-                .into_iter()
-                .enumerate()
-                .filter(|(i, _)| present(*i))
-                .map(|(_, p)| MediaSource::Path(p))
-                .collect();
+            let subtitles = self.subtitle_sources(&found.subtitles_present, true);
             self.load(MediaSource::Path(path), subtitles, Delivery::Local);
         } else if self.settings.mode == DeliveryMode::Preload
             && !self.items.stream_fallback.contains(&c.id)
@@ -530,14 +540,16 @@ impl ClientMachine {
         {
             self.start_download(job);
         } else {
-            let subtitles = self.subtitle_sources(&found.subtitles_present);
+            let subtitles = self.subtitle_sources(&found.subtitles_present, false);
             self.load(MediaSource::Url(file_url(&base, &file_id.0)), subtitles, Delivery::Stream);
         }
     }
 
     /// Subtitles of the current library item for the player: URLs, except VobSub pairs,
     /// which must be local files; a VobSub not on disk is left out.
-    fn subtitle_sources(&self, present: &[bool]) -> Vec<MediaSource> {
+    /// `cached`: the item is, and so are the subtitles downloaded with it: those on disk are
+    /// taken from there, and the server has the others.
+    fn subtitle_sources(&self, present: &[bool], cached: bool) -> Vec<MediaSource> {
         let Some(c) = &self.items.current else { return Vec::new() };
         let (Some(file_id), Some(base)) = (&c.file_id, self.media_base()) else {
             return Vec::new();
@@ -550,10 +562,11 @@ impl ClientMachine {
             .zip(paths)
             .enumerate()
             .filter_map(|(i, (s, path))| {
-                if is_vobsub(s) {
-                    present.get(i).copied().unwrap_or(false).then_some(MediaSource::Path(path))
-                } else {
-                    Some(MediaSource::Url(subtitle_url(&base, &file_id.0, s.index)))
+                let on_disk = present.get(i).copied().unwrap_or(false);
+                match (is_vobsub(s), on_disk) {
+                    (true, false) => None,
+                    (vobsub, true) if vobsub || cached => Some(MediaSource::Path(path)),
+                    _ => Some(MediaSource::Url(subtitle_url(&base, &file_id.0, s.index))),
                 }
             })
             .collect()

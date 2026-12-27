@@ -132,13 +132,20 @@ pub async fn start_with(
     let local_addr = listener.local_addr()?;
 
     let clock = ServerClock::new();
-    // Quick scan now (no hashing); fingerprints follow in the background.
+    // Quick scan now (no hashing); fingerprints not known from before follow in the
+    // background. The known ones cannot wait: the rooms take over what the library says, and
+    // a playlist saved without them would not find a file that is moved later.
     let (roots, scan_key) = (config.media.clone(), key.clone());
     let links = match config.allow_outside_links {
         true => library::OutsideLinks::Followed,
         false => library::OutsideLinks::LeftOut,
     };
-    let scan = move || library::Library::scan_links(&scan_key, &roots, links);
+    let cache_dir = data_dir.clone();
+    let scan = move || {
+        let mut library = library::Library::scan_links(&scan_key, &roots, links);
+        library.fill_known_metadata(&library::FingerprintCache::load(&cache_dir));
+        library
+    };
     let library = tokio::task::spawn_blocking(scan)
         .await
         .map_err(|e| ServerError::State(format!("library scan failed: {e}")))?;

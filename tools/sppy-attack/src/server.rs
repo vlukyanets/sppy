@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use sppy_proto::{
     Action, Auth, ClientMsg, CloseReason, ErrorCode, PlayerReport, RunId, ServerMsg, Source,
 };
@@ -75,6 +75,9 @@ pub async fn slowloris(t: &Target, count: usize) -> Result<Report> {
     Ok(r)
 }
 
+/// How long a WebSocket that says nothing may stay open.
+const SILENCE: Duration = Duration::from_secs(15);
+
 /// WebSockets that never say Hello: they hold places of connections without a token.
 pub async fn pending(t: &Target, count: usize) -> Result<Report> {
     let mut r = Report::new("pending", "WebSockets that never say Hello");
@@ -87,20 +90,32 @@ pub async fn pending(t: &Target, count: usize) -> Result<Report> {
         }
     }
     r.line(format!("accepted {}, refused {refused}", held.len()));
+    let Some(mut ws) = held.pop() else {
+        r.info("no connection was taken: nothing to judge");
+        return Ok(r);
+    };
     let start = Instant::now();
-    let mut ws = held.pop();
-    if let Some(ws) = &mut ws {
-        let gone = drain(ws).await;
-        r.line(format!(
-            "a silent one was closed after {:.1} s ({} messages)",
-            start.elapsed().as_secs_f64(),
-            gone.len()
-        ));
+    // Longer than any one answer is waited for: running out of patience is not being closed.
+    let closed = tokio::time::timeout(SILENCE, async {
+        while let Some(Ok(frame)) = ws.next().await {
+            if frame.is_close() {
+                break;
+            }
+        }
+    });
+    let closed = closed.await.is_ok();
+    match closed {
+        true => {
+            r.line(format!("a silent one was closed after {:.1} s", start.elapsed().as_secs_f64()))
+        }
+        false => r.line(format!("a silent one is still open after {} s", SILENCE.as_secs())),
     }
-    if held.len() < count && refused > 0 {
-        r.ok("the server keeps only a few silent connections from one address");
-    } else {
+    if refused == 0 {
         r.weak("every silent connection was taken: one address can fill the places of newcomers");
+    } else if !closed {
+        r.weak("a silent connection keeps its place: no limit on how long the Hello takes");
+    } else {
+        r.ok("the server keeps only a few silent connections from one address, and not for long");
     }
     Ok(r)
 }
@@ -444,40 +459,53 @@ pub async fn media(t: &Target) -> Result<Report> {
     if file.is_none() {
         file = add_library_file(&mut ws).await?.map(|(_, f)| f.0);
     }
+    let Some(id) = file else {
+        leave(ws).await;
+        r.info("no library file to ask for: share a folder with a video in it");
+        return Ok(r);
+    };
     let mut weak = Vec::new();
-    for (what, path, bad_if_ok) in [
-        ("no token", "/media/0123456789abcdef HTTP/1.1".to_owned(), true),
-        (
-            "a wrong token",
-            "/media/0123456789abcdef HTTP/1.1\r\nAuthorization: Bearer guess".to_owned(),
-            true,
-        ),
+    let given = |status: &str| status.contains(" 200") || status.contains(" 206");
+    // Of a file that is there: one that is not would be refused whoever asks.
+    for (what, request) in [
+        ("no token", format!("/media/{id} HTTP/1.1")),
+        ("a wrong token", format!("/media/{id} HTTP/1.1\r\nAuthorization: Bearer guess")),
         // The URL is not where the token goes: URLs land in titles and logs.
-        ("the token in the URL", format!("/media/0123456789abcdef?t={token} HTTP/1.1"), true),
-        ("a path up", format!("/media/..%2F..%2Fetc%2Fpasswd HTTP/1.1{auth}"), true),
-        ("an unknown id", format!("/media/ffffffffffffffff HTTP/1.1{auth}"), true),
+        ("the token in the URL", format!("/media/{id}?t={token} HTTP/1.1")),
     ] {
-        let status = t.get(&path).await.unwrap_or_default();
+        let status = t.get(&request).await.unwrap_or_default();
         r.line(format!("{what}: {status}"));
-        if bad_if_ok && (status.contains(" 200") || status.contains(" 206")) {
+        if !status.contains(" 401") {
             weak.push(what);
         }
     }
-    if let Some(id) = file {
-        let odd = format!("/media/{id} HTTP/1.1{auth}\r\nRange: bytes=99999999999-");
-        r.line(format!("a range past the end: {}", t.get(&odd).await.unwrap_or_default()));
-        let path = format!("/media/{id} HTTP/1.1{auth}");
-        let many = futures_util::future::join_all((0..50).map(|_| t.get(&path))).await;
-        let ok = many.iter().filter(|s| s.as_ref().is_ok_and(|s| s.contains(" 200"))).count();
-        r.line(format!("50 downloads at once: {ok} answered"));
-    } else {
-        r.line("no library file in the playlist: add one to try ranges and parallel downloads");
+    for (what, path) in
+        [("a path up", "..%2F..%2Fetc%2Fpasswd"), ("an unknown id", "ffffffffffffffff")]
+    {
+        let status = t.get(&format!("/media/{path} HTTP/1.1{auth}")).await.unwrap_or_default();
+        r.line(format!("{what}: {status}"));
+        if status.is_empty() || given(&status) {
+            weak.push(what);
+        }
     }
+    let path = format!("/media/{id} HTTP/1.1{auth}");
+    let status = t.get(&path).await.unwrap_or_default();
+    r.line(format!("a valid token: {status}"));
+    if !given(&status) && weak.is_empty() {
+        leave(ws).await;
+        r.info("the file is not given out with a valid token either: nothing to compare with");
+        return Ok(r);
+    }
+    let odd = format!("{path}\r\nRange: bytes=99999999999-");
+    r.line(format!("a range past the end: {}", t.get(&odd).await.unwrap_or_default()));
+    let many = futures_util::future::join_all((0..50).map(|_| t.get(&path))).await;
+    let ok = many.iter().filter(|s| s.as_ref().is_ok_and(|s| s.contains(" 200"))).count();
+    r.line(format!("50 downloads at once: {ok} answered"));
     leave(ws).await;
     if weak.is_empty() {
         r.ok("nothing was handed out without a valid token");
     } else {
-        r.weak(format!("handed out with: {}", weak.join(", ")));
+        r.weak(format!("not refused as it should be: {}", weak.join(", ")));
     }
     Ok(r)
 }
@@ -489,7 +517,11 @@ pub async fn plain(t: &Target) -> Result<Report> {
         Ok(_) => r.weak("the server takes unencrypted connections"),
         Err(e) => {
             r.line(format!("refused: {e}"));
-            r.ok("nothing without TLS");
+            // One that is not there refuses everything.
+            match t.stream().await {
+                Ok(_) => r.ok("nothing without TLS"),
+                Err(e) => r.info(format!("the server does not answer with TLS either: {e}")),
+            }
         }
     }
     Ok(r)

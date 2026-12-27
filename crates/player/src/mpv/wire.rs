@@ -15,6 +15,9 @@ pub enum MpvIncoming {
         name: Option<String>,
         data: Option<Value>,
         reason: Option<String>,
+        /// The playlist entry of `start-file` and `end-file`; each file loaded gets a new,
+        /// higher number.
+        entry: Option<u64>,
     },
     /// A line of mpv's log (after `request_log_messages`), e.g. from the ytdl_hook script.
     Log {
@@ -46,6 +49,7 @@ pub fn parse_line(line: &str) -> Result<MpvIncoming, WireError> {
             name: str_field("name"),
             data: v.get("data").cloned(),
             reason: str_field("reason"),
+            entry: v.get("playlist_entry_id").and_then(Value::as_u64),
         });
     }
     if let (Some(request_id), Some(error)) =
@@ -86,6 +90,7 @@ mod tests {
                 name: name.map(Into::into),
                 data,
                 reason: reason.map(Into::into),
+                entry: (event == "end-file").then_some(1),
             };
         for (line, parsed) in [
             (r#"{"request_id":3,"error":"success","data":1.5}"#, reply(3, "success", json!(1.5))),

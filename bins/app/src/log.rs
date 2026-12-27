@@ -14,8 +14,24 @@ pub enum LogKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub kind: LogKind,
+    /// Who said it, for [`LogKind::Chat`].
+    pub from: Option<String>,
     pub text: String,
     pub count: u32,
+}
+
+/// One chat message. The nickname stays apart from the text: it may have anything in it, also
+/// what looks like another one's line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatLine {
+    pub from: String,
+    pub text: String,
+}
+
+impl From<ChatLine> for Entry {
+    fn from(line: ChatLine) -> Entry {
+        Entry { kind: LogKind::Chat, from: Some(line.from), text: line.text, count: 1 }
+    }
 }
 
 impl Entry {
@@ -45,7 +61,15 @@ impl EventLog {
             last.count += 1;
             return;
         }
-        self.entries.push_back(Entry { kind, text, count: 1 });
+        self.add(Entry { kind, from: None, text, count: 1 });
+    }
+
+    pub fn push_chat(&mut self, line: ChatLine) {
+        self.add(line.into());
+    }
+
+    fn add(&mut self, entry: Entry) {
+        self.entries.push_back(entry);
         while self.entries.len() > self.capacity {
             self.entries.pop_front();
         }
@@ -53,27 +77,23 @@ impl EventLog {
 
     /// The chat so far, received on joining. It goes before everything else; what the log
     /// already has of it (joined the same room again) is not added twice.
-    pub fn add_history(&mut self, history: Vec<String>) {
-        let shown: Vec<&str> = self
-            .entries
-            .iter()
-            .filter(|e| e.kind == LogKind::Chat)
-            .map(|e| e.text.as_str())
-            .collect();
+    pub fn add_history(&mut self, history: Vec<ChatLine>) {
+        let history: Vec<Entry> = history.into_iter().map(Entry::from).collect();
+        let shown: Vec<&Entry> = self.entries.iter().filter(|e| e.kind == LogKind::Chat).collect();
         if shown.is_empty() {
             let room = self.capacity.saturating_sub(self.entries.len());
-            for text in history.into_iter().rev().take(room) {
-                self.entries.push_front(Entry { kind: LogKind::Chat, text, count: 1 });
+            for line in history.into_iter().rev().take(room) {
+                self.entries.push_front(line);
             }
             return;
         }
         // The history begins with the last lines shown: the rest was said meanwhile.
         let known = (0..=shown.len().min(history.len()))
             .rev()
-            .find(|n| shown[shown.len() - n..].iter().eq(history[..*n].iter()))
+            .find(|n| shown[shown.len() - n..].iter().copied().eq(&history[..*n]))
             .unwrap_or(0);
-        for text in history.into_iter().skip(known) {
-            self.push(LogKind::Chat, text);
+        for line in history.into_iter().skip(known) {
+            self.add(line);
         }
     }
 
@@ -96,17 +116,21 @@ impl EventLog {
 mod tests {
     use super::*;
 
+    fn said(text: &str) -> ChatLine {
+        ChatLine { from: "bob".into(), text: text.into() }
+    }
+
     #[test]
     fn repeated_notices_collapse_but_chat_does_not() {
         let mut log = EventLog::new(20);
         for _ in 0..10 {
             log.push(LogKind::Notice, "Yaroslav resumed".into());
         }
-        log.push(LogKind::Chat, "bob: hi".into());
-        log.push(LogKind::Chat, "bob: hi".into());
+        log.push_chat(said("hi"));
+        log.push_chat(said("hi"));
         log.push(LogKind::Notice, "Yaroslav resumed".into());
         let lines: Vec<String> = log.iter().map(|e| e.display()).collect();
-        assert_eq!(lines, ["Yaroslav resumed ×10", "bob: hi", "bob: hi", "Yaroslav resumed"]);
+        assert_eq!(lines, ["Yaroslav resumed ×10", "hi", "hi", "Yaroslav resumed"]);
     }
 
     #[test]
@@ -115,7 +139,7 @@ mod tests {
         for i in 0..5 {
             log.push(LogKind::Error, format!("m{i}"));
         }
-        log.add_history(vec!["old".into()]);
+        log.add_history(vec![said("old")]);
         let lines: Vec<String> = log.iter().map(|e| e.display()).collect();
         assert_eq!(lines, vec!["m2", "m3", "m4"], "the log is full: older history is dropped");
         assert_eq!(log.last_notice(), None);
@@ -125,7 +149,7 @@ mod tests {
     fn history_goes_first_and_is_added_once() {
         let mut log = EventLog::new(5);
         log.push(LogKind::Notice, "bob joined".into());
-        let history = |lines: &[&str]| lines.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        let history = |lines: &[&str]| lines.iter().map(|l| said(l)).collect::<Vec<_>>();
         log.add_history(history(&["a", "b"]));
         let lines = |log: &EventLog| log.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
         assert_eq!(lines(&log), ["a", "b", "bob joined"]);
@@ -139,8 +163,8 @@ mod tests {
     #[test]
     fn leaving_a_room_keeps_only_errors() {
         let mut log = EventLog::new(5);
+        log.push_chat(said("hi"));
         for (kind, text) in [
-            (LogKind::Chat, "bob: hi"),
             (LogKind::Notice, "bob paused"),
             (LogKind::Motd, "Movie night"),
             (LogKind::Error, "You were removed from the room"),

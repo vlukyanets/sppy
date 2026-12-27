@@ -427,6 +427,8 @@ impl Hub {
             HubInput::Join { auth, nickname, conn_id, out, reply } => {
                 match self.join(now, auth, nickname) {
                     Ok((room, Joined { participant_id, effects })) => {
+                        // The client may ask for the media as soon as it has the Welcome.
+                        self.sync_sessions();
                         let seat = Seat { room, pid: participant_id, conn: conn_id };
                         let slot = &mut self.slots[room];
                         // A resumed participant may still have a stale connection: replace it.
@@ -1005,6 +1007,32 @@ mod tests {
             hub.handle(input);
         }
         assert_eq!(scans, 2, "the first, then one for the two asked for meanwhile");
+    }
+
+    /// A player may ask for the media the moment its client has the Welcome: the token in it
+    /// is good by then, not only after the library is on its way too.
+    #[test]
+    fn the_token_of_a_join_is_good_before_the_join_is_told() {
+        let (mut hub, _rx) = test_hub(0);
+        let media = hub.media.clone();
+        let (out, mut sent) = crate::outbound::channel();
+        let (reply, _seat) = oneshot::channel();
+        // Held, it stops the join where the library is read, with the Welcome already sent.
+        let library = media.library.write().unwrap();
+        let joining = std::thread::spawn(move || {
+            let auth = Auth::Invite { token: "i".into() };
+            hub.handle(HubInput::Join { auth, nickname: "a".into(), conn_id: 1, out, reply });
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let welcome = runtime.block_on(sent.recv()).unwrap();
+        let ServerMsg::Welcome(w) = sppy_proto::decode_server(welcome.text().as_str()).unwrap()
+        else {
+            panic!("{}", welcome.text())
+        };
+        let known = media.sessions.read().unwrap().get(&w.session_token).is_some();
+        drop(library);
+        joining.join().unwrap();
+        assert!(known);
     }
 
     /// A folder no longer shared is not served from the moment it goes, not only once the

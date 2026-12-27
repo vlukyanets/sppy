@@ -118,64 +118,100 @@ fn room_name(room: &sppy_proto::RoomState) -> Option<&str> {
 
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let online = matches!(snap.connection, ConnState::Connected | ConnState::Reconnecting { .. });
-    if online {
-        ui.horizontal(|ui| {
-            let color =
-                if snap.connection == ConnState::Connected { super::GREEN } else { super::YELLOW };
-            ui.colored_label(color, "●");
-            ui.label(egui::RichText::new(&app.ui.nickname).strong());
-            ui.label(egui::RichText::new(state_text(&snap.connection)).color(theme::MUTED));
-            if let Some(name) = snap.room.as_ref().and_then(room_name) {
-                theme::pill(ui, format!("room {name}"), theme::ACCENT)
-                    .on_hover_text("One of the rooms on this server");
-            }
-            ui.add_space(10.0);
-            mode_switch(app, ui, snap);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("⚙").on_hover_text("Settings").clicked() {
-                    app.ui.settings_open = !app.ui.settings_open;
-                }
-                // No room yet: an attempt that is not answered. Giving it up leaves the own
-                // server to those who are in it.
-                if app.host.is_some()
-                    && let Some(room) = &snap.room
-                {
-                    let others =
-                        room.participants.iter().any(|p| p.connected && Some(p.id) != snap.me);
-                    if ui
-                        .button("Stop hosting")
-                        .on_hover_text("Leave the room and stop your server")
-                        .clicked()
-                    {
-                        if others {
-                            app.ui.confirm_stop_hosting = true;
-                        } else {
-                            app.stop_hosting();
-                        }
-                    }
-                } else if ui.button("Disconnect").clicked() {
-                    app.send(UiCommand::Disconnect);
-                }
-                if !snap.player_open && ui.add(theme::primary("Open player")).clicked() {
-                    app.send(UiCommand::OpenPlayer);
-                }
-                if let Some(host) = &app.host {
-                    let port = host.local_addr.port();
-                    ui.add_space(10.0);
-                    if let Some(link) =
-                        snap.invite_token.as_deref().and_then(|t| app.invite_link(t))
-                        && ui.add(theme::primary("Copy invite link")).on_hover_text(&link).clicked()
-                    {
-                        ui.ctx().copy_text(link);
-                    }
-                    invite_host_choice(app, ui);
-                    ui.label(
-                        egui::RichText::new(format!("Hosting on :{port}")).color(theme::MUTED),
-                    );
-                }
+    if !online {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            room_buttons(app, ui, snap);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                who_and_where(app, ui, snap);
             });
         });
+    });
+    invite_row(app, ui, snap);
+}
+
+/// On the right: Settings, and out of the room.
+fn room_buttons(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
+    if ui.button("⚙").on_hover_text("Settings").clicked() {
+        app.ui.settings_open = !app.ui.settings_open;
     }
+    // No room yet: an attempt that is not answered. Giving it up leaves the own server to
+    // those who are in it.
+    if app.in_own_room()
+        && let Some(room) = &snap.room
+    {
+        let others = room.participants.iter().any(|p| p.connected && Some(p.id) != snap.me);
+        if ui.button("Stop hosting").on_hover_text("Leave the room and stop your server").clicked()
+        {
+            if others {
+                app.ui.confirm_stop_hosting = true;
+            } else {
+                app.stop_hosting();
+            }
+        }
+    } else if ui.button("Disconnect").clicked() {
+        app.send(UiCommand::Disconnect);
+    }
+    if !snap.player_open && ui.add(theme::primary("Open player")).clicked() {
+        app.send(UiCommand::OpenPlayer);
+    }
+}
+
+/// On the left: my nickname, the state of the connection, the room and how files reach me.
+/// The nickname, the state and the room's name are cut to the room there is.
+fn who_and_where(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
+    let color = if snap.connection == ConnState::Connected { super::GREEN } else { super::YELLOW };
+    ui.colored_label(color, "●");
+    let room = snap.room.as_ref().and_then(room_name);
+    let mut texts = ui.available_width();
+    if app.host.is_none() {
+        texts -= MODE_SWITCH_WIDTH;
+    }
+    let gap = ui.spacing().item_spacing.x;
+    let each = (texts / if room.is_some() { 3.0 } else { 2.0 } - 2.0 * gap).max(0.0);
+    let cut = |ui: &mut egui::Ui, text: egui::RichText| {
+        ui.scope(|ui| {
+            ui.set_max_width(each);
+            ui.add(egui::Label::new(text).truncate());
+        });
+    };
+    cut(ui, egui::RichText::new(&app.ui.nickname).strong());
+    cut(ui, egui::RichText::new(state_text(&snap.connection)).color(theme::MUTED));
+    if let Some(name) = room {
+        ui.scope(|ui| {
+            ui.set_max_width(each);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            theme::pill(ui, format!("room {name}"), theme::ACCENT)
+                .on_hover_text(format!("{name}: one of the rooms on this server"));
+        });
+    }
+    mode_switch(app, ui, snap);
+}
+
+/// The room left for the Stream/Preload switch beside the texts.
+const MODE_SWITCH_WIDTH: f32 = 160.0;
+
+/// For the host: the invite link, and for a server running here where others reach it. A
+/// line of its own: beside the buttons there is no room for an address.
+fn invite_row(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
+    let link = snap.invite_token.as_deref().and_then(|t| app.invite_link(t));
+    let port = app.host.as_ref().filter(|_| app.in_own_room()).map(|h| h.local_addr.port());
+    if link.is_none() && port.is_none() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if let Some(port) = port {
+            ui.label(egui::RichText::new(format!("Hosting on :{port}")).color(theme::MUTED));
+            invite_host_choice(app, ui);
+        }
+        if let Some(link) = link
+            && ui.add(theme::primary("Copy invite link")).on_hover_text(&link).clicked()
+        {
+            ui.ctx().copy_text(link);
+        }
+    });
 }
 
 /// When not in a room: the join form, as a card in the middle of the window.
@@ -238,9 +274,7 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         let connect =
             if hosting { egui::Button::new("Connect") } else { theme::primary("Connect") };
         if ui.add_enabled(can_join, connect).clicked() {
-            let address = app.ui.address.trim().to_owned();
-            app.remember_server(&address);
-            app.send(UiCommand::Connect { address, nickname: app.ui.nickname.trim().to_owned() });
+            app.connect();
         }
         if hosting {
             if ui
@@ -435,5 +469,132 @@ mod tests {
         app.harness.run();
         assert_eq!(app.sent(), [UiCommand::Disconnect]);
         assert!(app.harness.state().host.is_some(), "the server runs on");
+    }
+
+    fn hosting(config: sppy_client_core::config::ClientConfig) -> testing::TestApp {
+        let mut app = testing::app(config);
+        app.harness.get_by_role_and_label(Role::Button, "Become host").click();
+        app.wait_for("the host to join", |c| {
+            matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
+        });
+        app
+    }
+
+    /// In a room as its host, who alone gets the invite token.
+    fn as_host(token: &str) -> Snapshot {
+        Snapshot { is_host: true, invite_token: Some(token.into()), ..testing::in_room(1, "bob") }
+    }
+
+    fn copied(app: &mut testing::TestApp) -> String {
+        app.harness.get_by_role_and_label(Role::Button, "Copy invite link").click();
+        app.harness.step();
+        let commands = &app.harness.output().platform_output.commands;
+        commands
+            .iter()
+            .find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .expect("copied")
+    }
+
+    /// Host of a server running elsewhere: its invite link has the address joined at. So it
+    /// has with a server of one's own running besides.
+    #[test]
+    fn the_host_of_another_server_copies_its_invite_link() {
+        for own_server in [false, true] {
+            let mut config = testing::config();
+            config.nickname = "Jack".into();
+            let mut app = if own_server { hosting(config) } else { testing::app(config) };
+            let link = "sppys://watch.example.org:9000/HOST-TOKEN#PIN";
+            app.harness.state_mut().ui.address = link.into();
+            app.harness.run();
+            app.harness.get_by_role_and_label(Role::Button, "Connect").click();
+            app.harness.run();
+            app.show(as_host("INVITE"));
+            assert_eq!(copied(&mut app), "sppys://watch.example.org:9000/INVITE#PIN");
+        }
+    }
+
+    #[test]
+    fn a_guest_has_no_invite_link_to_copy() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob"));
+        assert!(app.harness.query_by_role_and_label(Role::Button, "Copy invite link").is_none());
+    }
+
+    /// The narrowest window, the longest nickname, a long address, the player closed.
+    #[test]
+    fn nothing_in_the_top_bar_overlaps() {
+        let mut config = testing::config();
+        config.nickname = "Bartholomew the Third of Notting".into();
+        config.host.public_address = Some("watch-party.tailnet-1234.example.net:8740".into());
+        let mut app = hosting(config);
+        let connections = [ConnState::Connected, ConnState::Reconnecting { attempt: 12 }];
+        for (connection, typed) in connections.iter().flat_map(|c| [(c, false), (c, true)]) {
+            for width in [640.0, 800.0, 980.0] {
+                app.harness.set_size(egui::vec2(width, 420.0));
+                app.harness.state_mut().ui.custom_host = typed.then(|| "not an address".into());
+                app.show(Snapshot { connection: connection.clone(), ..as_host("INVITE") });
+                let mut names = vec![
+                    "Bartholomew the Third of Notting".to_owned(),
+                    state_text(connection),
+                    "Open player".into(),
+                    "Stop hosting".into(),
+                    "Copy invite link".into(),
+                ];
+                names.extend(typed.then(|| "Cancel".into()));
+                let mut rects: Vec<_> =
+                    names.iter().map(|n| (n.clone(), app.harness.get_by_label(n).rect())).collect();
+                let hosting = app.harness.get_by_label_contains("Hosting on");
+                rects.push(("Hosting on".into(), hosting.rect()));
+                for (i, (name, rect)) in rects.iter().enumerate() {
+                    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, [width, 420.0].into());
+                    assert!(window.contains_rect(*rect), "{width}: {name} {rect:?}");
+                    for (other, r) in &rects[i + 1..] {
+                        let both = rect.intersect(*r);
+                        assert!(!both.is_positive(), "{width}: {name} {rect:?}, {other} {r:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A guest in a room with the longest name, who has the Stream/Preload switch as well.
+    #[test]
+    fn a_long_room_name_leaves_the_top_bar_in_order() {
+        let name = "a-room-with-the-longest-name-yes";
+        assert_eq!(name.len(), 32);
+        let mut config = testing::config();
+        config.nickname = "Bartholomew the Third of Notting".into();
+        let mut app = testing::app(config);
+        for connection in [ConnState::Connected, ConnState::Reconnecting { attempt: 12 }] {
+            for (width, player_open) in
+                [640.0, 800.0, 980.0].into_iter().flat_map(|w| [(w, false), (w, true)])
+            {
+                app.harness.set_size(egui::vec2(width, 420.0));
+                let mut snap = testing::in_room(1, "bob");
+                snap.room.as_mut().unwrap().room_id = sppy_proto::RoomId(name.into());
+                snap.connection = connection.clone();
+                snap.player_open = player_open;
+                app.show(snap);
+                let mut row = vec![
+                    "Bartholomew the Third of Notting".to_owned(),
+                    state_text(&connection),
+                    format!("room {name}"),
+                    "Stream".into(),
+                    "Preload".into(),
+                ];
+                row.extend((!player_open).then(|| "Open player".into()));
+                row.push("Disconnect".into());
+                let rects: Vec<_> =
+                    row.iter().map(|n| app.harness.get_by_label(n).rect()).collect();
+                for (i, pair) in rects.windows(2).enumerate() {
+                    let ok = pair[0].right() <= pair[1].left();
+                    assert!(ok, "{width}: {} {:?}, {} {:?}", row[i], pair[0], row[i + 1], pair[1]);
+                }
+                assert!(rects.last().unwrap().right() <= width);
+            }
+        }
     }
 }

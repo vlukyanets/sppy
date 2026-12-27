@@ -55,6 +55,7 @@ impl Downloader {
     }
 
     /// `backoff[i]` is the pause after failed attempt `i + 1`; its length is the attempt limit.
+    /// An attempt that got further than those before it starts the count again.
     pub fn with_backoff(
         client: reqwest::Client,
         backoff: Vec<Duration>,
@@ -170,11 +171,25 @@ async fn run_job(
     ev_tx: mpsc::UnboundedSender<DownloadEvent>,
 ) {
     let limit = backoff.len().max(1) as u32;
+    let on_disk = async || tokio::fs::metadata(part_path(&job.dest)).await.map_or(0, |m| m.len());
+    let mut furthest = on_disk().await;
+    // What was there before may be of a file replaced since, and be thrown away. Only once:
+    // one that never matches its fingerprint is thrown away each time, and must end.
+    let mut old_part = furthest > 0;
     let mut attempts = 0;
     loop {
         match download_once(&client, &job, &ev_tx).await {
             Ok(()) => break,
             Err(e) => {
+                // A long file over a poor connection may take many tries: only those in a
+                // row that got no further count.
+                let got_to = on_disk().await;
+                if got_to > furthest {
+                    furthest = got_to;
+                    attempts = 0;
+                } else if got_to < furthest && std::mem::take(&mut old_part) {
+                    furthest = got_to;
+                }
                 attempts += 1;
                 let line = format!("download of {} failed (attempt {attempts}): {e}", job.url);
                 tracing::warn!("{line}");
@@ -298,7 +313,14 @@ async fn download_once(
     let mut stream = resp.bytes_stream();
     let mut last = Instant::now();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                // What came so far is where the next try goes on from.
+                file.flush().await.map_err(|e| e.to_string())?;
+                return Err(Failure::Retry(e.to_string()));
+            }
+        };
         if bytes + chunk.len() as u64 > total {
             return Err(Failure::Final(format!(
                 "the server sends more than the {total} bytes it announced"

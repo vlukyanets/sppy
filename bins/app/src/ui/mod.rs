@@ -34,7 +34,13 @@ pub fn status_line(app: &mut SppyApp, ui: &mut egui::Ui, _snap: &Snapshot) {
             ui.label(egui::RichText::new(version_text()).small().color(theme::MUTED));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if let Some(err) = &app.ui.last_error {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
+                    // Cut to the room the button leaves (the whole text on hover).
+                    let room = (ui.available_width() - 28.0).max(0.0);
+                    let text = egui::RichText::new(err).color(ui.visuals().error_fg_color);
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(err);
+                    });
                     if theme::icon(ui, "✕", "Dismiss") {
                         app.ui.last_error = None;
                     }
@@ -260,5 +266,72 @@ mod tests {
             let h = waiting(check, reason, false, !alone, waited_for);
             assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 0, "{case}");
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use egui_kittest::kittest::Queryable;
+    use sppy_client_core::api::UiEvent;
+
+    use crate::testing;
+
+    /// yt-dlp's errors are long, and so is the one about a client.toml that cannot be read.
+    #[test]
+    fn a_long_error_leaves_its_dismiss_button_and_the_version_in_view() {
+        let mut app = testing::app(testing::config());
+        app.harness.set_size(egui::vec2(640.0, 420.0));
+        let error = "The player could not open the media: yt-dlp says a lot about it. ".repeat(5);
+        app.ends.events.send(UiEvent::Error(error.clone())).unwrap();
+        app.harness.run();
+        let text = app.harness.get_by_label(&error).rect();
+        let dismiss = app.harness.get_by_label("✕").rect();
+        let version = app.harness.get_by_label_contains("protocol v").rect();
+        assert!(text.right() <= dismiss.left(), "{text:?} {dismiss:?}");
+        assert!(dismiss.right() <= version.left(), "{dismiss:?} {version:?}");
+        app.harness.get_by_label("✕").click();
+        app.harness.run();
+        assert!(app.harness.query_by_label(&error).is_none());
+    }
+
+    /// It is about this try: the nickname and the server are not remembered.
+    #[test]
+    fn a_config_that_cannot_be_saved_is_told_when_joining_and_when_hosting() {
+        for button in ["Connect", "Become host"] {
+            let mut config = testing::config();
+            config.nickname = "Jack".into();
+            let mut app = testing::app(config);
+            // A folder in its place: nothing can be written there.
+            let file = app.harness.state().paths.config_file.clone();
+            let _ = std::fs::remove_file(&file);
+            std::fs::create_dir_all(file.join("in the way")).unwrap();
+            app.harness.state_mut().ui.address = "sppys://watch.example.org/T".into();
+            app.harness.state_mut().ui.nickname = "Bob".into();
+            app.harness.run();
+            app.harness.get_by_role_and_label(egui::accesskit::Role::Button, button).click();
+            app.harness.run();
+            if button == "Become host" {
+                app.wait_for("the host to join", |c| {
+                    matches!(c, sppy_client_core::api::UiCommand::BecomeHostConnect { .. })
+                        .then_some(())
+                });
+            }
+            assert!(app.harness.state().ui.last_error.is_some(), "{button}");
+        }
+    }
+
+    /// What went wrong in the last room is not about the next one.
+    #[test]
+    fn an_error_goes_with_the_next_try_to_join() {
+        let mut config = testing::config();
+        config.nickname = "Jack".into();
+        let mut app = testing::app(config);
+        app.ends.events.send(UiEvent::Error("The media is gone".into())).unwrap();
+        app.harness.state_mut().ui.address = "sppys://watch.example.org/T".into();
+        app.harness.run();
+        app.harness.get_by_label("The media is gone");
+        app.harness.get_by_label("Connect").click();
+        app.harness.run();
+        assert!(app.harness.query_by_label("The media is gone").is_none());
     }
 }

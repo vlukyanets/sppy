@@ -87,7 +87,8 @@ Run each instance with its own home so they do not share config and cache:
 9. B: switch to **Preload**, select another item → B's player pauses; progress bar in
    Participants
    (point at it: "Downloading: 45%", growing), then playback from the cache. Settings shows
-   the cache size; **Clear cache** keeps playlist files.
+   the cache size; **Clear cache** keeps playlist files. Cut B's network during a download
+   for a minute → it goes on where it was, and the item plays from the cache.
 10. A: while hosting, add a folder in Settings → My media folders and Save → it appears
    in B's Library without restarting. Rename that folder (same path) and Save → B's Library
    shows the new name at once, and an item from it already in the playlist still plays.
@@ -295,7 +296,9 @@ Windows, installed from the MSI (an older release, so that a newer one is out):
    now** says it is the latest). `%LOCALAPPDATA%\sppy\cache\update` holds the MSI and
    its log.
 5. Join a room first, then **Install and restart** → asked first; **Cancel** keeps you in
-   the room. Hosting, the question says the room stops for everyone.
+   the room. Hosting, the question says the room stops for everyone. Not in a room: click,
+   and join one during the download → asked then; after **Cancel** the next click installs
+   without downloading again.
 6. Join a server built from a newer protocol (e.g. a newer `sppy-server`) → "This server
    runs a newer sppy … Update this app to join." with **Check for updates**; click → the
    release with **Install and restart** under it, no banner at the top. The other way round
@@ -336,7 +339,8 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    `public_address = "<tailscale-name>"` set (`sppys://<tailscale-name>:8740/<invite>#<pin>`).
 3. Repeat steps 2–5 above in stream mode, then in preload mode.
 4. Connect with the host link instead of the invite link:
-   you are the host. Settings → *Server folders* lists the `[[media]]` folders. Without
+   you are the host. **Copy invite link** under the top bar gives a link with the server's
+   address, not the host's token, and others join with it. Settings → *Server folders* lists the `[[media]]` folders. Without
    `media_root` in `server.toml` it says to set one and offers no way to add. Set
    `media_root = "/srv/media"` and restart: the hint shows it. Share a folder inside it →
    it appears in everyone's Library and in `server.toml` (comments kept). Remove it
