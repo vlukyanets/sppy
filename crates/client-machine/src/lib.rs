@@ -201,7 +201,12 @@ impl ClientMachine {
         self.on_media_event(&ev);
         self.follow_event(&ev);
     }
-    pub(crate) fn player_command_failed(&mut self, cmd: &sppy_player_types::PlayerCmd) {
+    pub(crate) fn player_command_failed(
+        &mut self,
+        cmd: &sppy_player_types::PlayerCmd,
+        message: String,
+    ) {
+        self.load_refused(cmd, message);
         self.follow_command_failed(cmd);
     }
     pub(crate) fn on_denied(&mut self, req: sppy_proto::ReqId) {

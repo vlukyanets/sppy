@@ -7,9 +7,10 @@ use std::path::PathBuf;
 
 use sppy_client_machine::api::{DeliveryMode, UiCommand, UiEvent};
 use sppy_client_machine::io::{
-    ConnInput, DownloadInput, Effect, Input, Located, MachineSettings, Priority, Purpose,
+    ConnInput, DownloadInput, Effect, Input, Located, MachineSettings, PlayerInput, Priority,
+    Purpose,
 };
-use sppy_player_types::{Capabilities, PlayerEvent};
+use sppy_player_types::{Capabilities, PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use support::*;
 
@@ -492,4 +493,72 @@ fn an_item_added_while_i_was_away_is_prefetched() {
     let welcome = welcome(items, playback(Some(1), 0, 0, true));
     let back = h.conn(ConnInput::Connected { welcome, resumed: true });
     assert_eq!(asked_next(&back), [ItemId(2)]);
+}
+
+/// The player takes the command but not the file: no event says so, only the command fails.
+#[test]
+fn a_refused_load_is_told() {
+    let mut h = Harness::new();
+    start(&mut h, vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))]);
+    let load = |effects: &[Effect]| {
+        let mut cmds = player_cmds(effects).into_iter();
+        cmds.find(|c| matches!(c, PlayerCmd::Load { .. })).expect("a load")
+    };
+    let refused = |cmd| {
+        Input::Player(PlayerInput::CommandFailed { cmd, timed_out: false, message: "no".into() })
+    };
+    let first = load(&found(&mut h, 1, Purpose::Current, cached()));
+    h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
+    let other = Located { cached: Some("/cache/y".into()), ..Located::default() };
+    let second = load(&found(&mut h, 2, Purpose::Current, other));
+    h.input(refused(first));
+    let effects = h.later(10_000).input(Input::Tick);
+    assert_eq!(statuses(&effects), [], "that was the item before");
+    // A player that was only slow to answer may still open it.
+    let mut effects = h.input(refused(second));
+    effects.extend(h.later(4_000).input(Input::Tick));
+    assert_eq!(statuses(&effects), []);
+    let effects = h.later(2_000).input(Input::Tick);
+    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: "no".into() }]);
+    assert!(matches!(&emitted(&effects)[..], [UiEvent::Error(e)] if e.contains("no")));
+}
+
+#[test]
+fn an_item_opened_after_all_did_not_fail() {
+    let mut h = Harness::new();
+    start(&mut h, vec![file_item(1, Some(fp(1)))]);
+    let effects = found(&mut h, 1, Purpose::Current, cached());
+    let mut cmds = player_cmds(&effects).into_iter();
+    let cmd = cmds.find(|c| matches!(c, PlayerCmd::Load { .. })).expect("a load");
+    h.input(Input::Player(PlayerInput::CommandFailed {
+        cmd,
+        timed_out: false,
+        message: "VLC did not answer".into(),
+    }));
+    let mut effects = h.later(1_000).event(loaded());
+    effects.extend(h.later(10_000).input(Input::Tick));
+    assert_eq!(statuses(&effects), [ready()]);
+}
+
+/// The player still has the item before: it must not play on alone while the room is told
+/// that the next one failed.
+#[test]
+fn a_refused_load_stops_the_item_before() {
+    let mut h = Harness::new();
+    start(&mut h, vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))]);
+    found(&mut h, 1, Purpose::Current, cached());
+    h.event(loaded());
+    h.event(PlayerEvent::Pause(false));
+    h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
+    let other = Located { cached: Some("/cache/y".into()), ..Located::default() };
+    let effects = found(&mut h, 2, Purpose::Current, other);
+    let mut cmds = player_cmds(&effects).into_iter();
+    let cmd = cmds.find(|c| matches!(c, PlayerCmd::Load { .. })).expect("a load");
+    h.input(Input::Player(PlayerInput::CommandFailed {
+        cmd,
+        timed_out: false,
+        message: "no".into(),
+    }));
+    let effects = h.later(6_000).input(Input::Tick);
+    assert_eq!(player_cmds(&effects), [PlayerCmd::Pause]);
 }
