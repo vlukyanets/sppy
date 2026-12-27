@@ -813,3 +813,16 @@ fn a_chosen_file_that_does_not_open_gives_way() {
     assert_eq!(loads(&found(&mut h, 1, Located::default())), [(stream, vec![])]);
     assert_eq!(choose(&mut h), chosen, "chosen again, it is tried again");
 }
+
+/// Whoever switches is tired of waiting for the download.
+#[test]
+fn switching_to_stream_ends_the_download_of_the_current_item() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    assert_eq!(downloads(&found(&mut h, 1, Located::default())).len(), 1);
+    let effects = h.ui(UiCommand::SetMode(DeliveryMode::Stream));
+    assert_eq!(cancels(&effects), [file_id(&item)]);
+    let stream = MediaSource::Url(file_url(RELAY, &file_id(&item).0));
+    assert_eq!(loads(&found(&mut h, 1, Located::default())), [(stream, vec![])]);
+}

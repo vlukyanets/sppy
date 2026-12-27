@@ -664,6 +664,18 @@ impl ClientMachine {
         })
     }
 
+    /// The current item is not waited for any longer than its first bytes take.
+    pub(crate) fn stream_instead_of_downloading(&mut self) {
+        if let Some(c) = &self.items.current
+            && matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
+            && let Some(file_id) = c.file_id.clone()
+        {
+            let id = c.id;
+            self.out.push(Effect::CancelDownload(file_id));
+            self.resolve(id);
+        }
+    }
+
     fn start_download(&mut self, job: DownloadJob) {
         if self.loaded_item().is_none() {
             return;

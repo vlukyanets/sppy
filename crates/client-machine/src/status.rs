@@ -235,6 +235,9 @@ impl ClientMachine {
     pub(crate) fn set_mode(&mut self, mode: crate::api::DeliveryMode) {
         self.settings.mode = mode;
         self.local.mode = mode;
+        if mode == crate::api::DeliveryMode::Stream {
+            self.stream_instead_of_downloading();
+        }
         self.maybe_prefetch();
     }
 }
