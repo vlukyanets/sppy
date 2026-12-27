@@ -104,6 +104,52 @@ fn catch_up_off_neither_follows_nor_steers() {
     assert_eq!(room_requests(&h.event(PlayerEvent::Pause(true))), []);
 }
 
+/// In step, but the player runs a little faster to catch up.
+fn sped_up() -> Harness {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    let speed = speeds(&report(&mut h, 500, 600))[0];
+    h.event(PlayerEvent::Speed(speed));
+    h
+}
+
+/// Left alone in the middle of a correction, it would run at that speed for ever.
+#[test]
+fn left_alone_the_player_gets_the_speed_of_the_room_back_at_once() {
+    let mut h = sped_up();
+    assert_eq!(speeds(&h.ui(UiCommand::SetCatchUp(CatchUp::Off))), [1.0]);
+    // From then on its speed is the user's.
+    h.event(PlayerEvent::Speed(1.5));
+    assert_eq!(player_cmds(&report(&mut h, 500, 600)), []);
+}
+
+/// Not when the buffering is over: the user may have set a speed of their own by then.
+#[test]
+fn left_alone_while_buffering_the_player_keeps_the_speed_set_after_it() {
+    let mut h = sped_up();
+    h.event(PlayerEvent::Buffering(true));
+    assert_eq!(speeds(&h.ui(UiCommand::SetCatchUp(CatchUp::Off))), [1.0]);
+    h.event(PlayerEvent::Speed(1.5));
+    h.later(1_000).event(PlayerEvent::Buffering(false));
+    assert_eq!(player_cmds(&h.later(250).input(Input::Tick)), []);
+}
+
+/// Players keep their speed from one item to the next.
+#[test]
+fn left_alone_while_the_next_item_loads_the_player_gets_the_speed_of_the_room_back() {
+    let mut h = sped_up();
+    let items = vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))];
+    h.msg(ServerMsg::Playlist { items });
+    h.msg(ServerMsg::Playback(playback(Some(2), 0, h.now, false)));
+    h.input(Input::Located {
+        item_id: ItemId(2),
+        purpose: Purpose::Current,
+        found: Located { cached: Some("/cache/y".into()), ..Located::default() },
+        epoch: h.m.epoch(),
+    });
+    assert_eq!(speeds(&h.ui(UiCommand::SetCatchUp(CatchUp::Off))), [1.0]);
+}
+
 #[test]
 fn a_user_pause_goes_to_the_room_with_the_room_position() {
     let mut h = in_step_with(MachineSettings { offset_ms: 2_000, ..settings() });

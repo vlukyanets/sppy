@@ -103,6 +103,14 @@ impl DriftController {
         self.commanded_speed = None;
     }
 
+    /// The player is left alone from now on: in the middle of a correction it would run at
+    /// that speed for ever, so it gets the room's back.
+    pub fn leave_alone(&mut self, room_speed: f64) -> Option<Correction> {
+        self.catch_up = CatchUp::Off;
+        let speed = self.commanded_speed.take()?;
+        ((speed - room_speed).abs() > SPEED_EPS).then_some(Correction::SetSpeed(room_speed))
+    }
+
     pub fn set_catch_up(&mut self, catch_up: CatchUp) {
         self.catch_up = catch_up;
     }

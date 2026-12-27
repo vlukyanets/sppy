@@ -127,7 +127,7 @@ impl ClientMachine {
             }
             PlayerInput::CommandFailed { cmd, timed_out: false, message } => {
                 tracing::debug!("player command {cmd:?} failed: {message}");
-                self.player_command_failed(&cmd);
+                self.player_command_failed(&cmd, message);
             }
             PlayerInput::Gone { code } => {
                 if !self.player.is_open() {

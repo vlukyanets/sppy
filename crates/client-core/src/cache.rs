@@ -128,16 +128,26 @@ impl MediaCache {
         freed
     }
 
-    /// Delete everything except protected entries.
+    /// Delete everything except protected entries. What cannot be deleted (Windows: a player
+    /// has it open) does not keep the rest; the error is the first one met.
     pub fn clear(&self, protected: &HashSet<FileId>) -> io::Result<()> {
+        self.clear_with(protected, |f| std::fs::remove_file(f))
+    }
+
+    fn clear_with(
+        &self,
+        protected: &HashSet<FileId>,
+        remove: impl Fn(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut first_error = Ok(());
         for (id, entry) in self.entries() {
             if !protected.contains(&FileId(id)) {
                 for f in &entry.files {
-                    std::fs::remove_file(f)?;
+                    first_error = first_error.and(remove(f));
                 }
             }
         }
-        Ok(())
+        first_error
     }
 }
 
@@ -257,6 +267,32 @@ mod tests {
         assert!(!dir.path().join("a").exists());
         assert!(dir.path().join("b").exists());
         assert!(!dir.path().join("c.part").exists());
+    }
+
+    /// One file that cannot be deleted does not keep the others.
+    #[test]
+    fn clearing_goes_on_past_a_file_that_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c", "c.sub0.srt", "d"] {
+            put(dir.path(), name, 10, 0);
+        }
+        let c = MediaCache::new(dir.path().into(), u64::MAX);
+        for stuck in ["b", "c"] {
+            put(dir.path(), stuck, 10, 0);
+            let kept = c.clear_with(&ids(&["d"]), |f| {
+                if f.ends_with(stuck) {
+                    return Err(io::Error::other("in use"));
+                }
+                std::fs::remove_file(f)
+            });
+            assert_eq!(kept.unwrap_err().to_string(), "in use");
+            let mut left: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            assert_eq!(left, [stuck, "d"]);
+        }
     }
 
     #[test]

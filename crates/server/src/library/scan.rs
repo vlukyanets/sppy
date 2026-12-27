@@ -1,9 +1,10 @@
 //! Recursive scan of media folders.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use std::{fs, io};
 
 use sppy_common::config::MediaRoot;
 use sppy_common::media::{is_subtitle, is_video};
@@ -41,6 +42,8 @@ pub struct Library {
     files: Vec<LibraryFile>,
     index: HashMap<FileId, usize>,
     places: SharedPlaces,
+    /// What the scan could not see: it does not answer, or gives errors.
+    skipped: HashSet<PathBuf>,
 }
 
 /// First 16 hex chars of `blake3` keyed with `key` of `root_path + "\0" + relative_path`,
@@ -56,6 +59,27 @@ fn hidden(name: &str) -> bool {
     name.starts_with('.')
 }
 
+/// Whether an error says nothing of what is there, as those of a failing drive or a lost
+/// connection.
+fn may_pass(error: &io::Error) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+    match error.raw_os_error() {
+        // No such drive, server or share: `NotFound` to Rust.
+        Some(15 | 53 | 67) if cfg!(windows) => return true,
+        // Links that lead in a circle.
+        Some(40) if cfg!(target_os = "linux") => return false,
+        Some(62) if cfg!(target_os = "macos") => return false,
+        _ => {}
+    }
+    !matches!(error.kind(), NotFound | NotADirectory | PermissionDenied)
+}
+
+/// Whether the shared folder `path` cannot be seen now, but may be again: it is on a drive
+/// that fails or was pulled out. Nobody deletes a folder and goes on sharing it.
+pub fn is_out_of_reach(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound || may_pass(&e))
+}
+
 impl Library {
     /// [`Library::scan_links`] without the links that lead out of the shared folders.
     pub fn scan(key: &LibraryKey, roots: &[MediaRoot]) -> Library {
@@ -63,21 +87,76 @@ impl Library {
     }
 
     pub fn scan_links(key: &LibraryKey, roots: &[MediaRoot], links: OutsideLinks) -> Library {
-        let places = SharedPlaces::new(roots, links);
-        let mut lib = Library { roots: roots.to_vec(), places, ..Library::default() };
+        let mut lib = Library::empty(roots, links);
         for root in roots {
-            if !root.path.is_dir() {
-                tracing::warn!("media folder {} is not a directory, skipping", root.path.display());
-                continue;
-            }
-            let mut found = Vec::new();
-            let mut visited = std::collections::HashSet::new();
-            walk(key, root, &lib.places, &root.path, Path::new(""), 0, &mut visited, &mut found);
-            found.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-            lib.files.extend(found);
+            lib.add(Library::scan_root(key, root, roots, links, &|_| true, &|| {}));
         }
-        lib.index = lib.files.iter().enumerate().map(|(i, f)| (f.file_id.clone(), i)).collect();
         lib
+    }
+
+    /// The folders without their files, which [`Library::add`] brings.
+    pub fn empty(roots: &[MediaRoot], links: OutsideLinks) -> Library {
+        let places = SharedPlaces::new(roots, links);
+        Library { roots: roots.to_vec(), places, ..Library::default() }
+    }
+
+    /// Only the files of `root`; links in it may lead into the folders `among`. A folder or
+    /// link that `answers` says no to is not touched: whoever did would wait. Calls
+    /// `working` as long as it gets somewhere.
+    pub fn scan_root(
+        key: &LibraryKey,
+        root: &MediaRoot,
+        among: &[MediaRoot],
+        links: OutsideLinks,
+        answers: &dyn Fn(&Path) -> bool,
+        working: &dyn Fn(),
+    ) -> Library {
+        let places = SharedPlaces::new(among, links);
+        let mut lib = Library { roots: vec![root.clone()], ..Library::default() };
+        if !root.path.is_dir() {
+            tracing::warn!("media folder {} is not a directory, skipping", root.path.display());
+            lib.skipped.extend(is_out_of_reach(&root.path).then(|| root.path.clone()));
+            return lib;
+        }
+        let skipped = RefCell::default();
+        let walk = Walk { key, root, places: &places, answers, skipped: &skipped, working };
+        let mut visited = std::collections::HashSet::new();
+        walk.folder(&root.path, Path::new(""), 0, &mut visited, &mut lib.files);
+        lib.files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        lib.places = places;
+        lib.skipped = skipped.into_inner();
+        // Pulled out half way, a drive looks as if its files were deleted.
+        lib.skipped.extend(is_out_of_reach(&root.path).then(|| root.path.clone()));
+        lib.index_files();
+        lib
+    }
+
+    /// Take over the files of `found`.
+    pub fn add(&mut self, found: Library) {
+        self.files.extend(found.files);
+        self.skipped.extend(found.skipped);
+        self.index_files();
+    }
+
+    /// Take the files of `folders`, and those behind what was skipped, from `before`, the
+    /// library until now: this scan could not see them, or not all.
+    pub fn keep_files(&mut self, folders: &[PathBuf], before: &Library) {
+        let unseen = |f: &&LibraryFile| {
+            folders.contains(&f.root) || f.abs_path.ancestors().any(|p| self.skipped.contains(p))
+        };
+        let new = |f: &&LibraryFile| !self.index.contains_key(&f.file_id);
+        let kept: Vec<_> = before.files.iter().filter(unseen).filter(new).cloned().collect();
+        self.files.extend(kept);
+        self.index_files();
+    }
+
+    /// Whether the scan saw all there is in the folders it was given.
+    pub fn is_complete(&self) -> bool {
+        self.skipped.is_empty()
+    }
+
+    fn index_files(&mut self) {
+        self.index = self.files.iter().enumerate().map(|(i, f)| (f.file_id.clone(), i)).collect();
     }
 
     /// Before a scan of `roots` is done: leaves out the files of the folders no longer
@@ -88,7 +167,7 @@ impl Library {
             roots.iter().filter(|n| self.roots.iter().any(|r| r.path == n.path)).cloned().collect();
         let files = self.files.len();
         self.files.retain(|f| kept.iter().any(|r| r.path == f.root));
-        self.index = self.files.iter().enumerate().map(|(i, f)| (f.file_id.clone(), i)).collect();
+        self.index_files();
         let changed = kept != self.roots || files != self.files.len();
         self.places.keep(&kept);
         self.roots = kept;
@@ -130,18 +209,21 @@ impl Library {
     }
 
     /// Fill in fingerprints and durations, from the cache or by reading the files. Returns
-    /// how many files were read.
-    pub fn fill_metadata(&mut self, cache: &mut FingerprintCache) -> usize {
-        let mut read = 0;
+    /// how many files were read; `read` is told what each of them gave.
+    pub fn fill_metadata(
+        &mut self,
+        cache: &mut FingerprintCache,
+        read: &dyn Fn(FingerprintCache),
+    ) -> usize {
+        let mut count = 0;
         for f in self.files.iter_mut().filter(|f| f.fingerprint.is_none()) {
-            let mut touched = false;
             match cache.get(&f.abs_path, f.size, f.mtime) {
                 Some(fp) => f.fingerprint = Some(fp.clone()),
                 None => match sppy_common::media::fingerprint(&f.abs_path) {
                     Ok(fp) => {
                         cache.insert(&f.abs_path, f.size, f.mtime, fp.clone());
                         f.fingerprint = Some(fp);
-                        touched = true;
+                        read(cache.only(&f.abs_path));
                     }
                     Err(e) => {
                         tracing::warn!("cannot fingerprint {}: {e}", f.abs_path.display());
@@ -154,13 +236,13 @@ impl Library {
                 None => {
                     let d = sppy_common::duration::duration_ms(&f.abs_path);
                     cache.set_duration(&f.abs_path, d);
-                    touched = true;
+                    read(cache.only(&f.abs_path));
+                    count += 1;
                     d
                 }
             };
-            read += usize::from(touched);
         }
-        read
+        count
     }
 
     /// Folder tree per root: directories first, then files, by name (case-insensitive).
@@ -280,162 +362,226 @@ fn leads_out(places: &SharedPlaces, entry: &fs::DirEntry) -> bool {
     out
 }
 
-fn subtitle_files(places: &SharedPlaces, dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
-    rd.flatten()
-        .filter(|e| !hidden(&e.file_name().to_string_lossy()))
-        .filter(|e| e.path().is_file() && is_subtitle(&e.path()) && !leads_out(places, e))
-        .map(|e| e.path())
-        .collect()
-}
-
-/// Subtitles of a `Subs/` folder: loose files, and `Subs/<video name>/` folders.
-fn collect_subs_dir(places: &SharedPlaces, subs_dir: &Path, out: &mut Vec<SubCandidate>) {
-    for path in subtitle_files(places, subs_dir) {
-        let stem =
-            normalize_name(&stem_of(&path.file_name().unwrap_or_default().to_string_lossy()));
-        out.push(SubCandidate { path, stem, video: None });
+impl Walk<'_> {
+    fn subtitle_files(&self, dir: &Path) -> Vec<PathBuf> {
+        let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
+        rd.flatten()
+            .filter(|e| !hidden(&e.file_name().to_string_lossy()) && !self.is_silent(e))
+            .filter(|e| e.path().is_file())
+            .inspect(|_| (self.working)())
+            .filter(|e| is_subtitle(&e.path()) && !leads_out(self.places, e))
+            .map(|e| e.path())
+            .collect()
     }
-    let Ok(rd) = fs::read_dir(subs_dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if !p.is_dir() || leads_out(places, &e) {
-            continue;
-        }
-        let video = normalize_name(&e.file_name().to_string_lossy());
-        for path in subtitle_files(places, &p) {
+
+    /// Subtitles of a `Subs/` folder: loose files, and `Subs/<video name>/` folders.
+    fn collect_subs_dir(&self, subs_dir: &Path, out: &mut Vec<SubCandidate>) {
+        for path in self.subtitle_files(subs_dir) {
             let stem =
                 normalize_name(&stem_of(&path.file_name().unwrap_or_default().to_string_lossy()));
-            out.push(SubCandidate { path, stem, video: Some(video.clone()) });
+            out.push(SubCandidate { path, stem, video: None });
+        }
+        let Ok(rd) = fs::read_dir(subs_dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if self.is_silent(&e) || !p.is_dir() || leads_out(self.places, &e) {
+                continue;
+            }
+            let video = normalize_name(&e.file_name().to_string_lossy());
+            for path in self.subtitle_files(&p) {
+                let stem = normalize_name(&stem_of(
+                    &path.file_name().unwrap_or_default().to_string_lossy(),
+                ));
+                out.push(SubCandidate { path, stem, video: Some(video.clone()) });
+            }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk(
-    key: &LibraryKey,
-    root: &MediaRoot,
-    places: &SharedPlaces,
-    dir: &Path,
-    rel: &Path,
-    depth: usize,
-    visited: &mut std::collections::HashSet<PathBuf>,
-    out: &mut Vec<LibraryFile>,
-) {
-    // Symlinked directories may form loops: visit each real directory once.
-    if !visited.insert(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
-        return;
-    }
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            tracing::warn!("cannot read {}: {e}", dir.display());
-            return;
-        }
-    };
-    let mut videos = Vec::new();
-    let mut subs = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if hidden(&name) {
-            continue;
+/// A walk through the shared folder `root`.
+struct Walk<'a> {
+    key: &'a LibraryKey,
+    root: &'a MediaRoot,
+    places: &'a SharedPlaces,
+    answers: &'a dyn Fn(&Path) -> bool,
+    skipped: &'a RefCell<HashSet<PathBuf>>,
+    /// Called for every entry that could be read: a drive that only gives errors, each
+    /// after a while, gets nowhere.
+    working: &'a dyn Fn(),
+}
+
+impl Walk<'_> {
+    /// Whether the entry is, or links to, something on a drive that does not answer.
+    fn is_silent(&self, entry: &fs::DirEntry) -> bool {
+        // A file is where its folder is, and that has just been read.
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            return false;
         }
         let path = entry.path();
-        let Ok(meta) = fs::metadata(&path) else { continue };
-        if !(meta.is_dir() || is_video(&path) || is_subtitle(&path)) || leads_out(places, &entry) {
-            continue;
+        let silent = !(self.answers)(&path);
+        if silent {
+            self.skipped.borrow_mut().insert(path);
         }
-        if meta.is_dir() {
-            if SUBTITLE_DIRS.contains(&name.to_lowercase().as_str()) {
-                collect_subs_dir(places, &path, &mut subs);
-            }
-            if depth < MAX_DEPTH {
-                walk(key, root, places, &path, &rel.join(&name), depth + 1, visited, out);
-            }
-        } else if !meta.is_file() {
-            // A named pipe or a device: whoever opened it could wait for ever.
-        } else if is_video(&path) {
-            videos.push((name, path, meta));
-        } else if is_subtitle(&path) {
-            subs.push(SubCandidate { stem: normalize_name(&stem_of(&name)), path, video: None });
+        silent
+    }
+
+    /// What was at `path` may still be there, unless the error says otherwise.
+    fn failed(&self, path: &Path, error: &io::Error) {
+        if may_pass(error) {
+            self.skipped.borrow_mut().insert(path.to_owned());
         }
     }
-    subs.sort_by(|a, b| a.path.cmp(&b.path));
-    // VobSub: `X.sub` next to `X.idx` is the idx's data file, not a subtitle of its own.
-    let ext_is = |p: &Path, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
-    let idx_paths: Vec<PathBuf> =
-        subs.iter().filter(|c| ext_is(&c.path, "idx")).map(|c| c.path.clone()).collect();
-    let companion_of = |idx: &Path| {
-        subs.iter()
-            .find(|c| {
-                ext_is(&c.path, "sub")
-                    && c.path.parent() == idx.parent()
-                    && c.path.file_stem() == idx.file_stem()
-            })
-            .map(|c| c.path.clone())
-    };
-    let companions: HashMap<PathBuf, PathBuf> =
-        idx_paths.iter().filter_map(|i| companion_of(i).map(|c| (i.clone(), c))).collect();
-    let paired: std::collections::HashSet<PathBuf> = companions.values().cloned().collect();
-    subs.retain(|c| !paired.contains(&c.path));
-    let video_stems: Vec<String> =
-        videos.iter().map(|(name, _, _)| normalize_name(&stem_of(name))).collect();
-    // A subtitle belongs to the video whose normalized name it equals or starts with
-    // (followed by a separator); the longest such name wins, so `Movie.2019.srt` goes to
-    // `Movie.2019.mkv` rather than to `Movie.mkv` with label "2019". Copies of one film
-    // (`Movie.mkv` and `Movie.mp4`) all get it.
-    let mut per_video: Vec<Vec<(Option<String>, PathBuf)>> = vec![Vec::new(); videos.len()];
-    for sub in subs {
-        if let Some(target) = &sub.video {
-            let label = Some(sub.stem).filter(|s| !s.is_empty());
-            for (matched, _) in per_video.iter_mut().zip(&video_stems).filter(|(_, v)| *v == target)
+
+    fn folder(
+        &self,
+        dir: &Path,
+        rel: &Path,
+        depth: usize,
+        visited: &mut std::collections::HashSet<PathBuf>,
+        out: &mut Vec<LibraryFile>,
+    ) {
+        let Walk { key, root, places, .. } = *self;
+        // Symlinked directories may form loops: visit each real directory once.
+        if !visited.insert(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
+            return;
+        }
+        let entries = match fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!("cannot read {}: {e}", dir.display());
+                self.failed(dir, &e);
+                return;
+            }
+        };
+        let mut videos = Vec::new();
+        let mut subs = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    tracing::warn!("cannot read all of {}: {e}", dir.display());
+                    self.failed(dir, &e);
+                    break;
+                }
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if hidden(&name) {
+                continue;
+            }
+            let path = entry.path();
+            if self.is_silent(&entry) {
+                continue;
+            }
+            let meta = match fs::metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) => {
+                    self.failed(&path, &e);
+                    continue;
+                }
+            };
+            (self.working)();
+            if !(meta.is_dir() || is_video(&path) || is_subtitle(&path))
+                || leads_out(places, &entry)
             {
+                continue;
+            }
+            if meta.is_dir() {
+                if SUBTITLE_DIRS.contains(&name.to_lowercase().as_str()) {
+                    self.collect_subs_dir(&path, &mut subs);
+                }
+                if depth < MAX_DEPTH {
+                    self.folder(&path, &rel.join(&name), depth + 1, visited, out);
+                }
+            } else if !meta.is_file() {
+                // A named pipe or a device: whoever opened it could wait for ever.
+            } else if is_video(&path) {
+                videos.push((name, path, meta));
+            } else if is_subtitle(&path) {
+                subs.push(SubCandidate {
+                    stem: normalize_name(&stem_of(&name)),
+                    path,
+                    video: None,
+                });
+            }
+        }
+        subs.sort_by(|a, b| a.path.cmp(&b.path));
+        // VobSub: `X.sub` next to `X.idx` is the idx's data file, not a subtitle of its own.
+        let ext_is = |p: &Path, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+        let idx_paths: Vec<PathBuf> =
+            subs.iter().filter(|c| ext_is(&c.path, "idx")).map(|c| c.path.clone()).collect();
+        let companion_of = |idx: &Path| {
+            subs.iter()
+                .find(|c| {
+                    ext_is(&c.path, "sub")
+                        && c.path.parent() == idx.parent()
+                        && c.path.file_stem() == idx.file_stem()
+                })
+                .map(|c| c.path.clone())
+        };
+        let companions: HashMap<PathBuf, PathBuf> =
+            idx_paths.iter().filter_map(|i| companion_of(i).map(|c| (i.clone(), c))).collect();
+        let paired: std::collections::HashSet<PathBuf> = companions.values().cloned().collect();
+        subs.retain(|c| !paired.contains(&c.path));
+        let video_stems: Vec<String> =
+            videos.iter().map(|(name, _, _)| normalize_name(&stem_of(name))).collect();
+        // A subtitle belongs to the video whose normalized name it equals or starts with
+        // (followed by a separator); the longest such name wins, so `Movie.2019.srt` goes to
+        // `Movie.2019.mkv` rather than to `Movie.mkv` with label "2019". Copies of one film
+        // (`Movie.mkv` and `Movie.mp4`) all get it.
+        let mut per_video: Vec<Vec<(Option<String>, PathBuf)>> = vec![Vec::new(); videos.len()];
+        for sub in subs {
+            if let Some(target) = &sub.video {
+                let label = Some(sub.stem).filter(|s| !s.is_empty());
+                for (matched, _) in
+                    per_video.iter_mut().zip(&video_stems).filter(|(_, v)| *v == target)
+                {
+                    matched.push((label.clone(), sub.path.clone()));
+                }
+                continue;
+            }
+            let best = video_stems
+                .iter()
+                .filter(|v| {
+                    !v.is_empty() && (sub.stem == **v || sub.stem.starts_with(&format!("{v}.")))
+                })
+                .max_by_key(|v| v.len());
+            let Some(best) = best else { continue };
+            let label = sub.stem.get(best.len() + 1..).filter(|l| !l.is_empty()).map(str::to_owned);
+            for (matched, _) in per_video.iter_mut().zip(&video_stems).filter(|(_, v)| *v == best) {
                 matched.push((label.clone(), sub.path.clone()));
             }
-            continue;
         }
-        let best = video_stems
-            .iter()
-            .filter(|v| {
-                !v.is_empty() && (sub.stem == **v || sub.stem.starts_with(&format!("{v}.")))
-            })
-            .max_by_key(|v| v.len());
-        let Some(best) = best else { continue };
-        let label = sub.stem.get(best.len() + 1..).filter(|l| !l.is_empty()).map(str::to_owned);
-        for (matched, _) in per_video.iter_mut().zip(&video_stems).filter(|(_, v)| *v == best) {
-            matched.push((label.clone(), sub.path.clone()));
+        for ((name, path, meta), matched) in videos.into_iter().zip(per_video) {
+            let mut subtitle_companions = HashMap::new();
+            let subtitles: Vec<(Subtitle, PathBuf)> = matched
+                .into_iter()
+                .map(|(label, sub_path)| {
+                    let ext = sub_path
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    let index = subtitle_index(&root.path, &sub_path);
+                    if let Some(companion) = companions.get(&sub_path) {
+                        subtitle_companions.insert(index, companion.clone());
+                    }
+                    (Subtitle { index, label, ext }, sub_path)
+                })
+                .collect();
+            let rel_path = rel.join(&name);
+            out.push(LibraryFile {
+                file_id: file_id(key, &root.path, &rel_path),
+                root: root.path.clone(),
+                abs_path: path,
+                size: meta.len(),
+                mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                title: stem_of(&name),
+                subtitles,
+                subtitle_companions,
+                fingerprint: None,
+                duration_ms: None,
+                rel_path,
+            });
         }
-    }
-    for ((name, path, meta), matched) in videos.into_iter().zip(per_video) {
-        let mut subtitle_companions = HashMap::new();
-        let subtitles: Vec<(Subtitle, PathBuf)> = matched
-            .into_iter()
-            .map(|(label, sub_path)| {
-                let ext = sub_path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                let index = subtitle_index(&root.path, &sub_path);
-                if let Some(companion) = companions.get(&sub_path) {
-                    subtitle_companions.insert(index, companion.clone());
-                }
-                (Subtitle { index, label, ext }, sub_path)
-            })
-            .collect();
-        let rel_path = rel.join(&name);
-        out.push(LibraryFile {
-            file_id: file_id(key, &root.path, &rel_path),
-            root: root.path.clone(),
-            abs_path: path,
-            size: meta.len(),
-            mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            title: stem_of(&name),
-            subtitles,
-            subtitle_companions,
-            fingerprint: None,
-            duration_ms: None,
-            rel_path,
-        });
     }
 }
 
@@ -516,6 +662,21 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["Renamed"]);
         assert!(!lib.keep_roots(&[root("Renamed", &a)]), "nothing changed");
+    }
+
+    #[test]
+    fn only_some_errors_say_that_a_file_is_gone() {
+        use std::io::ErrorKind::*;
+        let passes = |kind: io::ErrorKind| may_pass(&kind.into());
+        assert!([NotFound, PermissionDenied, NotADirectory].into_iter().all(|k| !passes(k)));
+        // An I/O error and a lost connection, as Linux has them.
+        #[cfg(target_os = "linux")]
+        assert!([5, 107, 116].into_iter().all(|e| may_pass(&io::Error::from_raw_os_error(e))));
+        #[cfg(target_os = "linux")]
+        assert!(!may_pass(&io::Error::from_raw_os_error(40)), "a loop stays one");
+        #[cfg(windows)]
+        assert!([15, 53, 67].into_iter().all(|e| may_pass(&io::Error::from_raw_os_error(e))));
+        assert!([NotConnected, TimedOut, Other].into_iter().all(passes));
     }
 
     #[test]

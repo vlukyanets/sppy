@@ -16,6 +16,9 @@ use crate::media::{
     order_subtitles, stream_source, subtitle_url,
 };
 
+/// How long the player may still open an item after the command to failed.
+const REFUSED_GRACE_MS: u64 = 5_000;
+
 /// How far my player is with the current item.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Phase {
@@ -133,6 +136,10 @@ pub(crate) struct Current {
     /// The connection was lost since it was handed to the player: should the player lose it
     /// too, that is why, and it is opened once more.
     pub cut_off: bool,
+    /// What the player was last told to open for it.
+    load: Option<PlayerCmd>,
+    /// When the player refused that, and why.
+    refused: Option<(u64, String)>,
 }
 
 /// What is known per item of the server I am on.
@@ -317,6 +324,31 @@ impl ClientMachine {
         self.fail(message);
     }
 
+    /// No event tells of a command to open that failed. One that was only answered too late
+    /// may still have worked: the player gets [`REFUSED_GRACE_MS`] to show it.
+    pub(crate) fn load_refused(&mut self, cmd: &PlayerCmd, message: String) {
+        let now = self.now;
+        if let Some(c) = &mut self.items.current
+            && matches!(c.phase, Phase::Opening(_))
+            && c.load.as_ref() == Some(cmd)
+        {
+            c.refused = Some((now, message));
+        }
+    }
+
+    fn give_up_refused(&mut self) {
+        let now = self.now;
+        if let Some(c) = &mut self.items.current
+            && matches!(c.phase, Phase::Opening(_))
+            && let Some((_, message)) =
+                c.refused.take_if(|(at, _)| now.saturating_sub(*at) >= REFUSED_GRACE_MS)
+        {
+            // It may never have let go of the item before.
+            self.items.before_open |= !self.player.paused;
+            self.item_broke(message);
+        }
+    }
+
     pub(crate) fn items_on_playlist_changed(&mut self) {
         let ids: HashSet<ItemId> = self.conn.playlist.iter().map(|i| i.item_id).collect();
         self.items.overrides.retain(|id, _| ids.contains(id));
@@ -379,6 +411,8 @@ impl ClientMachine {
             subtitles,
             broken: false,
             cut_off: false,
+            load: None,
+            refused: None,
         });
         match &item.source {
             Source::File { file_id } if !file_id.is_well_formed() => {
@@ -625,7 +659,12 @@ impl ClientMachine {
         self.set_phase(Phase::Opening(Media::new(delivery, paused, speed)));
         self.on_load_issued();
         self.player_cmd(PlayerCmd::SetTrackLanguages(self.settings.languages.clone()));
-        self.player_cmd(PlayerCmd::Load { media, subtitles });
+        let cmd = PlayerCmd::Load { media, subtitles };
+        if let Some(c) = &mut self.items.current {
+            c.load = Some(cmd.clone());
+            c.refused = None;
+        }
+        self.player_cmd(cmd);
         // The next item's copy may be gone since it was last looked for.
         self.items.ahead.asked = None;
         self.maybe_prefetch();
@@ -782,6 +821,7 @@ impl ClientMachine {
 
     /// Gives up waiting for a fingerprint once the time is up.
     pub(crate) fn items_on_tick(&mut self) {
+        self.give_up_refused();
         if self
             .items
             .current

@@ -275,6 +275,21 @@ fn off_mode_leaves_the_player_alone() {
     assert!(c.update(5_000, &target(60_000), &obs(1_000, 1.3)).is_empty());
 }
 
+/// Left alone in the middle of a correction it plays at the room's speed, not a little faster.
+#[test]
+fn left_alone_the_player_gets_the_speed_of_the_room_back_once() {
+    for room_speed in [1.0, 1.5] {
+        let mut c = ctl();
+        let t = |pos| Target { room_speed, ..target(pos) };
+        let out = c.update(0, &t(10_000), &obs(9_700, room_speed));
+        assert!(speed_of(&out).is_some_and(|s| s > room_speed), "{out:?}");
+        assert_eq!(c.leave_alone(room_speed), Some(Correction::SetSpeed(room_speed)));
+        assert_eq!(c.leave_alone(room_speed), None);
+        // From then on its speed is the user's.
+        assert!(c.update(500, &t(10_500), &obs(9_970, 1.3)).is_empty());
+    }
+}
+
 /// The room stops for whoever is one to ten seconds behind.
 fn waited_for() -> DriftController {
     let mut c = ctl();

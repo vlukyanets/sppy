@@ -185,13 +185,25 @@ fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
     })
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// How long the program waits at its end for what still reads the disk.
+const LAST_READS: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn main() -> anyhow::Result<()> {
+    // Before there are other threads: one that logs just as the log is turned on could silence
+    // that line for good (see clippy.toml).
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
+    let runtime = tokio::runtime::Runtime::new().context("tokio runtime")?;
+    let result = runtime.block_on(run());
+    // Dropped, it would wait for as long as a disk does not answer. The state is saved.
+    runtime.shutdown_timeout(LAST_READS);
+    result
+}
+
+async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     // Needs no config or data: it says only what is inside this file.
     if matches!(cli.command, Some(Command::ShowLicenses)) {

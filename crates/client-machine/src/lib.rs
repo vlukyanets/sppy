@@ -156,7 +156,7 @@ impl ClientMachine {
             UiCommand::Seek(position_ms) => {
                 self.seek_room(position_ms);
             }
-            UiCommand::SetCatchUp(catch_up) => self.settings.catch_up = catch_up,
+            UiCommand::SetCatchUp(catch_up) => self.set_catch_up(catch_up),
             UiCommand::SetOffset(offset_ms) => self.settings.offset_ms = offset_ms,
             UiCommand::UndoSeek => self.undo_seek(),
             UiCommand::SetTrackLanguages(languages) => self.settings.languages = languages,
@@ -201,7 +201,12 @@ impl ClientMachine {
         self.on_media_event(&ev);
         self.follow_event(&ev);
     }
-    pub(crate) fn player_command_failed(&mut self, cmd: &sppy_player_types::PlayerCmd) {
+    pub(crate) fn player_command_failed(
+        &mut self,
+        cmd: &sppy_player_types::PlayerCmd,
+        message: String,
+    ) {
+        self.load_refused(cmd, message);
         self.follow_command_failed(cmd);
     }
     pub(crate) fn on_denied(&mut self, req: sppy_proto::ReqId) {

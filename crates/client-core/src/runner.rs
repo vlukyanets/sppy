@@ -328,7 +328,9 @@ impl<L: PlayerLauncher> Runner<L> {
                     (self.cache.clone(), self.give_back(), self.events_tx.clone());
                 tokio::task::spawn_blocking(move || {
                     if let Err(e) = cache.clear(&protected) {
-                        let _ = events.send(UiEvent::Error(format!("Cannot clear the cache: {e}")));
+                        let _ = events.send(UiEvent::Error(format!(
+                            "Not all of the cache could be cleared: {e}"
+                        )));
                     }
                     let _ = back.send(Input::CacheUsed { bytes: cache.used_bytes() });
                 });

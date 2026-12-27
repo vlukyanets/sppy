@@ -6,6 +6,7 @@ pub mod error;
 mod http;
 mod hub;
 pub mod library;
+mod looks;
 mod media;
 mod outbound;
 pub mod paths;
@@ -14,6 +15,7 @@ pub mod places;
 mod rate;
 pub mod room;
 pub mod rooms;
+mod scanner;
 pub mod tls;
 pub mod tokens;
 
@@ -32,6 +34,7 @@ pub use places::{MAX_MEMBERS, MAX_NEWCOMERS, MAX_NEWCOMERS_PER_ADDRESS};
 
 use crate::clock::ServerClock;
 use crate::hub::{Hub, HubInput};
+use crate::scanner::{Metadata, Scanner};
 
 const HTTP_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -141,10 +144,15 @@ pub async fn start_with(
         false => library::OutsideLinks::LeftOut,
     };
     let cache_dir = data_dir.clone();
+    let (hub_tx, hub_rx) = mpsc::unbounded_channel();
+    let back_tx = hub_tx.clone();
+    let scanner = Scanner::new(move || {
+        let _ = back_tx.send(HubInput::FolderBack);
+    });
+    let quick = scanner.clone();
     let scan = move || {
-        let mut library = library::Library::scan_links(&scan_key, &roots, links);
-        library.fill_known_metadata(&library::FingerprintCache::load(&cache_dir));
-        library
+        let mut cache = library::FingerprintCache::load(&cache_dir);
+        quick.scan(&scan_key, &roots, links, &mut cache, Metadata::Known).library
     };
     let library = tokio::task::spawn_blocking(scan)
         .await
@@ -155,7 +163,6 @@ pub async fn start_with(
     let media =
         Arc::new(media::SharedMedia { library: RwLock::new(library), ..Default::default() });
 
-    let (hub_tx, hub_rx) = mpsc::unbounded_channel();
     let mut hub = Hub::new(
         slots,
         clock,
@@ -175,6 +182,7 @@ pub async fn start_with(
             hash_delay_ms: config.hash_delay_ms,
             key: key.clone(),
         },
+        scanner,
         hub_tx.clone(),
     );
     hub.spawn_scan();

@@ -3,7 +3,7 @@
 //! `sppys://host[:port]/<token>[#<pin>]` → `wss://…/ws` + `https://…`; a bare
 //! `host[:port]` is the same without a token. Links are always encrypted.
 
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, Ipv6Addr, UdpSocket};
 
 use sppy_proto::DEFAULT_PORT;
 
@@ -31,6 +31,11 @@ pub enum LinkError {
 }
 
 pub fn parse_address(s: &str) -> Result<ServerAddress, LinkError> {
+    parse(s).map(|(address, _)| address)
+}
+
+/// The address, and whether it names its port.
+fn parse(s: &str) -> Result<(ServerAddress, bool), LinkError> {
     let err = || LinkError::Invalid(s.to_owned());
     let s = s.trim();
     if s.is_empty() || s.contains(char::is_whitespace) {
@@ -57,21 +62,25 @@ pub fn parse_address(s: &str) -> Result<ServerAddress, LinkError> {
     let (host, port) = if let Some(after) = authority.strip_prefix('[') {
         let (host, tail) = after.split_once(']').ok_or_else(err)?;
         let port = match tail {
-            "" => DEFAULT_PORT,
-            t => t.strip_prefix(':').ok_or_else(err)?.parse().map_err(|_| err())?,
+            "" => None,
+            t => Some(t.strip_prefix(':').ok_or_else(err)?.parse().map_err(|_| err())?),
         };
         (host.to_owned(), port)
+    } else if authority.parse::<Ipv6Addr>().is_ok() {
+        // Without brackets there is no telling a port from the last group: it is all address.
+        (authority.to_owned(), None)
     } else {
-        match authority.rsplit_once(':') {
-            Some((h, p)) => (h.to_owned(), p.parse().map_err(|_| err())?),
-            None => (authority.to_owned(), DEFAULT_PORT),
+        match authority.split_once(':') {
+            Some((h, p)) => (h.to_owned(), Some(p.parse().map_err(|_| err())?)),
+            None => (authority.to_owned(), None),
         }
     };
     // A pin is the server's TLS certificate, and it goes with the token it guards.
     if host.is_empty() || (pin.is_some() && token.is_none()) {
         return Err(err());
     }
-    Ok(ServerAddress { host, port, token, pin })
+    let named = port.is_some();
+    Ok((ServerAddress { host, port: port.unwrap_or(DEFAULT_PORT), token, pin }, named))
 }
 
 impl ServerAddress {
@@ -112,17 +121,9 @@ pub fn invite_link(
 ) -> String {
     let public = public_address.map(str::trim).filter(|s| !s.is_empty());
     let proxy = public.is_some_and(|p| p.starts_with("sppys://"));
-    let mut addr = match public.and_then(|p| parse_address(p).ok()) {
-        Some(mut a) => {
-            let explicit_port = public.is_some_and(|p| {
-                let authority = p.split("://").last().unwrap_or(p);
-                authority.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok())
-            });
-            if !explicit_port {
-                a.port = port;
-            }
-            a
-        }
+    let mut addr = match public.and_then(|p| parse(p).ok()) {
+        Some((address, true)) => address,
+        Some((address, false)) => ServerAddress { port, ..address },
         None => ServerAddress {
             host: fallback_ip.map_or_else(|| "127.0.0.1".to_owned(), |ip| ip.to_string()),
             port,
@@ -235,6 +236,9 @@ mod tests {
             "a b",
             "sppys://[::1/t",
             "sppys://h/t/extra",
+            // More than one colon and no IPv6 address.
+            "h:1:2",
+            "2001:db8::xyz",
             "sppys://h/t#",
             // A pin goes with the token it guards.
             "sppys://h#PIN",
@@ -260,6 +264,13 @@ mod invite_tests {
         for (public_address, port, this_machine, expected) in [
             (Some("box.ts.net:9000"), 8740, v4, "sppys://box.ts.net:9000/tok#PIN"),
             (Some("box.ts.net"), 8741, None, "sppys://box.ts.net:8741/tok#PIN"),
+            // Copied with a slash at the end.
+            (Some("box.ts.net:9000/"), 8740, None, "sppys://box.ts.net:9000/tok#PIN"),
+            (Some("sppys://proxy.example.org:443/"), 1, None, "sppys://proxy.example.org:443/tok"),
+            // IPv6 without brackets is all address, its last group no port.
+            (Some("2001:db8::5"), 8740, None, "sppys://[2001:db8::5]:8740/tok#PIN"),
+            (Some("[2001:db8::5]"), 8741, None, "sppys://[2001:db8::5]:8741/tok#PIN"),
+            (Some("[2001:db8::5]:9000"), 8740, None, "sppys://[2001:db8::5]:9000/tok#PIN"),
             // A proxy with a real certificate: no pin.
             (Some("sppys://proxy.example.org"), 8740, None, "sppys://proxy.example.org:8740/tok"),
             (Some("  "), 8741, None, "sppys://127.0.0.1:8741/tok#PIN"),

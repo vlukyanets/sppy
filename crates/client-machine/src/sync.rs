@@ -202,6 +202,19 @@ impl ClientMachine {
         }
     }
 
+    /// Left alone, the player gets the room's speed back at once, whatever it is doing: later
+    /// the speed may be one its user has set.
+    pub(crate) fn set_catch_up(&mut self, catch_up: CatchUp) {
+        self.settings.catch_up = catch_up;
+        if catch_up != CatchUp::Off || !self.player.is_open() {
+            return;
+        }
+        let room_speed = self.conn.playback.as_ref().map_or(1.0, |p| p.speed);
+        if let Some(c) = self.follow.controller.leave_alone(room_speed) {
+            self.apply_correction(c);
+        }
+    }
+
     /// The configured way of catching up, as far as the player can do it.
     fn catch_up(&self) -> CatchUp {
         match self.settings.catch_up {

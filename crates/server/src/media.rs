@@ -1,14 +1,13 @@
 //! State shared between the room hub and the HTTP media routes.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::RwLock;
 
-use sppy_common::config::MediaRoot;
 use sppy_proto::ParticipantId;
 use tokio::sync::watch;
 
-use crate::library::{FingerprintCache, Library, LibraryKey, OutsideLinks, SharedPlaces};
+use crate::library::{Library, SharedPlaces};
 
 /// A participant of one of the rooms: the room's index in the hub and their id there.
 type Who = (usize, ParticipantId);
@@ -70,23 +69,4 @@ impl SharedMedia {
         }?;
         Some((path, lib.shared_places().clone()))
     }
-}
-
-/// Full scan plus fingerprints (blocking; run in `spawn_blocking`).
-pub fn scan_with_fingerprints(
-    key: &LibraryKey,
-    roots: &[MediaRoot],
-    links: OutsideLinks,
-    data_dir: &Path,
-) -> Library {
-    let mut lib = Library::scan_links(key, roots, links);
-    let mut cache = FingerprintCache::load(data_dir);
-    let read = lib.fill_metadata(&mut cache);
-    let forgot = cache.forget_absent(lib.files().map(|f| f.abs_path.as_path()));
-    if (read > 0 || forgot)
-        && let Err(e) = cache.save(data_dir)
-    {
-        tracing::warn!("cannot save fingerprint cache: {e}");
-    }
-    lib
 }
