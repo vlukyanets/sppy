@@ -944,10 +944,17 @@ impl Hub {
         roots: Result<Vec<MediaRoot>, ErrorCode>,
     ) {
         let saved = roots.and_then(|roots| match &self.folders.config_file {
-            Some(file) => folders::save_media_to_file(file, &roots).map(|()| roots).map_err(|e| {
-                tracing::error!("cannot save {}: {e}", file.display());
-                ErrorCode::MediaFolder { problem: MediaFolderProblem::CannotSave }
-            }),
+            Some(file) => {
+                let changed = folders::change_media_in_file(file, &self.folders.roots, &roots);
+                changed.map(|()| roots).map_err(|e| {
+                    tracing::error!("cannot change the folders in {}: {e}", file.display());
+                    let problem = match e {
+                        folders::ChangeError::NameTaken => MediaFolderProblem::NameTaken,
+                        _ => MediaFolderProblem::CannotSave,
+                    };
+                    ErrorCode::MediaFolder { problem }
+                })
+            }
             None => Ok(roots),
         });
         match saved {

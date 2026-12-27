@@ -32,7 +32,8 @@ async fn setup_with(allow: bool, media_root: impl FnOnce(&Path) -> Option<PathBu
     std::fs::write(movies.join("Movie.mkv"), b"movie").unwrap();
     std::fs::write(series.join("Episode.mkv"), b"episode").unwrap();
     let config_file = dir.path().join("server.toml");
-    std::fs::write(&config_file, "# keep me\nstall_hold_secs = 7\n").unwrap();
+    let media = format!("[[media]]\nname = \"Movies\"\npath = {:?}\n", path_str(&movies));
+    std::fs::write(&config_file, format!("# keep me\nstall_hold_secs = 7\n{media}")).unwrap();
     let cfg = ServerConfig {
         media: vec![MediaRoot { name: "Movies".into(), path: movies.clone() }],
         allow_remote_media_changes: allow,
@@ -110,6 +111,43 @@ async fn host_adds_and_removes_folders_and_the_config_keeps_them() {
     h.recv_until(|m| library_roots(m).as_ref() == Some(&only)).await;
     let saved = ServerConfig::from_toml(&std::fs::read_to_string(&s.config_file).unwrap()).unwrap();
     assert_eq!(saved.media.len(), 1);
+    s.server.shutdown().await;
+}
+
+/// The owner may have written to the file since the server read it.
+#[tokio::test]
+async fn a_folder_change_keeps_the_folders_added_to_the_config_by_hand() {
+    let s = setup(true).await;
+    let toml = |name: &str, path: &str| format!("[[media]]\nname = {name:?}\npath = {path:?}\n");
+    let text = format!(
+        "stall_hold_secs = 7\n{}# not plugged in yet\n{}",
+        toml("Movies", &path_str(&s.movies)),
+        toml("Mine", "/by/hand")
+    );
+    std::fs::write(&s.config_file, text).unwrap();
+    let mut h = host(&s).await;
+    h.recv_until(is_folders).await;
+    let saved = || {
+        let text = std::fs::read_to_string(&s.config_file).unwrap();
+        assert!(text.contains("# not plugged in yet"), "{text}");
+        let media = ServerConfig::from_toml(&text).unwrap().media;
+        media.into_iter().map(|r| r.name).collect::<Vec<_>>()
+    };
+    let add = |name: &str| Action::AddMediaFolder {
+        path: path_str(&s.series),
+        name: Some(name.to_owned()),
+    };
+    h.send(ClientMsg::command(1, add("Mine"))).await;
+    let m = h.recv_until(|m| matches!(m, ServerMsg::Denied { .. })).await;
+    let problem = MediaFolderProblem::NameTaken;
+    let code = ErrorCode::MediaFolder { problem };
+    assert!(matches!(m, ServerMsg::Denied { code: c, .. } if c == code), "the name is in the file");
+    h.send(ClientMsg::command(2, add("Series"))).await;
+    h.recv_until(is_folders).await;
+    assert_eq!(saved(), ["Movies", "Mine", "Series"]);
+    h.send(ClientMsg::command(3, Action::RemoveMediaFolder { name: "Movies".into() })).await;
+    h.recv_until(is_folders).await;
+    assert_eq!(saved(), ["Mine", "Series"]);
     s.server.shutdown().await;
 }
 
