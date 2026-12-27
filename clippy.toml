@@ -1,0 +1,7 @@
+# `tracing` finds out once for each log line whether anyone listens, and may ask only the thread
+# that comes to it first. With a log for one thread, another could silence the line for good.
+disallowed-methods = [
+    { path = "tracing::subscriber::with_default", reason = "turn the log on for the whole program" },
+    { path = "tracing::subscriber::set_default", reason = "turn the log on for the whole program" },
+    { path = "tracing_subscriber::util::SubscriberInitExt::set_default", reason = "turn the log on for the whole program" },
+]

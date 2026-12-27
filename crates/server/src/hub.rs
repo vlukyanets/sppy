@@ -1164,6 +1164,7 @@ mod tests {
     /// The state is lost with the last save: that is told, also when the disk has been full
     /// for hours and the log said so back then.
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "no other test logs that line meanwhile")]
     async fn a_failed_last_save_is_told_again() {
         let _alone = failing_saves();
         #[derive(Clone, Default)]
