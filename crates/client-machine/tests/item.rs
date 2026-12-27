@@ -826,3 +826,15 @@ fn switching_to_stream_ends_the_download_of_the_current_item() {
     let stream = MediaSource::Url(file_url(RELAY, &file_id(&item).0));
     assert_eq!(loads(&found(&mut h, 1, Located::default())), [(stream, vec![])]);
 }
+
+/// Its fingerprint was waited for before the download already.
+#[test]
+fn switching_to_stream_does_not_wait_for_the_fingerprint_again() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, None)]);
+    let wait = settings().identify_wait_ms;
+    h.later(wait + 100).input(Input::Tick);
+    assert_eq!(downloads(&found(&mut h, 1, Located::default())).len(), 1);
+    let effects = h.ui(UiCommand::SetMode(DeliveryMode::Stream));
+    assert!(effects.iter().any(|e| matches!(e, Effect::Locate { .. })), "{effects:?}");
+}

@@ -244,11 +244,13 @@ fn the_player_is_left_alone_until_the_room_answers() {
     assert_eq!(seeks(&h.msg(ServerMsg::Playback(answer))), [30_000]);
 }
 
+/// The server is there, only this request came to nothing.
 #[test]
 fn an_unanswered_request_stops_holding_the_player_after_two_seconds() {
     let mut h = in_step();
     report(&mut h, 1_500, 0);
     h.event(PlayerEvent::Pause(true));
+    h.msg(ServerMsg::Room(room()));
     assert_eq!(player_cmds(&h.later(1_900).input(Input::Tick)), []);
     assert!(player_cmds(&h.later(200).input(Input::Tick)).contains(&PlayerCmd::Play));
 }
@@ -1118,4 +1120,61 @@ fn without_a_connection_the_player_plays_on_by_itself() {
     connection_lost(&mut h);
     let effects = report(&mut h, 500, 600);
     assert!(speeds(&effects).iter().any(|s| *s > 1.0), "{effects:?}");
+}
+
+/// A connection that dies without a word is noticed only after 10 s of silence.
+#[test]
+fn a_pause_holds_while_the_server_says_nothing() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    h.later(500).event(PlayerEvent::Pause(true));
+    assert_eq!(left_for(&mut h, 9), []);
+    connection_lost(&mut h);
+    assert!(!left_for(&mut h, 3).contains(&PlayerCmd::Play));
+}
+
+/// It would run at the speed it was catching up with until the connection is back.
+#[test]
+fn a_player_left_to_its_user_gets_the_speed_of_the_room_back() {
+    let mut h = sped_up();
+    connection_lost(&mut h);
+    assert_eq!(speeds(&h.event(PlayerEvent::Pause(true))), [1.0]);
+}
+
+/// Nobody has touched what is opened anew: it is taken to where the room should be.
+#[test]
+fn a_file_opened_without_a_connection_starts_where_the_room_is() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    connection_lost(&mut h);
+    h.later(500).event(PlayerEvent::Pause(true));
+    let path = std::path::PathBuf::from("/my/film.mkv");
+    h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(1), path: path.clone() });
+    let epoch = h.m.epoch();
+    h.input(Input::Fingerprinted { item_id: ItemId(1), path, result: Ok(fp(1)), epoch });
+    h.input(Input::Located {
+        item_id: ItemId(1),
+        purpose: Purpose::Current,
+        found: Located::default(),
+        epoch: h.m.epoch(),
+    });
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(7_200_000), title: None });
+    let cmds = left_for(&mut h, 5);
+    assert!(cmds.iter().any(|c| matches!(c, PlayerCmd::Seek(p) if *p > 1_000)), "{cmds:?}");
+}
+
+/// Alone in the room it would end the item, although the player is taken back at once.
+#[test]
+fn an_end_reached_without_a_connection_is_not_told_to_the_room() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    connection_lost(&mut h);
+    h.later(500).event(PlayerEvent::Seeked { position_ms: 7_199_000 });
+    h.event(PlayerEvent::Eof);
+    h.later(5_000);
+    let playback = playback(Some(1), 0, 1_000, false);
+    let welcome = welcome(vec![file_item(1, Some(fp(1)))], playback);
+    let effects = h.conn(ConnInput::Connected { welcome, resumed: true });
+    let ended = |e: &Effect| matches!(e, Effect::Send(ClientMsg::Report(r)) if r.player == PlayerReport::Ended);
+    assert!(!effects.iter().any(ended), "{effects:?}");
 }

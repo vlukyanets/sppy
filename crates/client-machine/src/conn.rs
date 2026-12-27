@@ -242,7 +242,10 @@ impl ClientMachine {
         }
         match ev {
             ConnInput::Connected { welcome, resumed } => self.on_welcome(welcome, resumed),
-            ConnInput::Message(msg) => self.on_server_msg(msg),
+            ConnInput::Message(msg) => {
+                self.follow_on_server_heard();
+                self.on_server_msg(msg);
+            }
             ConnInput::Disconnected { reason } => {
                 tracing::info!("disconnected: {reason}");
                 self.conn.state = ConnState::Reconnecting { attempt: 0, refused: None };

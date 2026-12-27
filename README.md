@@ -407,8 +407,8 @@ stateDiagram-v2
     Opening --> Following: the player opened it
     Preparing --> Unable: link refused or not allowed
     Opening --> Unable: the player could not open it
-    Opening --> Preparing: another item or my own file
-    Following --> Preparing: another item or my own file
+    Opening --> Preparing: another item, my own file, or a local copy did not open
+    Following --> Preparing: another item, my own file, or the local copy broke
     Following --> Unable: the player lost it
     Unable --> Preparing: another item, my own file or connected again
 ```

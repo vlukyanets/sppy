@@ -19,6 +19,9 @@ use crate::notice::{NO_PERMISSION, nickname, waiting_line};
 const ECHO_TIMEOUT_MS: u64 = 1000;
 /// After a user action, leave the player alone until the server answers (or this long).
 const AWAIT_REPLY_MS: u64 = 2000;
+/// The same while the server says nothing at all: the connection may be dead, which is
+/// noticed after 10 s, and then the player is its user's.
+const AWAIT_SILENT_MS: u64 = 15_000;
 /// A jump we did not cause gets this long to land before the player is corrected.
 const FOREIGN_JUMP_GRACE_MS: u64 = 1500;
 /// The drift goes to the room at most this often.
@@ -43,8 +46,10 @@ const NO_LENGTH_MS: u64 = 5000;
 pub(crate) struct Follow {
     echo: EchoFilter,
     controller: DriftController,
-    /// A request of mine the room has not answered yet, and until when it is waited for.
+    /// A request of mine the room has not answered yet, and when it was made.
     awaiting: Option<(ReqId, u64)>,
+    /// When the server last said something.
+    heard_ms: u64,
     /// When the room was last asked to seek ([`SEEK_EVERY_MS`]).
     last_seek_ms: Option<u64>,
     /// A seek that came sooner than that: sent on a later tick, unless replaced.
@@ -73,6 +78,7 @@ impl Follow {
             echo: EchoFilter::new(ECHO_TIMEOUT_MS),
             controller: DriftController::new(params.clone()),
             awaiting: None,
+            heard_ms: 0,
             last_seek_ms: None,
             held_seek: None,
             on_its_own: false,
@@ -137,6 +143,8 @@ impl ClientMachine {
 
     pub(crate) fn follow_on_load_issued(&mut self) {
         self.follow.echo.issued(self.now, PendingOp::Load);
+        // Its user has not touched what is opened now.
+        self.follow.on_its_own = false;
     }
 
     pub(crate) fn follow_on_item_left(&mut self) {
@@ -329,7 +337,7 @@ impl ClientMachine {
             UserAction::Seek { position_ms } => self.seek_room(room(position_ms)),
         };
         if let Some(req) = req {
-            self.follow.awaiting = Some((req, self.now + AWAIT_REPLY_MS));
+            self.follow.awaiting = Some((req, self.now));
         }
     }
 
@@ -341,6 +349,11 @@ impl ClientMachine {
         self.follow.playing_on = false;
         if !std::mem::replace(&mut self.follow.on_its_own, true) {
             self.osd("No connection: this moves only your player, until the room is back");
+            // In the middle of catching up it would keep that speed.
+            let room_speed = self.conn.playback.as_ref().map_or(1.0, |p| p.speed);
+            if let Some(c) = self.follow.controller.leave_alone(room_speed) {
+                self.apply_correction(c);
+            }
         }
     }
 
@@ -349,6 +362,10 @@ impl ClientMachine {
         if self.follow.awaiting.is_some() || self.follow.held_seek.is_some() {
             self.leave_to_its_user();
         }
+    }
+
+    pub(crate) fn follow_on_server_heard(&mut self) {
+        self.follow.heard_ms = self.now;
     }
 
     fn controls_room(&self) -> bool {
@@ -435,6 +452,10 @@ impl ClientMachine {
     pub(crate) fn follow_before_welcome(&mut self, room: &RoomState, resumed: bool) {
         if std::mem::take(&mut self.follow.on_its_own) {
             self.follow.controller.catch_up_now(self.now);
+            // Nor is an end its user went to one the room has come to.
+            if let Some(m) = self.media_mut() {
+                m.ended_before = true;
+            }
         }
         if resumed {
             self.follow_on_room(room);
@@ -560,9 +581,12 @@ impl ClientMachine {
         if let Some(position_ms) = self.follow.held_seek
             && let Some(req) = self.seek_room(position_ms)
         {
-            self.follow.awaiting = Some((req, now + AWAIT_REPLY_MS));
+            self.follow.awaiting = Some((req, now));
         }
-        if self.follow.awaiting.is_some_and(|(_, deadline)| now > deadline) {
+        let heard = self.follow.heard_ms;
+        if self.follow.awaiting.is_some_and(|(_, asked)| {
+            now > asked + if heard >= asked { AWAIT_REPLY_MS } else { AWAIT_SILENT_MS }
+        }) {
             self.follow.awaiting = None;
         }
         self.follow_room();

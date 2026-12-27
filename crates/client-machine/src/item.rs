@@ -502,6 +502,8 @@ impl ClientMachine {
         let have_files = self.local.indexed_files != Some(0);
         let since_ms = match previous.map(|p| &p.phase) {
             Some(Phase::Preparing(Step::Identifying { since_ms })) => *since_ms,
+            // That was waited for before the download.
+            Some(Phase::Preparing(Step::Downloading { .. })) => return None,
             _ => self.now,
         };
         let waited = self.now.saturating_sub(since_ms);
