@@ -245,11 +245,11 @@ impl ClientMachine {
             ConnInput::Message(msg) => self.on_server_msg(msg),
             ConnInput::Disconnected { reason } => {
                 tracing::info!("disconnected: {reason}");
-                self.conn.state = ConnState::Reconnecting { attempt: 0 };
+                self.conn.state = ConnState::Reconnecting { attempt: 0, refused: None };
                 self.osd("Connection lost");
                 self.follow_on_connection_lost();
             }
-            ConnInput::Reconnecting { attempt, reason } => {
+            ConnInput::Reconnecting { attempt, reason, refused } => {
                 tracing::debug!("reconnecting (attempt {attempt}): {reason}");
                 if reason.contains(crate::PIN_MISMATCH) && !self.conn.pin_warned {
                     self.conn.pin_warned = true;
@@ -259,7 +259,7 @@ impl ClientMachine {
                             .into(),
                     ));
                 }
-                self.conn.state = ConnState::Reconnecting { attempt };
+                self.conn.state = ConnState::Reconnecting { attempt, refused };
             }
             ConnInput::Rejected { code, message } => {
                 self.emit(UiEvent::Error(reject_text(&code, &message)));

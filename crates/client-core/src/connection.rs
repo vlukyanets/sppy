@@ -44,6 +44,8 @@ pub enum ConnEvent {
     Reconnecting {
         attempt: u32,
         reason: String,
+        /// The server answered, but does not let us in yet; `None`: it was not reached.
+        refused: Option<ErrorCode>,
     },
     /// The server refused us for good (bad token, version mismatch, …); the task stops.
     Rejected {
@@ -141,6 +143,8 @@ enum Outcome {
     RetryNow,
     Dropped(String),
     Failed(String),
+    /// Refused for now: it lets us in a little later.
+    Refused(ErrorCode, String),
 }
 
 struct Ctx {
@@ -173,7 +177,7 @@ impl Ctx {
                     Err(mpsc::error::TryRecvError::Disconnected) => return,
                 }
             }
-            let reason = match self.connect_once().await {
+            let (reason, refused) = match self.connect_once().await {
                 Outcome::UserQuit | Outcome::Final => return,
                 Outcome::RetryNow => continue,
                 Outcome::Dropped(reason) => {
@@ -182,12 +186,13 @@ impl Ctx {
                     {
                         return;
                     }
-                    reason
+                    (reason, None)
                 }
-                Outcome::Failed(reason) => reason,
+                Outcome::Failed(reason) => (reason, None),
+                Outcome::Refused(code, reason) => (reason, Some(code)),
             };
             attempt += 1;
-            if self.ev_tx.send(ConnEvent::Reconnecting { attempt, reason }).is_err() {
+            if self.ev_tx.send(ConnEvent::Reconnecting { attempt, reason, refused }).is_err() {
                 return;
             }
             let delay = BACKOFF_MS[(attempt as usize - 1).min(BACKOFF_MS.len() - 1)];
@@ -273,16 +278,15 @@ impl Ctx {
                 // nickname when its resume grace expires, so keep trying for a while.
                 let since = *self.nickname_taken_since.get_or_insert_with(Instant::now);
                 if since.elapsed() < NICKNAME_RETRY {
-                    return Outcome::Failed(message);
+                    return Outcome::Refused(ErrorCode::NicknameTaken, message);
                 }
                 let _ = self
                     .ev_tx
                     .send(ConnEvent::Rejected { code: ErrorCode::NicknameTaken, message });
                 return Outcome::Final;
             }
-            // It lets us in a little later.
             Some(ServerMsg::Reject { code: ErrorCode::TooManyRequests, message }) => {
-                return Outcome::Failed(message);
+                return Outcome::Refused(ErrorCode::TooManyRequests, message);
             }
             Some(ServerMsg::Reject { code, message }) => {
                 let _ = self.ev_tx.send(ConnEvent::Rejected { code, message });

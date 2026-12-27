@@ -3,6 +3,7 @@
 use sppy_client_core::api::{ConnState, Snapshot, UiCommand};
 use sppy_client_core::config::DeliveryMode;
 use sppy_client_core::netaddr;
+use sppy_proto::ErrorCode;
 
 use super::theme;
 use crate::app::SppyApp;
@@ -12,9 +13,13 @@ pub fn state_text(c: &ConnState) -> String {
         ConnState::Idle => "Not connected".into(),
         ConnState::Connecting => "Connecting…".into(),
         ConnState::Connected => "Connected".into(),
-        ConnState::Reconnecting { attempt } => {
-            format!("Server unavailable, reconnecting (attempt {attempt})")
-        }
+        ConnState::Reconnecting { attempt, refused } => match refused {
+            None => format!("Server unavailable, reconnecting (attempt {attempt})"),
+            Some(ErrorCode::NicknameTaken) => {
+                format!("This nickname is taken, trying again (attempt {attempt})")
+            }
+            Some(_) => format!("The server is busy, trying again (attempt {attempt})"),
+        },
         ConnState::Rejected(code) => sppy_client_core::notice::reject_text(code, ""),
     }
 }
@@ -462,7 +467,7 @@ mod tests {
         app.wait_for("the host to join", |c| {
             matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
         });
-        let connection = ConnState::Reconnecting { attempt: 1 };
+        let connection = ConnState::Reconnecting { attempt: 1, refused: None };
         app.show(Snapshot { connection, ..Snapshot::default() });
         assert!(app.harness.query_by_role_and_label(Role::Button, "Stop hosting").is_none());
         app.harness.get_by_role_and_label(Role::Button, "Disconnect").click();
@@ -530,7 +535,8 @@ mod tests {
         config.nickname = "Bartholomew the Third of Notting".into();
         config.host.public_address = Some("watch-party.tailnet-1234.example.net:8740".into());
         let mut app = hosting(config);
-        let connections = [ConnState::Connected, ConnState::Reconnecting { attempt: 12 }];
+        let connections =
+            [ConnState::Connected, ConnState::Reconnecting { attempt: 12, refused: None }];
         for (connection, typed) in connections.iter().flat_map(|c| [(c, false), (c, true)]) {
             for width in [640.0, 800.0, 980.0] {
                 app.harness.set_size(egui::vec2(width, 420.0));
@@ -560,6 +566,22 @@ mod tests {
         }
     }
 
+    /// "Server unavailable" would send one looking for a fault that is not there.
+    #[test]
+    fn a_server_that_does_not_let_in_yet_is_not_called_unavailable() {
+        let mut app = testing::app(testing::config());
+        for (refused, told) in [
+            (None, "Server unavailable"),
+            (Some(ErrorCode::NicknameTaken), "nickname is taken"),
+            (Some(ErrorCode::TooManyRequests), "server is busy"),
+        ] {
+            let connection = ConnState::Reconnecting { attempt: 3, refused };
+            app.show(Snapshot { connection, ..Snapshot::default() });
+            app.harness.get_by_label_contains(told);
+            app.harness.get_by_label_contains("attempt 3");
+        }
+    }
+
     /// A guest in a room with the longest name, who has the Stream/Preload switch as well.
     #[test]
     fn a_long_room_name_leaves_the_top_bar_in_order() {
@@ -568,7 +590,9 @@ mod tests {
         let mut config = testing::config();
         config.nickname = "Bartholomew the Third of Notting".into();
         let mut app = testing::app(config);
-        for connection in [ConnState::Connected, ConnState::Reconnecting { attempt: 12 }] {
+        for connection in
+            [ConnState::Connected, ConnState::Reconnecting { attempt: 12, refused: None }]
+        {
             for (width, player_open) in
                 [640.0, 800.0, 980.0].into_iter().flat_map(|w| [(w, false), (w, true)])
             {

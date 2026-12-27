@@ -227,8 +227,9 @@ async fn a_join_refused_for_too_many_is_tried_again() {
         loop {
             match next_event(&mut h).await {
                 ConnEvent::Connected { .. } => break,
-                ConnEvent::Reconnecting { reason, .. } => {
+                ConnEvent::Reconnecting { reason, refused: code, .. } => {
                     assert!(reason.contains("too many"), "{reason}");
+                    assert_eq!(code, Some(ErrorCode::TooManyRequests));
                     refused = true;
                 }
                 other => panic!("{other:?}"),
@@ -239,5 +240,26 @@ async fn a_join_refused_for_too_many_is_tried_again() {
         }
     }
     assert!(refused, "the limit was never reached");
+    server.shutdown().await;
+}
+
+/// Usually it is one's own place from before a crash, free again in a while.
+#[tokio::test]
+async fn a_nickname_in_use_is_tried_again_and_named_as_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let join = || {
+        let addr = pinned(server.local_addr, &server.cert_pin);
+        spawn_connection(addr, AuthToken::Invite(server.invite_token()), "ann".into())
+    };
+    let mut first = join();
+    assert!(matches!(next_event(&mut first).await, ConnEvent::Connected { .. }));
+    let mut second = join();
+    match next_event(&mut second).await {
+        ConnEvent::Reconnecting { attempt: 1, refused, .. } => {
+            assert_eq!(refused, Some(ErrorCode::NicknameTaken));
+        }
+        other => panic!("{other:?}"),
+    }
     server.shutdown().await;
 }

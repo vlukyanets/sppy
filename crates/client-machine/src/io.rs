@@ -83,6 +83,8 @@ pub enum ConnInput {
     Reconnecting {
         attempt: u32,
         reason: String,
+        /// The server answered, but does not let us in yet; `None`: it was not reached.
+        refused: Option<ErrorCode>,
     },
     /// The server refused us for good; the connection stops.
     Rejected {

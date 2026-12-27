@@ -130,6 +130,8 @@ pub enum ConnState {
     Connected,
     Reconnecting {
         attempt: u32,
+        /// The server answered, but does not let us in yet; `None`: it was not reached.
+        refused: Option<ErrorCode>,
     },
     Rejected(ErrorCode),
 }
