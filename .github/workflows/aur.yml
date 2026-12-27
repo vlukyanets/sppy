@@ -82,7 +82,7 @@ jobs:
       - name: Build and install
         run: |
           patch=$PWD/patches/$PKG.patch
-          [ -s "$patch" ] || { echo "$PKG is already at ${TAG#v}"; exit 0; }
+          [ -s "$patch" ] || { echo "nothing to change in $PKG"; exit 0; }
           useradd -m builder
           echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
           as_builder() { runuser -u builder -- env HOME=/home/builder "$@"; }
@@ -119,7 +119,7 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i $keys/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$keys/known_hosts -o StrictHostKeyChecking=yes"
           for pkg in sppy sppy-server; do
             patch=$PWD/patches/$pkg.patch
-            [ -s "$patch" ] || { echo "$pkg is already at ${TAG#v}"; continue; }
+            [ -s "$patch" ] || { echo "nothing to change in $pkg"; continue; }
             git clone -q "ssh://aur@aur.archlinux.org/$pkg.git" "$pkg"
             # Tried again after one of the two went through.
             if git -C "$pkg" apply --reverse --check "$patch" 2>/dev/null; then
@@ -130,7 +130,8 @@ jobs:
             # In the name of whoever made the last commit there.
             git -C "$pkg" config user.name "$(git -C "$pkg" log -1 --format=%an)"
             git -C "$pkg" config user.email "$(git -C "$pkg" log -1 --format=%ae)"
-            git -C "$pkg" commit -qam "$pkg ${TAG#v}"
+            version=${TAG#v}-$(sed -n 's/^pkgrel=//p' "$pkg/PKGBUILD")
+            git -C "$pkg" commit -qam "$pkg $version"
             git -C "$pkg" push -q origin HEAD:master
-            echo "$pkg ${TAG#v} pushed"
+            echo "$pkg $version pushed"
           done
