@@ -5,6 +5,9 @@ use sppy_client_core::api::UiCommand;
 use super::theme;
 use crate::app::{LogKind, SppyApp};
 
+/// The least the chat needs: its heading, a few lines and the input line.
+pub const MIN_HEIGHT: f32 = 190.0;
+
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         theme::section(ui, "Chat");
@@ -179,5 +182,28 @@ mod tests {
         field.type_text(&"a".repeat(MAX_CHAT_CHARS + 100));
         app.harness.run();
         assert_eq!(app.harness.state().ui.chat.chars().count(), MAX_CHAT_CHARS);
+    }
+
+    /// The host's side panel is the fullest; the narrowest window and the one it starts with.
+    #[test]
+    fn the_message_field_stays_in_view_however_many_are_here() {
+        for (size, people) in [([640.0, 420.0], 2), ([980.0, 640.0], 2), ([980.0, 640.0], 12)] {
+            let mut app = testing::app(testing::config());
+            app.harness.set_size(size.into());
+            let mut snap = Snapshot { is_host: true, ..testing::in_room(1, "bob") };
+            let room = snap.room.as_mut().unwrap();
+            for id in 3..=people {
+                let mut other = room.participants[0].clone();
+                other.id = ParticipantId(id);
+                other.nickname = format!("guest {id}");
+                room.participants.push(other);
+            }
+            app.show(snap);
+            app.harness.run();
+            let role = egui::accesskit::Role::TextInput;
+            let field = app.harness.get_by_role_and_label(role, "Message").rect();
+            let status = app.harness.get_by_label_contains("protocol v").rect();
+            assert!(field.bottom() <= status.top(), "{size:?}, {people}: {field:?} {status:?}");
+        }
     }
 }

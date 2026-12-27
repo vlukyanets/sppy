@@ -630,12 +630,18 @@ impl eframe::App for SppyApp {
             .min_size(240.0)
             .max_size(460.0)
             .show(ui, |ui| {
-                ui::theme::section(ui, "Participants");
-                ui::participants::show(self, ui, &snap);
-                if snap.is_host {
-                    ui.add_space(6.0);
-                    ui::host::show(self, ui, &snap);
-                }
+                // The chat keeps its place: what does not fit above it scrolls.
+                egui::ScrollArea::vertical()
+                    .max_height((ui.available_height() - ui::chat::MIN_HEIGHT).max(60.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui::theme::section(ui, "Participants");
+                        ui::participants::show(self, ui, &snap);
+                        if snap.is_host {
+                            ui.add_space(6.0);
+                            ui::host::show(self, ui, &snap);
+                        }
+                    });
                 ui.add_space(8.0);
                 ui::chat::show(self, ui);
             });
