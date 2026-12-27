@@ -182,6 +182,9 @@ pub enum ConfigError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("invalid config {path}: {source}")]
     Parse { path: PathBuf, source: toml::de::Error },
+    /// A path that is not Unicode, or a number past what TOML has.
+    #[error("cannot save {path}: {source}")]
+    Unsavable { path: PathBuf, source: toml::ser::Error },
 }
 
 impl ClientConfig {
@@ -329,9 +332,9 @@ impl ClientConfig {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
         // Only what differs from the defaults: changed defaults then reach existing users.
-        let mut table = toml::Table::try_from(self).expect("client config always serializes");
-        let defaults =
-            toml::Table::try_from(Self::default()).expect("client config always serializes");
+        let mut table = toml::Table::try_from(self)
+            .map_err(|source| ConfigError::Unsavable { path: path.to_owned(), source })?;
+        let defaults = toml::Table::try_from(Self::default()).expect("the defaults serialize");
         strip_defaults(&mut table, &defaults);
         let text = toml::to_string_pretty(&table).expect("a toml table always serializes");
         let tmp = path.with_extension("toml.tmp");
@@ -529,6 +532,19 @@ colour = "red"
         c.save(&file).unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "saved links may carry the host token");
+    }
+
+    /// Told, not a crash: a name that is not Unicode, a number past what TOML has.
+    #[test]
+    fn a_value_toml_cannot_hold_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("client.toml");
+        ClientConfig { nickname: "Jack".into(), ..ClientConfig::default() }.save(&file).unwrap();
+        let config = ClientConfig { cache_limit_gb: u64::MAX, ..ClientConfig::default() };
+        let error = config.save(&file).unwrap_err().to_string();
+        assert!(error.contains("client.toml"), "{error}");
+        let kept = ClientConfig::load_or_default(&file).unwrap();
+        assert_eq!(kept.nickname, "Jack", "the file stays as it was");
     }
 
     #[test]
