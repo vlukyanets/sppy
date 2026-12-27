@@ -20,6 +20,8 @@ pub struct Scanned {
     pub library: Library,
     /// The folders that did not answer or are not there: `library` has none of their files.
     pub silent: Vec<PathBuf>,
+    /// The folders with nothing at all in them.
+    pub empty: Vec<PathBuf>,
     /// All there is was seen, and read if that was asked for.
     pub complete: bool,
 }
@@ -164,7 +166,11 @@ impl Scanner {
         }
         let mut library = Library::empty(roots, links);
         let mut complete = silent.is_empty();
+        let mut empty = Vec::new();
         for (root, mut files) in found {
+            if files.is_empty_folder {
+                empty.push(root.path.clone());
+            }
             let done = match metadata {
                 Metadata::Known => Some(FilesRead::default()),
                 Metadata::Read(save) => self.read(root, files.clone(), cache, save),
@@ -177,7 +183,7 @@ impl Scanner {
                 self.answered(&root.path, Kind::Read);
             }
         }
-        Scanned { library, silent, complete }
+        Scanned { library, silent, empty, complete }
     }
 
     /// Read what the cache does not know of `files`; `None` if it did not come to the end.

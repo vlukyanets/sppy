@@ -44,6 +44,8 @@ pub struct Library {
     places: SharedPlaces,
     /// What the scan could not see: it does not answer, or gives errors.
     skipped: HashSet<PathBuf>,
+    /// From [`Library::scan_root`]: there is nothing in the folder, not even hidden files.
+    pub is_empty_folder: bool,
 }
 
 /// What came of reading files.
@@ -86,6 +88,11 @@ fn may_pass(error: &io::Error) -> bool {
 /// that fails or was pulled out. Nobody deletes a folder and goes on sharing it.
 pub fn is_out_of_reach(path: &Path) -> bool {
     fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound || may_pass(&e))
+}
+
+/// Whether the folder `path` could be read and has nothing in it.
+pub fn is_empty(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 impl Library {
@@ -135,6 +142,7 @@ impl Library {
         lib.skipped = skipped.into_inner();
         // Pulled out half way, a drive looks as if its files were deleted.
         lib.skipped.extend(is_out_of_reach(&root.path).then(|| root.path.clone()));
+        lib.is_empty_folder = lib.files.is_empty() && is_empty(&root.path);
         lib.index_files();
         lib
     }
