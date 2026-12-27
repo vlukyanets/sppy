@@ -121,7 +121,9 @@ connect to it: **Play**, **Always allow** or **Skip**. Only plain `http` and `ht
 opened.
 
 **Your player** pauses, and stays open, when you leave or are removed, when the playlist
-becomes empty, and while the next item is being downloaded.
+becomes empty, and while the next item is being downloaded. While the server cannot be reached
+it is yours alone: it plays on, and pause and seek work, until the room is back and it follows
+again.
 
 ## Headless server
 
@@ -167,7 +169,8 @@ sppy-server print-tokens --room movies   # also rotate-invite, rotate-host-token
 
 A running server takes these up at once; only `rotate-cert` needs a restart. New links do not
 disconnect those already in the room. Only the host of the main room, the one without a name,
-changes the shared folders. A room whose files cannot be read is named in the log and in
+changes the shared folders. A shared folder that is empty, such as one of a drive not mounted yet,
+is looked into every minute. A room whose files cannot be read is named in the log and in
 `room list`; the others open without it.
 
 ### As a service (systemd)
@@ -476,7 +479,8 @@ sequenceDiagram
 - **Preload**: the file is downloaded first, and the next item in advance. After repeated
   failures sppy falls back to streaming.
 - **My media folders**: a copy of the file found there, whatever its name, is played directly.
-  You can also choose one by hand (*My file…* on a playlist item).
+  You can also choose one by hand (*My file…* on a playlist item). If your player cannot open the
+  copy, the server's file is played.
 
 While you host, everything plays from your disk. Downloads go to `~/.cache/sppy/media`
 (`%LOCALAPPDATA%\sppy\cache\media` on Windows); their size limit and **Clear cache** are in

@@ -72,7 +72,9 @@ Run each instance with its own home so they do not share config and cache:
 6. Chat in both directions; messages and notices also appear as OSD in mpv. B leaves and
    joins another room → its chat has nothing of the first one. B connects to an address
    that does not answer (`sppys://192.0.2.1:8740/x`) → "Connecting…" with **Cancel**;
-   after 10 s "Server unavailable" with **Disconnect**, also while B hosts a room.
+   after 10 s "Server unavailable" with **Disconnect**, also while B hosts a room. Restart
+   sppy → the form offers the last server B was let into, not this address. Joining with
+   the nickname A has → "This nickname is taken, trying again", not "Server unavailable".
    B: add a link to an unknown site (e.g. a direct `.mp4` on some server) → B plays it,
    A sees "B added a link to …" with Play / Always allow / Skip; mpv shows a hint. Skip →
    the room plays on without A. Typing `https://youtube.com\@example.org/v` into the link
@@ -99,6 +101,7 @@ Run each instance with its own home so they do not share config and cache:
 11. B: Settings → My media folders → add a folder containing a renamed copy of a library
    file, Save → "Video files found" updates and that item plays from the local copy
    (Participants shows `local`). Copy another file there, press **Rescan** → it is found.
+   *My file…* on another item, choosing a file that is no video → the server's file plays.
    A (the host) has no Stream/Preload switch: library files play from disk (`local`).
 12. Long stall: throttle B (e.g. `--cache-secs=1` in extra args plus a slow link, or
     `tc qdisc add dev lo root netem rate 1mbit`) → after 10 s everyone waits for B and
@@ -110,7 +113,11 @@ Run each instance with its own home so they do not share config and cache:
     link from **Copy invite link** works.
 14. Play a library episode, seek close to its end, then close mpv in both windows
     (`q`): when the episode's time is up the playlist moves to the next one by itself.
-15. Close A's window → B shows "Server unavailable, reconnecting".
+15. While an item plays, close A's window → B shows "Server unavailable, reconnecting" and
+    its player plays on. Pause and seek in B's player → it stays as you left it. In B's window
+    the transport, **Add link** and **Shuffle** are off; Enter in the chat keeps the message.
+    A: **Become host** again → B is back by itself, its player follows the room, and Enter
+    sends the message.
 16. A: **Stop hosting** with B in the room → a confirmation; confirm → B shows "Server
     unavailable", A sees the join card with **Become host** again, and port 8740 is free
     (`ss -ltn | grep 8740` prints nothing). Become host again works.
@@ -353,7 +360,9 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    is read-only.
 5. In a shared folder: `ln -s /somewhere/else/film.mkv linked.mkv`, then rescan → it is
    not in the Library, and the server's log names the link and `allow_outside_links`. Set
-   that to `true` in `server.toml` and restart → it is there and plays.
+   that to `true` in `server.toml` and restart → it is there and plays. Share an empty
+   folder and put a film into it → it is in the Library within about a minute, without a
+   rescan.
 6. Set `motd = "Hello"` in `server.toml` and restart: everyone who joins sees *Hello* in
    the chat, also with *events* unticked; a dropped connection that comes back does not
    show it again.
