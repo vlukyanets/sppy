@@ -27,7 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The oldest supported runner: the binary then runs on older glibc too.
+          # The oldest supported runner: the binary then runs on older glibc too. Every
+          # Linux job uses the same one, so the checks run where the release is built.
           - os: ubuntu-22.04
             platform: linux-x86_64
           - os: windows-2025
@@ -201,7 +202,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

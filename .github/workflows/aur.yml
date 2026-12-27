@@ -34,7 +34,7 @@ env:
 jobs:
   # What is pushed in the end is made here, where no code of a dependency has run.
   update:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     container: archlinux:base-devel
     steps:
       - name: Tools
@@ -66,7 +66,7 @@ jobs:
       fail-fast: false
       matrix:
         pkg: [sppy, sppy-server]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     container: archlinux:base-devel
     env:
       PKG: ${{ matrix.pkg }}
@@ -95,7 +95,7 @@ jobs:
 
   publish:
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     environment: aur
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
