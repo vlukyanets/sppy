@@ -112,6 +112,10 @@ pub struct SppyApp {
     /// looks for updates nor installs them.
     pub updater: Option<crate::updater::Updater>,
     install_download: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    /// Whether leaving the room for the update was agreed to before the download.
+    install_confirmed: bool,
+    /// Downloaded, but a room was joined meanwhile: kept until installing it is agreed to.
+    install_ready: Option<std::path::PathBuf>,
 }
 
 impl SppyApp {
@@ -199,6 +203,8 @@ impl SppyApp {
             start_check_done: false,
             updater,
             install_download: None,
+            install_confirmed: false,
+            install_ready: None,
         }
     }
 
@@ -374,6 +380,11 @@ impl SppyApp {
             self.ui.confirm_install = true;
             return;
         }
+        if let Some(msi) = self.install_ready.take() {
+            self.start_installer(ctx, Ok(msi));
+            return;
+        }
+        self.install_confirmed = confirmed;
         let (tx, rx) = std::sync::mpsc::channel();
         let (dir, ctx) = (updater.dir.clone(), ctx.clone());
         self.rt.spawn(async move {
@@ -394,6 +405,24 @@ impl SppyApp {
             }
         };
         self.install_download = None;
+        if let Ok(msi) = &downloaded
+            && !self.install_confirmed
+            && self.in_a_room()
+        {
+            self.install_ready = Some(msi.clone());
+            self.ui.install = None;
+            self.ui.confirm_install = true;
+            return;
+        }
+        self.start_installer(ctx, downloaded);
+    }
+
+    /// Run the downloaded installer and close, or say why not.
+    fn start_installer(
+        &mut self,
+        ctx: &egui::Context,
+        downloaded: Result<std::path::PathBuf, String>,
+    ) {
         let started = downloaded.and_then(|msi| {
             let updater = self.updater.as_ref().ok_or("this install does not update itself")?;
             (updater.launch)(&msi).map_err(|e| format!("cannot start the installer: {e}"))?;
@@ -428,6 +457,7 @@ impl SppyApp {
                 }
                 self.update_check = None;
                 self.ui.update = Some(found);
+                self.install_ready = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.update_check = None,
