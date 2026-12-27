@@ -89,8 +89,10 @@ Run each instance with its own home so they do not share config and cache:
 9. B: switch to **Preload**, select another item → B's player pauses; progress bar in
    Participants
    (point at it: "Downloading: 45%", growing), then playback from the cache. Settings shows
-   the cache size; **Clear cache** keeps playlist files. Cut B's network during a download
-   for a minute → it goes on where it was, and the item plays from the cache.
+   the cache size; **Clear cache** keeps playlist files. With *Cache limit* at 1 GB and three
+   files of about 600 MB, only the current item and the next one stay once another is
+   downloaded. Cut B's network during a download for a minute → it goes on where it was, and
+   the item plays from the cache.
 10. A: while hosting, add a folder in Settings → My media folders and Save → it appears
    in B's Library without restarting. Rename that folder (same path) and Save → B's Library
    shows the new name at once, and an item from it already in the playlist still plays.

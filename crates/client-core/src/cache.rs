@@ -104,8 +104,9 @@ impl MediaCache {
         self.entries().values().map(|e| e.size).sum()
     }
 
-    /// Delete least recently used entries until under the limit. Returns bytes freed.
-    pub fn evict(&self, protected: &HashSet<FileId>) -> io::Result<u64> {
+    /// Delete least recently used entries until under the limit. Returns bytes freed. What
+    /// cannot be deleted (Windows: a player has it open) stays until the next time.
+    pub fn evict(&self, protected: &HashSet<FileId>) -> u64 {
         let entries = self.entries();
         let mut used: u64 = entries.values().map(|e| e.size).sum();
         let mut candidates: Vec<(&String, &Entry)> =
@@ -116,13 +117,15 @@ impl MediaCache {
             if used <= self.limit_bytes {
                 break;
             }
-            for f in &entry.files {
-                std::fs::remove_file(f)?;
+            let failed = entry.files.iter().find_map(|f| std::fs::remove_file(f).err());
+            if let Some(e) = failed {
+                tracing::warn!("cannot delete from the cache: {e}");
+                continue;
             }
             used -= entry.size;
             freed += entry.size;
         }
-        Ok(freed)
+        freed
     }
 
     /// Delete everything except protected entries.
@@ -179,12 +182,33 @@ mod tests {
         put(dir.path(), "new", 400, 100);
         let c = MediaCache::new(dir.path().into(), 1000);
         assert_eq!(c.used_bytes(), 1210);
-        let freed = c.evict(&ids(&[])).unwrap();
+        let freed = c.evict(&ids(&[]));
         assert_eq!(freed, 410);
         assert!(!dir.path().join("old").exists());
         assert!(!dir.path().join("old.sub0.srt").exists(), "subtitles go with their video");
         assert!(dir.path().join("mid").exists());
         assert_eq!(c.used_bytes(), 800);
+    }
+
+    /// Windows does not delete what a player still has open: the item before, mostly.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_does_not_keep_the_others() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "open", 600, 300);
+        put(dir.path(), "old", 600, 200);
+        put(dir.path(), "new", 600, 100);
+        let _open = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(dir.path().join("open"))
+            .unwrap();
+        let c = MediaCache::new(dir.path().into(), 1300);
+        c.evict(&ids(&[]));
+        assert!(dir.path().join("open").exists());
+        assert!(!dir.path().join("old").exists());
+        assert!(dir.path().join("new").exists());
     }
 
     #[test]
@@ -193,7 +217,7 @@ mod tests {
         put(dir.path(), "old", 600, 300);
         put(dir.path(), "new", 600, 100);
         let c = MediaCache::new(dir.path().into(), 500);
-        c.evict(&ids(&["old"])).unwrap();
+        c.evict(&ids(&["old"]));
         assert!(dir.path().join("old").exists());
         assert!(!dir.path().join("new").exists());
     }
@@ -205,7 +229,7 @@ mod tests {
         put(dir.path(), "bbbbbbbbbbbbbbbb", 700, 100);
         let c = MediaCache::new(dir.path().into(), 1000);
         assert_eq!(c.used_bytes(), 1400);
-        c.evict(&ids(&[])).unwrap();
+        c.evict(&ids(&[]));
         assert!(!dir.path().join("aaaaaaaaaaaaaaaa.part").exists());
         assert!(c.complete(&FileId("bbbbbbbbbbbbbbbb".into())).is_some());
     }
@@ -217,7 +241,7 @@ mod tests {
         put(dir.path(), "bbbbbbbbbbbbbbbb", 600, 100);
         let c = MediaCache::new(dir.path().into(), 700);
         c.touch(&FileId("aaaaaaaaaaaaaaaa".into()));
-        c.evict(&ids(&[])).unwrap();
+        c.evict(&ids(&[]));
         assert!(dir.path().join("aaaaaaaaaaaaaaaa").exists());
         assert!(!dir.path().join("bbbbbbbbbbbbbbbb").exists());
     }
@@ -252,7 +276,7 @@ mod tests {
     fn missing_dir_is_empty() {
         let c = MediaCache::new("/nonexistent/sppy-cache".into(), 1);
         assert_eq!(c.used_bytes(), 0);
-        assert_eq!(c.evict(&HashSet::new()).unwrap(), 0);
+        assert_eq!(c.evict(&HashSet::new()), 0);
     }
 
     #[test]

@@ -319,9 +319,7 @@ impl<L: PlayerLauncher> Runner<L> {
             Effect::EvictCache { protected } => {
                 let (cache, back) = (self.cache.clone(), self.give_back());
                 tokio::task::spawn_blocking(move || {
-                    if let Err(e) = cache.evict(&protected) {
-                        tracing::warn!("cache eviction failed: {e}");
-                    }
+                    cache.evict(&protected);
                     let _ = back.send(Input::CacheUsed { bytes: cache.used_bytes() });
                 });
             }

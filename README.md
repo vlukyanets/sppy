@@ -480,7 +480,8 @@ sequenceDiagram
 
 While you host, everything plays from your disk. Downloads go to `~/.cache/sppy/media`
 (`%LOCALAPPDATA%\sppy\cache\media` on Windows); their size limit and **Clear cache** are in
-Settings.
+Settings. Over the limit, the files not used for the longest go first; the current item and the
+next one always stay.
 
 ## Subtitles
 
