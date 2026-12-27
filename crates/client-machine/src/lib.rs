@@ -156,7 +156,7 @@ impl ClientMachine {
             UiCommand::Seek(position_ms) => {
                 self.seek_room(position_ms);
             }
-            UiCommand::SetCatchUp(catch_up) => self.settings.catch_up = catch_up,
+            UiCommand::SetCatchUp(catch_up) => self.set_catch_up(catch_up),
             UiCommand::SetOffset(offset_ms) => self.settings.offset_ms = offset_ms,
             UiCommand::UndoSeek => self.undo_seek(),
             UiCommand::SetTrackLanguages(languages) => self.settings.languages = languages,
