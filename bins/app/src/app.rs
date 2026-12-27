@@ -238,15 +238,17 @@ impl SppyApp {
     /// Join the server the form names.
     pub fn connect(&mut self) {
         let address = self.ui.address.trim().to_owned();
-        self.remember_server(&address);
         self.joining(sppy_common::link::parse_address(&address).ok());
+        self.remember_server(&address);
         let nickname = self.ui.nickname.trim().to_owned();
         self.send(UiCommand::Connect { address, nickname });
     }
 
-    /// Another try to join a room, at `server` or (`None`) the one running here.
+    /// Another try to join a room, at `server` or (`None`) the one running here. What went
+    /// wrong in the last one is not about it.
     fn joining(&mut self, server: Option<ServerAddress>) {
         self.joined = server;
+        self.ui.last_error = None;
     }
 
     /// Remember the nickname and server for next time.
@@ -306,6 +308,7 @@ impl SppyApp {
         if self.host.is_some() || self.host_starting.is_some() {
             return;
         }
+        self.ui.last_error = None;
         self.save_nickname();
         let (tx, rx) = std::sync::mpsc::channel();
         let (cfg, dir) = (self.config.host.clone(), self.paths.host_data_dir.clone());
@@ -492,7 +495,7 @@ impl SppyApp {
         match rx.try_recv() {
             Ok(Ok(handle)) => {
                 self.host_starting = None;
-                self.joining(None);
+                self.joined = None;
                 self.send(UiCommand::BecomeHostConnect {
                     listen: handle.local_addr,
                     host_token: handle.host_token.clone(),
