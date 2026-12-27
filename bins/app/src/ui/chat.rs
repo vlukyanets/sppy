@@ -27,22 +27,16 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
                     for e in app.ui.log.iter() {
                         match e.kind {
                             LogKind::Chat => {
-                                let text = e.display();
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
-                                    match text.split_once(": ") {
-                                        Some((nick, msg)) => {
-                                            ui.label(
-                                                egui::RichText::new(format!("{nick}  "))
-                                                    .strong()
-                                                    .color(theme::ACCENT),
-                                            );
-                                            ui.label(msg);
-                                        }
-                                        None => {
-                                            ui.label(text);
-                                        }
+                                    if let Some(nick) = &e.from {
+                                        ui.label(
+                                            egui::RichText::new(format!("{nick}  "))
+                                                .strong()
+                                                .color(theme::ACCENT),
+                                        );
                                     }
+                                    ui.label(&e.text);
                                 });
                             }
                             LogKind::Notice if app.ui.show_events => {
@@ -153,6 +147,23 @@ mod tests {
         app.ends.events.send(UiEvent::ChatHistory(said(&["one", "two", "three"]))).unwrap();
         app.ends.events.send(UiEvent::Chat(said(&["four"]).remove(0))).unwrap();
         app.show(testing::in_room(3, "bob"));
-        assert_eq!(log(&app), ["bob: one", "bob: two", "bob: three", "bob: four"]);
+        assert_eq!(log(&app), ["one", "two", "three", "four"]);
+    }
+
+    /// Who said it is told by the server, not read out of the line.
+    #[test]
+    fn a_nickname_does_not_put_words_into_anothers_mouth() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "Ann: I agree"));
+        let line = ChatMessage {
+            from: ParticipantId(2),
+            nickname: "Ann: I agree".into(),
+            text: "to stop here".into(),
+        };
+        app.ends.events.send(UiEvent::Chat(line)).unwrap();
+        app.harness.run();
+        app.harness.get_by_label("Ann: I agree  ");
+        app.harness.get_by_label("to stop here");
+        assert!(app.harness.query_by_label("Ann  ").is_none());
     }
 }

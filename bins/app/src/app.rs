@@ -12,7 +12,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
 
 use crate::log::EventLog;
-pub use crate::log::LogKind;
+pub use crate::log::{ChatLine, LogKind};
 use crate::ui;
 
 const LOG_LINES: usize = 300;
@@ -535,9 +535,9 @@ impl SppyApp {
     fn drain_events(&mut self) {
         loop {
             match self.events.try_recv() {
-                Ok(UiEvent::Chat(c)) => self.push_log(LogKind::Chat, chat_line(&c)),
+                Ok(UiEvent::Chat(c)) => self.ui.log.push_chat(chat_line(c)),
                 Ok(UiEvent::ChatHistory(h)) => {
-                    self.ui.log.add_history(h.iter().map(chat_line).collect());
+                    self.ui.log.add_history(h.into_iter().map(chat_line).collect());
                 }
                 Ok(UiEvent::Notice(t)) => self.push_log(LogKind::Notice, t),
                 Ok(UiEvent::Error(t)) => self.push_log(LogKind::Error, t),
@@ -561,8 +561,8 @@ impl SppyApp {
     }
 }
 
-fn chat_line(c: &sppy_proto::ChatMessage) -> String {
-    format!("{}: {}", c.nickname, c.text)
+fn chat_line(c: sppy_proto::ChatMessage) -> ChatLine {
+    ChatLine { from: c.nickname, text: c.text }
 }
 
 impl eframe::App for SppyApp {
