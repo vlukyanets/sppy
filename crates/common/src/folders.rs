@@ -97,19 +97,42 @@ pub fn change_media_in_toml(
     let mut doc: toml_edit::DocumentMut = text.parse()?;
     let mut tables = match doc.remove("media") {
         None => toml_edit::ArrayOfTables::new(),
+        Some(item) if item.as_array().is_some_and(|a| a.is_empty()) => {
+            toml_edit::ArrayOfTables::new()
+        }
         // Also from `media = [{ … }]`.
         Some(item) => item.into_array_of_tables().map_err(|_| ChangeError::NotFolders)?,
     };
-    let is = |t: &toml_edit::Table, r: &MediaRoot| {
-        t.get("path").and_then(|p| p.as_str()).is_some_and(|p| Path::new(p) == r.path)
+    let name = |t: &toml_edit::Table| t.get("name").and_then(|n| n.as_str()).map(str::to_owned);
+    // The table of a folder: with its name, or with one written there meanwhile, but not
+    // with that of another folder known at the same path.
+    let find = |tables: &toml_edit::ArrayOfTables, r: &MediaRoot| {
+        let at_path = |t: &toml_edit::Table| {
+            t.get("path").and_then(|p| p.as_str()).is_some_and(|p| Path::new(p) == r.path)
+        };
+        let known = |n: &str| before.iter().chain(after).any(|k| k.path == r.path && k.name == n);
+        tables.iter().position(|t| at_path(t) && name(t).as_ref() == Some(&r.name)).or_else(|| {
+            tables.iter().position(|t| at_path(t) && !name(t).is_some_and(|n| known(&n)))
+        })
     };
-    tables.retain(|t| !before.iter().any(|r| is(t, r)) || after.iter().any(|r| is(t, r)));
-    for r in after.iter().filter(|r| !before.contains(r)) {
-        let name = Some(r.name.as_str());
-        if tables.iter().any(|t| !is(t, r) && t.get("name").and_then(|n| n.as_str()) == name) {
+    let mut gone: Vec<&MediaRoot> = before.iter().filter(|r| !after.contains(r)).collect();
+    // One that goes while another name comes for its path is renamed.
+    let added: Vec<_> = after
+        .iter()
+        .filter(|r| !before.contains(r))
+        .map(|r| (gone.iter().position(|g| g.path == r.path).map(|i| gone.remove(i)), r))
+        .collect();
+    for r in gone {
+        if let Some(i) = find(&tables, r) {
+            tables.remove(i);
+        }
+    }
+    for (old, r) in added {
+        let there = find(&tables, old.unwrap_or(r));
+        let taken = |(i, t)| Some(i) != there && name(t).as_ref() == Some(&r.name);
+        if tables.iter().enumerate().any(taken) {
             return Err(ChangeError::NameTaken);
         }
-        let there = tables.iter().position(|t| is(t, r));
         match there.and_then(|i| tables.get_mut(i)) {
             Some(t) => t["name"] = toml_edit::value(r.name.as_str()),
             None => {
@@ -302,6 +325,29 @@ mod tests {
         let inline = "media = [{ name = \"Old\", path = \"/old\" }]\n";
         let new = change_media_in_toml(inline, &old, &[&old[..], &roots[..1]].concat()).unwrap();
         assert_eq!(ServerConfig::from_toml(&new).unwrap().media, [&old[..], &roots[..1]].concat());
+    }
+
+    #[test]
+    fn a_folder_is_added_to_an_empty_list() {
+        let m = [root("M", Path::new("/m"))];
+        let new = change_media_in_toml("media = []\n", &[], &m).unwrap();
+        assert_eq!(ServerConfig::from_toml(&new).unwrap().media, m);
+    }
+
+    /// Of a folder shared under two names, the one that was removed goes.
+    #[test]
+    fn two_names_of_one_folder_are_told_apart() {
+        let (a, b) = (root("A", Path::new("/x")), root("B", Path::new("/x")));
+        let change = |text: &str, before: &[MediaRoot], after: &[MediaRoot]| {
+            let new = change_media_in_toml(text, before, after).unwrap();
+            assert_eq!(ServerConfig::from_toml(&new).unwrap().media, after, "{new}");
+            new
+        };
+        let both = [a.clone(), b.clone()];
+        let text = change("", &[], &both);
+        change(&text, &both, &both[1..]);
+        let text = change(&text, &both, &both[..1]);
+        change(&text, &both[..1], &both);
     }
 
     #[test]
