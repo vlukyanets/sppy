@@ -219,3 +219,90 @@ async fn mpv_opens_a_server_url_without_ytdlp() {
         "{ev:?}"
     );
 }
+
+/// An HTTP server that answers nothing by itself: the test gets each request's connection.
+async fn requests() -> (u16, tokio::net::TcpListener) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    (listener.local_addr().unwrap().port(), listener)
+}
+
+async fn answer(mut request: tokio::net::TcpStream, status: &str, body: &str) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = request.read(&mut [0u8; 4096]).await;
+    let head =
+        format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let _ = request.write_all((head + body).as_bytes()).await;
+    let _ = request.shutdown().await;
+}
+
+/// What the player says of opening items, up to the item with this title.
+async fn openings_until(p: &mut MpvPlayer, title: &str) -> Vec<PlayerEvent> {
+    let mut seen = Vec::new();
+    loop {
+        let opening = |e: &PlayerEvent| {
+            matches!(e, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. })
+        };
+        let ev = wait_for(p, 10, opening).await;
+        let last = matches!(&ev, PlayerEvent::FileLoaded { title: Some(t), .. } if t == title);
+        seen.push(ev);
+        if last {
+            return seen;
+        }
+    }
+}
+
+/// An item that failed just before the next one was opened: its failure waits for a reason
+/// in mpv's log, and must not be told as the next one's.
+#[tokio::test]
+async fn a_late_failure_is_not_the_next_items() {
+    let Some(mut p) = launch().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = make_clip(dir.path(), 3) else { return };
+    let (port, server) = requests().await;
+    let url = format!("http://127.0.0.1:{port}/gone.mkv");
+    p.load(MediaSource::Url(url), vec![]).await.unwrap();
+    let (request, _) = server.accept().await.unwrap();
+    drop(server);
+    answer(request, "404 Not Found", "").await;
+    while p.get_property("idle-active").await.unwrap() != true {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    p.load(MediaSource::Path(clip), vec![]).await.unwrap();
+    let seen = openings_until(&mut p, "clip.mkv").await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+}
+
+/// The next item is opened while the subtitles of the one before are still being fetched:
+/// that one is not told as open any more, and its other subtitles do not go to the next.
+#[tokio::test]
+async fn slow_subtitles_do_not_reach_the_next_item() {
+    let Some(mut p) = launch().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = make_clip(dir.path(), 3) else { return };
+    let next = dir.path().join("next.mkv");
+    std::fs::copy(&clip, &next).unwrap();
+    let own = dir.path().join("own.srt");
+    let srt = "1\n00:00:00,000 --> 00:00:03,000\nhello\n";
+    std::fs::write(&own, srt).unwrap();
+    let (port, server) = requests().await;
+    let slow =
+        (0..3).map(|i| MediaSource::Url(format!("http://127.0.0.1:{port}/{i}.srt"))).collect();
+    p.load(MediaSource::Path(clip), slow).await.unwrap();
+    let (first, _) = server.accept().await.unwrap();
+    // The load is under way before the first subtitle is there.
+    let subtitles = vec![MediaSource::Path(own.clone())];
+    let (loaded, ()) =
+        tokio::join!(p.load(MediaSource::Path(next), subtitles), answer(first, "200 OK", srt));
+    loaded.unwrap();
+    tokio::spawn(async move {
+        while let Ok((request, _)) = server.accept().await {
+            answer(request, "200 OK", srt).await;
+        }
+    });
+    let seen = openings_until(&mut p, "next.mkv").await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let path = p.get_property("current-tracks/sub/external-filename").await.unwrap();
+    assert_eq!(path.as_str(), own.to_str());
+    let count = p.get_property("track-list/count").await.unwrap();
+    assert_eq!(count, 2, "video and its own subtitle");
+}
