@@ -1060,3 +1060,62 @@ fn a_guest_without_control_who_pauses_during_the_stop_plays_on() {
     assert!(seeks(&effects).is_empty());
     assert_eq!(statuses(&effects), []);
 }
+
+/// Seconds of ticks with a player that reports nothing new; the commands it gets.
+fn left_for(h: &mut Harness, seconds: u64) -> Vec<PlayerCmd> {
+    let mut cmds = Vec::new();
+    for _ in 0..seconds * 4 {
+        cmds.extend(player_cmds(&h.later(250).input(Input::Tick)));
+    }
+    cmds
+}
+
+fn connection_lost(h: &mut Harness) -> Vec<Effect> {
+    h.conn(ConnInput::Disconnected { reason: "reset".into() })
+}
+
+/// The room cannot be asked, and what is known of it gets old: the player is its user's.
+#[test]
+fn without_a_connection_the_player_does_what_its_user_says() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    connection_lost(&mut h);
+    let effects = h.later(500).event(PlayerEvent::Pause(true));
+    assert_eq!(room_requests(&effects), []);
+    let told = |e: &PlayerCmd| matches!(e, PlayerCmd::Osd { text, .. } if text.contains("only"));
+    assert!(player_cmds(&effects).iter().any(told), "{effects:?}");
+    assert_eq!(left_for(&mut h, 10), []);
+    h.event(PlayerEvent::Seeked { position_ms: 300_000 });
+    h.event(PlayerEvent::Pause(false));
+    assert_eq!(left_for(&mut h, 10), []);
+
+    h.event(PlayerEvent::Pause(true));
+    let playback = playback(Some(1), 0, 1_000, false);
+    let welcome = welcome(vec![file_item(1, Some(fp(1)))], playback);
+    h.conn(ConnInput::Connected { welcome, resumed: true });
+    let cmds = left_for(&mut h, 1);
+    assert!(cmds.contains(&PlayerCmd::Play), "with the room again: {cmds:?}");
+    assert!(cmds.iter().any(|c| matches!(c, PlayerCmd::Seek(p) if *p < 60_000)), "{cmds:?}");
+}
+
+/// The connection was dead already, only nobody knew yet.
+#[test]
+fn a_pause_the_room_never_answered_holds_when_the_connection_is_lost() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    let effects = h.later(500).event(PlayerEvent::Pause(true));
+    assert_eq!(room_requests(&effects).len(), 1);
+    h.later(1_000);
+    connection_lost(&mut h);
+    assert_eq!(left_for(&mut h, 10), []);
+}
+
+/// Nobody has touched it: it plays on where the room should be.
+#[test]
+fn without_a_connection_the_player_plays_on_by_itself() {
+    let mut h = in_step();
+    report(&mut h, 1_500, 0);
+    connection_lost(&mut h);
+    let effects = report(&mut h, 500, 600);
+    assert!(speeds(&effects).iter().any(|s| *s > 1.0), "{effects:?}");
+}

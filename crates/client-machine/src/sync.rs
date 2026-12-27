@@ -12,7 +12,7 @@ use sppy_sync::{
 };
 
 use crate::ClientMachine;
-use crate::api::{UiEvent, UndoSeek};
+use crate::api::{ConnState, UiEvent, UndoSeek};
 use crate::item::Media;
 use crate::notice::{NO_PERMISSION, nickname, waiting_line};
 
@@ -49,6 +49,9 @@ pub(crate) struct Follow {
     last_seek_ms: Option<u64>,
     /// A seek that came sooner than that: sent on a later tick, unless replaced.
     held_seek: Option<u64>,
+    /// The connection is lost and the user has taken the player: it follows the room again
+    /// once there is one.
+    on_its_own: bool,
     /// When I was last told that I do not control the room ([`SAY_WHY_EVERY_MS`]).
     said_why_ms: Option<u64>,
     pub undo: Option<UndoSeek>,
@@ -72,6 +75,7 @@ impl Follow {
             awaiting: None,
             last_seek_ms: None,
             held_seek: None,
+            on_its_own: false,
             said_why_ms: None,
             undo: None,
             undo_since: 0,
@@ -284,6 +288,10 @@ impl ClientMachine {
             m.drift_ms = None;
             m.drift_at_ms = now;
         }
+        if matches!(self.conn.state, ConnState::Reconnecting { .. }) {
+            self.leave_to_its_user();
+            return;
+        }
         // The server would refuse it, a round trip later: back to where the room is now.
         if !self.controls_room() {
             self.say_why_not();
@@ -322,6 +330,24 @@ impl ClientMachine {
         };
         if let Some(req) = req {
             self.follow.awaiting = Some((req, self.now + AWAIT_REPLY_MS));
+        }
+    }
+
+    /// No server to ask, and what is known of the room gets old: taken after it, the player
+    /// would undo again and again what its user does.
+    fn leave_to_its_user(&mut self) {
+        self.follow.awaiting = None;
+        self.follow.held_seek = None;
+        self.follow.playing_on = false;
+        if !std::mem::replace(&mut self.follow.on_its_own, true) {
+            self.osd("No connection: this moves only your player, until the room is back");
+        }
+    }
+
+    /// An action of the user's still on its way to the room will not get there.
+    pub(crate) fn follow_on_connection_lost(&mut self) {
+        if self.follow.awaiting.is_some() || self.follow.held_seek.is_some() {
+            self.leave_to_its_user();
         }
     }
 
@@ -407,6 +433,9 @@ impl ClientMachine {
     /// What was said while my connection was down is only in the Welcome. For a newcomer,
     /// participants may be numbered anew.
     pub(crate) fn follow_before_welcome(&mut self, room: &RoomState, resumed: bool) {
+        if std::mem::take(&mut self.follow.on_its_own) {
+            self.follow.controller.catch_up_now(self.now);
+        }
         if resumed {
             self.follow_on_room(room);
         } else {
@@ -544,6 +573,7 @@ impl ClientMachine {
     pub(crate) fn follow_room(&mut self) {
         let now = self.now;
         if self.follow.awaiting.is_some()
+            || self.follow.on_its_own
             // The player is where the user took it, not yet where the room is.
             || self.follow.held_seek.is_some()
             || !self.player.is_open()
@@ -665,6 +695,7 @@ impl ClientMachine {
         self.forget_the_stop();
         self.follow.awaiting = None;
         self.follow.held_seek = None;
+        self.follow.on_its_own = false;
         self.follow.last_seek_ms = None;
     }
 }

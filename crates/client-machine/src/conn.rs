@@ -247,6 +247,7 @@ impl ClientMachine {
                 tracing::info!("disconnected: {reason}");
                 self.conn.state = ConnState::Reconnecting { attempt: 0 };
                 self.osd("Connection lost");
+                self.follow_on_connection_lost();
             }
             ConnInput::Reconnecting { attempt, reason } => {
                 tracing::debug!("reconnecting (attempt {attempt}): {reason}");
