@@ -2,9 +2,9 @@
 //! out after a while, and the others are scanned all the same.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sppy_common::config::MediaRoot;
@@ -99,52 +99,60 @@ impl Scanner {
         cache.merge(std::mem::take(&mut *self.read.lock().expect("read")));
         // One path may be shared under several names.
         let mut paths = HashSet::new();
-        let mut folders: Vec<&MediaRoot> =
+        let folders: Vec<&MediaRoot> =
             roots.iter().filter(|r| paths.insert(r.path.as_path())).collect();
+        let ways = Ways { scanner: self.clone(), known: Arc::default() };
         let mut silent: Vec<PathBuf> = Vec::new();
+        let mut answering = Vec::new();
         // All at once: several that do not answer take no longer than one.
         std::thread::scope(|s| {
-            let look = |path| {
-                self.ask(
-                    path,
-                    Kind::Look,
-                    1,
-                    |path, _: &dyn Fn(())| !is_out_of_reach(path),
-                    |()| {},
-                )
+            let look = |path: &Path| {
+                let real = ways.end(path, &|| {});
+                let there = |path: &Path, _: &dyn Fn(())| !is_out_of_reach(path);
+                let there =
+                    real.is_some() && self.ask(path, Kind::Look, 1, there, |()| {}) == Some(true);
+                (real, there)
             };
             let asked: Vec<_> =
-                folders.iter().map(|r| (&r.path, s.spawn(move || look(&r.path)))).collect();
-            for (path, answer) in asked {
-                if !answer.join().is_ok_and(|a| a == Some(true)) {
-                    silent.push(path.clone());
+                folders.iter().map(|r| (*r, s.spawn(move || look(&r.path)))).collect();
+            for (root, answer) in asked {
+                match answer.join() {
+                    Ok((Some(real), true)) => answering.push((root, real)),
+                    Ok((real, _)) => {
+                        ways.avoid(&root.path, real.as_deref());
+                        silent.push(root.path.clone());
+                    }
+                    Err(_) => silent.push(root.path.clone()),
                 }
             }
         });
-        folders.retain(|r| !silent.contains(&r.path));
-        let ways = Ways { scanner: self.clone(), known: Arc::default() };
-        silent.iter().for_each(|path| ways.avoid(path));
-        // A link is followed only into the folders that answer.
-        let among: Vec<MediaRoot> = folders.iter().map(|r| (*r).clone()).collect();
         let mut found = Vec::new();
-        for root in folders {
-            let (key, folder, among) = (key.clone(), root.clone(), among.clone());
+        for (root, real) in &answering {
+            // A link is followed only into the folders that answer.
+            let among: Vec<MediaRoot> = answering
+                .iter()
+                .filter(|(r, _)| !silent.contains(&r.path))
+                .map(|(r, _)| (*r).clone())
+                .collect();
+            let (key, folder, start) = (key.clone(), (*root).clone(), real.clone());
             let on_the_way = ways.clone();
             let walk = move |_: &Path, working: &dyn Fn(())| {
                 let working = || working(());
-                let answers = |path: &Path| on_the_way.end(path, &working).is_some();
+                let answers = |path: &Path| match path.strip_prefix(&folder.path) {
+                    // Not by way of what is around the folder: that may not answer.
+                    Ok(rest) => on_the_way.end_from(start.clone(), rest, &working).is_some(),
+                    Err(_) => on_the_way.end(path, &working).is_some(),
+                };
                 Library::scan_root(&key, &folder, &among, links, &answers, &working)
             };
-            let real = ways.end(&root.path, &|| {});
             match self.ask(&root.path, Kind::Look, WORK, walk, |()| {}) {
                 Some(files) => {
                     self.answered(&root.path, Kind::Look);
-                    found.push((root, files));
+                    found.push((*root, files));
                 }
                 None => {
                     // No link in the folders still to come may lead there.
-                    ways.avoid(&root.path);
-                    real.iter().for_each(|path| ways.avoid(path));
+                    ways.avoid(&root.path, Some(real));
                     silent.push(root.path.clone());
                 }
             }
@@ -267,8 +275,8 @@ impl Scanner {
 #[derive(Clone)]
 struct Ways {
     scanner: Scanner,
-    /// What this scan has found at each step.
-    known: Arc<Mutex<HashMap<PathBuf, Step>>>,
+    /// What this scan has found at each step. Two threads that come to one ask once.
+    known: Arc<Mutex<HashMap<PathBuf, Arc<OnceLock<Step>>>>>,
 }
 
 #[derive(Clone)]
@@ -282,18 +290,40 @@ enum Step {
 /// As many links as Linux follows; more are a loop.
 const MAX_LINKS: usize = 40;
 
+/// The parts of `path`, the last one first.
+fn parts(path: &Path) -> Vec<PathBuf> {
+    let part = |c: Component| match c {
+        // Windows links name their targets like this: `\\?\D:\films` is `D:\films`.
+        Component::Prefix(p) => match p.kind() {
+            Prefix::VerbatimDisk(d) => PathBuf::from(format!("{}:", char::from(d))),
+            Prefix::VerbatimUNC(server, share) => {
+                let (server, share) = (server.to_string_lossy(), share.to_string_lossy());
+                PathBuf::from(format!(r"\\{server}\{share}"))
+            }
+            _ => PathBuf::from(p.as_os_str()),
+        },
+        c => PathBuf::from(c.as_os_str()),
+    };
+    path.components().rev().map(part).collect()
+}
+
 impl Ways {
-    fn avoid(&self, path: &Path) {
-        self.known.lock().expect("known").insert(path.to_owned(), Step::Silent);
+    /// Go no way over `path`, a shared folder, or over `real`, where it really is.
+    fn avoid(&self, path: &Path, real: Option<&Path>) {
+        let mut known = self.known.lock().expect("known");
+        for path in std::iter::once(path).chain(real) {
+            known.insert(path.to_owned(), Arc::new(Step::Silent.into()));
+        }
     }
 
     /// Where `path` ends up, all links followed; `None` if something on the way does not
     /// answer. `working` is called for each step newly found out about.
     fn end(&self, path: &Path, working: &dyn Fn()) -> Option<PathBuf> {
-        let parts = |path: &Path| -> Vec<PathBuf> {
-            path.components().rev().map(|c| PathBuf::from(c.as_os_str())).collect()
-        };
-        let mut at = PathBuf::new();
+        self.end_from(PathBuf::new(), path, working)
+    }
+
+    /// The same for `path` below the folder `at`, which is no link and answers.
+    fn end_from(&self, mut at: PathBuf, path: &Path, working: &dyn Fn()) -> Option<PathBuf> {
         let mut left = parts(path);
         let mut links = 0;
         while let Some(part) = left.pop() {
@@ -324,29 +354,39 @@ impl Ways {
     }
 
     fn step(&self, path: &Path, working: &dyn Fn()) -> Step {
-        if let Some(step) = self.known.lock().expect("known").get(path) {
-            return step.clone();
-        }
-        let look = |path: &Path, _: &dyn Fn(())| {
-            // Of a folder, `read_link` says that it is no link without asking its drive.
-            let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
-            let to = link.then(|| std::fs::read_link(path).ok()).flatten();
-            to.map_or(Step::End, Step::Link)
-        };
-        let step = match self.scanner.ask(path, Kind::Step, 1, look, |()| {}) {
-            Some(step) => {
-                self.scanner.answered(path, Kind::Step);
-                step
-            }
-            None => {
-                tracing::warn!("{} does not answer, leaving it out", path.display());
-                Step::Silent
+        let known = self.known.lock().expect("known").entry(path.to_owned()).or_default().clone();
+        let ask = || {
+            let step =
+                self.scanner.ask(path, Kind::Step, 1, |path, _: &dyn Fn(())| look(path), |()| {});
+            working();
+            match step {
+                Some(step) => {
+                    self.scanner.answered(path, Kind::Step);
+                    step
+                }
+                None => {
+                    tracing::warn!("{} does not answer, leaving it out", path.display());
+                    Step::Silent
+                }
             }
         };
-        working();
-        self.known.lock().expect("known").insert(path.to_owned(), step.clone());
-        step
+        known.get_or_init(ask).clone()
     }
+}
+
+/// What is at `path`, asked of the drive itself (blocking).
+fn look(path: &Path) -> Step {
+    // Of a folder, `read_link` says that it is no link without asking its drive.
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return Step::End };
+    if meta.is_symlink() {
+        return std::fs::read_link(path).map_or(Step::End, Step::Link);
+    }
+    if meta.is_dir() {
+        // The rest may still be known from before the drive went away, and one mounted on
+        // demand is asked for only now.
+        let _ = std::fs::read_dir(path).map(|mut entries| entries.next());
+    }
+    Step::End
 }
 
 #[cfg(test)]
@@ -660,6 +700,53 @@ mod tests {
         assert!(titles(&after).is_empty());
         after.library.keep_files(&after.silent, &before.library);
         assert_eq!(titles(&after), ["films"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_path_is_an_ordinary_one() {
+        let whole = |path: &str| parts(Path::new(path)).iter().rev().collect::<PathBuf>();
+        assert_eq!(whole(r"\\?\D:\films\a"), Path::new(r"D:\films\a"));
+        assert_eq!(whole(r"\\?\UNC\nas\films\a"), Path::new(r"\\nas\films\a"));
+    }
+
+    /// A folder within one that did not answer may answer all the same.
+    #[test]
+    fn a_shared_folder_inside_a_silent_one_is_scanned_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let films = root("films", dir.path());
+        let kids = root("kids", &films.path);
+        root("deep", &kids.path);
+        // On the way, looked at, then walked through.
+        let (scanner, _answer, _back) = scanner(&films.path, &[2]);
+        let scanned = scan(&scanner, &[films.clone(), kids]);
+        assert_eq!(scanned.silent, [films.path]);
+        assert_eq!(titles(&scanned), ["deep", "kids"]);
+    }
+
+    /// The folder is shared through a link, and another link names its real path.
+    #[cfg(unix)]
+    #[test]
+    fn known_files_behind_a_link_past_a_shared_one_stay() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let [good, real] = ["good", "real"].map(|name| root(name, dir.path()));
+        let shared = MediaRoot { name: "shared".into(), path: dir.path().join("shared") };
+        symlink(&real.path, &shared.path).unwrap();
+        symlink(&real.path, good.path.join("folder")).unwrap();
+        let roots = [good, shared.clone()];
+        let scan = |scanner: &Scanner| {
+            let (key, mut cache) = (LibraryKey::fixed(), FingerprintCache::default());
+            scanner.scan(&key, &roots, OutsideLinks::LeftOut, &mut cache, Metadata::Known)
+        };
+        let before = scan(&scanner(Path::new("/none"), &[]).0);
+        assert_eq!(titles(&before), ["real", "good", "real"]);
+        // On the way, then looked at.
+        let (scanner, _answer, _back) = scanner(&shared.path, &[1]);
+        let mut after = scan(&scanner);
+        assert_eq!(after.silent, [shared.path]);
+        after.library.keep_files(&after.silent, &before.library);
+        assert_eq!(titles(&after).len(), 3);
     }
 
     #[test]

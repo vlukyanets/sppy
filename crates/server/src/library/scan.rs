@@ -1,7 +1,7 @@
 //! Recursive scan of media folders.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{fs, io};
@@ -43,7 +43,7 @@ pub struct Library {
     index: HashMap<FileId, usize>,
     places: SharedPlaces,
     /// What the scan could not see: it does not answer, or gives errors.
-    skipped: Vec<PathBuf>,
+    skipped: HashSet<PathBuf>,
 }
 
 /// First 16 hex chars of `blake3` keyed with `key` of `root_path + "\0" + relative_path`,
@@ -142,7 +142,7 @@ impl Library {
     /// library until now: this scan could not see them, or not all.
     pub fn keep_files(&mut self, folders: &[PathBuf], before: &Library) {
         let unseen = |f: &&LibraryFile| {
-            folders.contains(&f.root) || self.skipped.iter().any(|s| f.abs_path.starts_with(s))
+            folders.contains(&f.root) || f.abs_path.ancestors().any(|p| self.skipped.contains(p))
         };
         let new = |f: &&LibraryFile| !self.index.contains_key(&f.file_id);
         let kept: Vec<_> = before.files.iter().filter(unseen).filter(new).cloned().collect();
@@ -404,7 +404,7 @@ struct Walk<'a> {
     root: &'a MediaRoot,
     places: &'a SharedPlaces,
     answers: &'a dyn Fn(&Path) -> bool,
-    skipped: &'a RefCell<Vec<PathBuf>>,
+    skipped: &'a RefCell<HashSet<PathBuf>>,
     /// Called for every entry that could be read: a drive that only gives errors, each
     /// after a while, gets nowhere.
     working: &'a dyn Fn(),
@@ -420,7 +420,7 @@ impl Walk<'_> {
         let path = entry.path();
         let silent = !(self.answers)(&path);
         if silent {
-            self.skipped.borrow_mut().push(path);
+            self.skipped.borrow_mut().insert(path);
         }
         silent
     }
@@ -428,7 +428,7 @@ impl Walk<'_> {
     /// What was at `path` may still be there, unless the error says otherwise.
     fn failed(&self, path: &Path, error: &io::Error) {
         if may_pass(error) {
-            self.skipped.borrow_mut().push(path.to_owned());
+            self.skipped.borrow_mut().insert(path.to_owned());
         }
     }
 
