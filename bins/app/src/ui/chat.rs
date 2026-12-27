@@ -61,9 +61,11 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
     let r = ui.add(
         egui::TextEdit::singleline(&mut app.ui.chat)
             .hint_text("Message…")
+            .char_limit(sppy_proto::MAX_CHAT_CHARS)
             .margin(egui::Margin::symmetric(10, 6))
             .desired_width(f32::INFINITY),
     );
+    ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Message"));
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         let text = app.ui.chat.trim().to_owned();
         if !text.is_empty() {
@@ -165,5 +167,17 @@ mod tests {
         app.harness.get_by_label("Ann: I agree  ");
         app.harness.get_by_label("to stop here");
         assert!(app.harness.query_by_label("Ann  ").is_none());
+    }
+
+    /// The server drops a longer one, and the field is empty by then.
+    #[test]
+    fn a_message_is_no_longer_than_the_server_takes() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob"));
+        let field = app.harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Message");
+        field.focus();
+        field.type_text(&"a".repeat(MAX_CHAT_CHARS + 100));
+        app.harness.run();
+        assert_eq!(app.harness.state().ui.chat.chars().count(), MAX_CHAT_CHARS);
     }
 }
