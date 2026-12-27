@@ -2,7 +2,7 @@
 //! channel. The rooms share the library; the main room's host is the server's admin.
 
 use sppy_common::config::MediaRoot;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -101,6 +101,11 @@ pub enum HubInput {
         among: Vec<MediaRoot>,
         found: Result<(MediaRoot, Seen), MediaFolderProblem>,
     },
+}
+
+enum FolderChange {
+    Add { path: PathBuf, name: Option<String> },
+    Remove { name: String },
 }
 
 /// A folder the host asked to add.
@@ -353,6 +358,10 @@ pub struct Hub {
     /// The folders being looked at, and whether to look once more after that. One that does
     /// not answer holds one thread, not one more each time it is asked for.
     looking: HashMap<PathBuf, bool>,
+    /// A folder to add is being looked at.
+    checking: bool,
+    /// The folder changes asked for meanwhile: they are made in the order asked.
+    changes: VecDeque<(Seat, sppy_proto::ReqId, FolderChange)>,
     self_tx: mpsc::UnboundedSender<HubInput>,
     /// When the rooms folder was last looked at for new rooms.
     rooms_looked_up: Option<u64>,
@@ -411,6 +420,8 @@ impl Hub {
             looks: Looks::default(),
             seen: HashMap::new(),
             looking: HashMap::new(),
+            checking: false,
+            changes: VecDeque::new(),
             self_tx,
             rooms_looked_up: None,
         }
@@ -497,6 +508,32 @@ impl Hub {
         }
     }
 
+    /// Make the folder changes asked for, up to one that has to wait for a look.
+    fn make_changes(&mut self) {
+        while !self.checking
+            && let Some((seat, req_id, change)) = self.changes.pop_front()
+        {
+            if let Err(code) = self.check_change(seat) {
+                self.deny(seat, req_id, code);
+                continue;
+            }
+            match change {
+                FolderChange::Add { path, name } => {
+                    self.checking = true;
+                    self.check_folder(NewFolder { seat, req_id, path, name });
+                }
+                FolderChange::Remove { name } => {
+                    let mut roots = self.folders.roots.clone();
+                    roots.retain(|r| r.name != name);
+                    let problem = MediaFolderProblem::UnknownFolder;
+                    let known = roots.len() != self.folders.roots.len();
+                    let roots = known.then_some(roots).ok_or(ErrorCode::MediaFolder { problem });
+                    self.change_folders(seat, req_id, roots);
+                }
+            }
+        }
+    }
+
     /// See whether the folder may be added; the answer comes back as `FolderChecked`. The
     /// folders already shared are not looked at: one that does not answer would keep all
     /// others from being added.
@@ -537,7 +574,7 @@ impl Hub {
         among: Vec<MediaRoot>,
         found: Result<(MediaRoot, Seen), MediaFolderProblem>,
     ) {
-        // Others were added or taken away meanwhile.
+        // The embedding app has set others meanwhile.
         if among != self.folders.roots {
             self.check_folder(wanted);
             return;
@@ -551,6 +588,8 @@ impl Hub {
             Ok(roots)
         });
         self.change_folders(seat, req_id, roots);
+        self.checking = false;
+        self.make_changes();
     }
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<HubInput>) {
@@ -660,26 +699,14 @@ impl Hub {
                 }
                 match action {
                     Action::RotateInvite => self.rotate_invite(seat, req_id),
-                    Action::AddMediaFolder { path, name } => match self.check_change(seat) {
-                        Ok(()) => {
-                            let path = PathBuf::from(path);
-                            self.check_folder(NewFolder { seat, req_id, path, name });
-                        }
-                        Err(code) => self.deny(seat, req_id, code),
-                    },
+                    Action::AddMediaFolder { path, name } => {
+                        let change = FolderChange::Add { path: path.into(), name };
+                        self.changes.push_back((seat, req_id, change));
+                        self.make_changes();
+                    }
                     Action::RemoveMediaFolder { name } => {
-                        let result = self.check_change(seat).and_then(|()| {
-                            let mut roots = self.folders.roots.clone();
-                            let before = roots.len();
-                            roots.retain(|r| r.name != name);
-                            if roots.len() == before {
-                                return Err(ErrorCode::MediaFolder {
-                                    problem: MediaFolderProblem::UnknownFolder,
-                                });
-                            }
-                            Ok(roots)
-                        });
-                        self.change_folders(seat, req_id, result);
+                        self.changes.push_back((seat, req_id, FolderChange::Remove { name }));
+                        self.make_changes();
                     }
                     Action::RescanLibrary => {
                         if self.is_admin(seat) {
@@ -1389,6 +1416,23 @@ mod tests {
         let (again, _sent) = seated(&mut hub, Auth::Resume { session_token }, 2).await;
         assert_eq!(again.pid, seat.pid);
         run_until(&mut hub, &mut rx, |hub| !hub.folders.roots.is_empty()).await;
+    }
+
+    /// The folder is looked at before it is added: what is asked meanwhile waits for that.
+    #[tokio::test]
+    async fn folder_changes_are_made_in_the_order_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[]);
+        let (seat, _sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+        add(&mut hub, seat, 1, &a);
+        let action = Action::RemoveMediaFolder { name: "a".into() };
+        hub.handle(HubInput::Msg { seat, msg: ClientMsg::command(2, action) });
+        add(&mut hub, seat, 3, &b);
+        run_until(&mut hub, &mut rx, |hub| shown(hub).iter().any(|(name, _)| name == "b")).await;
+        assert_eq!(shown(&hub), [("b".into(), true)]);
     }
 
     /// Nothing forbids it in a config file written by hand.
