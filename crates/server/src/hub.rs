@@ -383,8 +383,8 @@ fn scan(
     let mut cache = FingerprintCache::load(data_dir);
     let before = cache.clone();
     let scanned = scanner.scan(key, roots, links, &mut cache, Metadata::Read(&save));
-    // The files of a folder that does not answer are not gone.
-    if scanned.silent.is_empty() {
+    // The files on a drive that does not answer are not gone.
+    if scanned.silent.is_empty() && scanned.library.is_complete() {
         cache.forget_absent(scanned.library.files().map(|f| f.abs_path.as_path()));
     }
     if cache != before {

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use sppy_common::config::MediaRoot;
@@ -46,15 +46,6 @@ pub struct Library {
     skipped: Vec<PathBuf>,
 }
 
-/// What a scan does not wait for.
-#[derive(Clone, Copy)]
-pub struct Avoid<'a> {
-    /// The shared folders that do not answer.
-    pub silent: &'a [PathBuf],
-    /// Whether another path does, found out within a time limit.
-    pub answers: &'a dyn Fn(&Path) -> bool,
-}
-
 /// First 16 hex chars of `blake3` keyed with `key` of `root_path + "\0" + relative_path`,
 /// with `/` separators. The folder's path, not its name: a folder renamed keeps its ids.
 pub fn file_id(key: &LibraryKey, root_path: &Path, rel_path: &Path) -> FileId {
@@ -76,9 +67,8 @@ impl Library {
 
     pub fn scan_links(key: &LibraryKey, roots: &[MediaRoot], links: OutsideLinks) -> Library {
         let mut lib = Library::empty(roots, links);
-        let nothing = Avoid { silent: &[], answers: &|_| true };
         for root in roots {
-            lib.add(Library::scan_root(key, root, roots, links, nothing, &|| {}));
+            lib.add(Library::scan_root(key, root, roots, links, &|_| true, &|| {}));
         }
         lib
     }
@@ -89,15 +79,15 @@ impl Library {
         Library { roots: roots.to_vec(), places, ..Library::default() }
     }
 
-    /// Only the files of `root`; links in it may lead into the folders `among`. What
-    /// is to be avoided is not touched, in it or behind a link: whoever did would wait.
-    /// Calls `working` as long as it gets somewhere.
+    /// Only the files of `root`; links in it may lead into the folders `among`. A folder or
+    /// link that `answers` says no to is not touched: whoever did would wait. Calls
+    /// `working` as long as it gets somewhere.
     pub fn scan_root(
         key: &LibraryKey,
         root: &MediaRoot,
         among: &[MediaRoot],
         links: OutsideLinks,
-        avoid: Avoid<'_>,
+        answers: &dyn Fn(&Path) -> bool,
         working: &dyn Fn(),
     ) -> Library {
         let places = SharedPlaces::new(among, links);
@@ -107,7 +97,7 @@ impl Library {
             return lib;
         }
         let skipped = RefCell::default();
-        let walk = Walk { key, root, places: &places, avoid, skipped: &skipped, working };
+        let walk = Walk { key, root, places: &places, answers, skipped: &skipped, working };
         let mut visited = std::collections::HashSet::new();
         walk.folder(&root.path, Path::new(""), 0, &mut visited, &mut lib.files);
         lib.files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -133,6 +123,11 @@ impl Library {
         let kept: Vec<_> = before.files.iter().filter(unseen).cloned().collect();
         self.files.extend(kept);
         self.index_files();
+    }
+
+    /// Whether the scan saw all there is in the folders it was given.
+    pub fn is_complete(&self) -> bool {
+        self.skipped.is_empty()
     }
 
     fn index_files(&mut self) {
@@ -383,51 +378,26 @@ struct Walk<'a> {
     key: &'a LibraryKey,
     root: &'a MediaRoot,
     places: &'a SharedPlaces,
-    avoid: Avoid<'a>,
+    answers: &'a dyn Fn(&Path) -> bool,
     skipped: &'a RefCell<Vec<PathBuf>>,
     /// Called for every entry that could be read: a drive that only gives errors, each
     /// after a while, gets nowhere.
     working: &'a dyn Fn(),
 }
 
-/// `path` without `.` and `..`, by its text alone.
-fn plain(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            part => out.push(part),
-        }
-    }
-    out
-}
-
 impl Walk<'_> {
-    /// Whether the entry is, or links into, a folder that does not answer. Found out
-    /// without touching what the link leads to.
+    /// Whether the entry is, or links to, something on a drive that does not answer.
     fn is_silent(&self, entry: &fs::DirEntry) -> bool {
-        let Avoid { silent, answers } = self.avoid;
-        if silent.is_empty() {
+        // A file is where its folder is, and that has just been read.
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
             return false;
         }
         let path = entry.path();
-        let link = entry.file_type().is_ok_and(|t| t.is_symlink());
-        let target = link.then(|| fs::read_link(&path).ok()).flatten();
-        let to = match (target, path.parent()) {
-            (Some(target), Some(dir)) => plain(&dir.join(target)),
-            _ => path.clone(),
-        };
-        // Around such a folder there may be the drive that is gone, or only folders.
-        let around = |root: &PathBuf| root.starts_with(&to);
-        let skip = silent.iter().any(|root| to.starts_with(root))
-            || (silent.iter().any(around) && !answers(&to));
-        if skip {
+        let silent = !(self.answers)(&path);
+        if silent {
             self.skipped.borrow_mut().push(path);
         }
-        skip
+        silent
     }
 
     fn folder(
