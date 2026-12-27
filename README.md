@@ -104,7 +104,8 @@ cargo build --profile dist -p sppy-app -p sppy-server-cli   # into target/dist
    ⚙ Settings → *Invite links* can make sppy open such links when they are clicked; it never
    joins by itself.
 4. Add files from **Library**, or a link, and press **Play**. Pause and seek in the window or
-   in the player: everyone follows. For 30 s after a jump, **Back to …** undoes it.
+   in the player: everyone follows. For 30 s after a jump, **Back to …** undoes it. The speed
+   (**1×**) is picked in the window.
 5. To remove someone: ⋯ next to their name → **Remove from the room…**. Tick *Also change the
    invite link*, or they can come back with the one they have.
 6. **Stop hosting** leaves the room and stops the server.
@@ -377,6 +378,9 @@ stateDiagram-v2
     Paused --> Waiting: another chosen
 ```
 
+- When the last participant leaves, or is not back within a minute after losing the connection,
+  the room pauses where they left it (an item that ended within that minute stays ended). An
+  item that has not started yet waits for the next one to come.
 - When the current item is removed and none comes after it, the room is `Empty` again,
   whatever it was doing.
 - The room waits only for those who are connected, have a player open that can show the item,
@@ -476,7 +480,8 @@ sequenceDiagram
 
 While you host, everything plays from your disk. Downloads go to `~/.cache/sppy/media`
 (`%LOCALAPPDATA%\sppy\cache\media` on Windows); their size limit and **Clear cache** are in
-Settings.
+Settings. Over the limit, the files not used for the longest go first; the current item and the
+next one always stay.
 
 ## Subtitles
 

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use sppy_player_types::PlayerEvent;
-use sppy_proto::{FileId, ItemId, Source};
+use sppy_proto::{FileId, ItemId, Repeat, Source};
 
 use crate::ClientMachine;
 use crate::io::{Effect, Located, Priority, Purpose};
@@ -185,8 +185,8 @@ impl ClientMachine {
         }
     }
 
-    /// Library files of the playlist: never evicted.
-    fn protected_files(&self) -> HashSet<FileId> {
+    /// Library files of the playlist: they survive "Clear cache".
+    fn playlist_files(&self) -> HashSet<FileId> {
         self.conn
             .playlist
             .iter()
@@ -197,13 +197,33 @@ impl ClientMachine {
             .collect()
     }
 
+    /// The files of the current item and the next one: they stay whatever the cache's limit.
+    fn files_in_use(&self) -> HashSet<FileId> {
+        let list = &self.conn.playlist;
+        let at = |id: ItemId| list.iter().position(|i| i.item_id == id);
+        // After the last one comes the first.
+        let repeats = self.conn.room.as_ref().is_some_and(|r| r.repeat == Repeat::All);
+        let next = |pos: usize| list.get(pos + 1).or_else(|| list.first().filter(|_| repeats));
+        // The room may be at another item than the player.
+        [self.current_item_id(), self.loaded_item()]
+            .into_iter()
+            .flatten()
+            .filter_map(at)
+            .flat_map(|pos| list.get(pos).into_iter().chain(next(pos)))
+            .filter_map(|i| match &i.source {
+                Source::File { file_id } => Some(file_id.clone()),
+                Source::Url { .. } => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn download_done(&mut self) {
-        let protected = self.protected_files();
+        let protected = self.files_in_use();
         self.out.push(Effect::EvictCache { protected });
     }
 
     pub(crate) fn clear_cache(&mut self) {
-        let protected = self.protected_files();
+        let protected = self.playlist_files();
         self.out.push(Effect::ClearCache { protected });
     }
 

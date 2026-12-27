@@ -282,15 +282,33 @@ fn nothing_is_prefetched_when_streaming_or_switched_off() {
 }
 
 #[test]
-fn a_finished_download_trims_the_cache_but_keeps_playlist_files() {
+fn a_finished_download_trims_the_cache_but_keeps_this_item_and_the_next() {
     let mut h = Harness::new();
     let (a, b) = (file_item(1, Some(fp(1))), file_item(2, Some(fp(2))));
-    start(&mut h, vec![a.clone(), b.clone(), url_item(3, "https://example.invalid/v", ME)]);
+    start(&mut h, vec![a.clone(), b.clone(), file_item(3, Some(fp(3)))]);
     let effects = h.input(Input::Download(DownloadInput::Done { file_id: file_id(&b) }));
     let protected: HashSet<FileId> = [file_id(&a), file_id(&b)].into();
     assert_eq!(effects, [Effect::EvictCache { protected }]);
     h.input(Input::CacheUsed { bytes: 42 });
     assert_eq!(h.snap().local.cache_used_bytes, 42);
+}
+
+/// The first one comes after the last one then.
+#[test]
+fn a_playlist_that_repeats_keeps_its_first_item_during_the_last() {
+    for (repeat, first_stays) in [(Repeat::All, true), (Repeat::Off, false), (Repeat::One, false)] {
+        let mut h = Harness::new();
+        let items = [1, 2, 3].map(|n| file_item(n, Some(fp(n as u8))));
+        let [a, _, c] = items.clone();
+        h.joined_with_player(welcome(items.to_vec(), playback(Some(3), 0, 0, true)));
+        h.msg(ServerMsg::Room(RoomState { repeat, ..room() }));
+        let effects = h.input(Input::Download(DownloadInput::Done { file_id: file_id(&c) }));
+        let mut protected: HashSet<FileId> = [file_id(&c)].into();
+        if first_stays {
+            protected.insert(file_id(&a));
+        }
+        assert_eq!(effects, [Effect::EvictCache { protected }], "{repeat:?}");
+    }
 }
 
 #[test]

@@ -23,9 +23,16 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             ui.set_width(ui.available_width());
             match current {
                 Some(item) => {
-                    ui.label(
-                        egui::RichText::new("NOW PLAYING").small().strong().color(theme::MUTED),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("NOW PLAYING").small().strong().color(theme::MUTED),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Some(speed) = speed_choice(ui, pb.speed, can) {
+                                app.send(UiCommand::SetSpeed(speed));
+                            }
+                        });
+                    });
                     ui.add(
                         egui::Label::new(egui::RichText::new(&item.title).heading().strong())
                             .truncate(),
@@ -80,19 +87,14 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     Some(d) => format!("{} / {}", fmt_time(pos.min(d)), fmt_time(d)),
                     None => fmt_time(pos),
                 };
-                let speed =
-                    if pb.speed != 1.0 { format!("  {}×", pb.speed) } else { String::new() };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("{times}{speed}"))
-                            .monospace()
-                            .color(theme::MUTED),
-                    );
+                    ui.label(egui::RichText::new(times).monospace().color(theme::MUTED));
                     if let Some(d) = duration {
                         ui.spacing_mut().slider_width = ui.available_width().max(60.0);
                         let mut v = pos.min(d) as f64;
                         let slider = egui::Slider::new(&mut v, 0.0..=d as f64).show_value(false);
                         let r = ui.add_enabled(can, slider);
+                        ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Position"));
                         if r.drag_stopped() || (r.changed() && !r.dragged()) {
                             app.send(UiCommand::Seek(v as u64));
                         }
@@ -103,6 +105,29 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 app.send(UiCommand::UndoSeek);
             }
         });
+}
+
+const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// The speed the room plays at, and the one picked instead.
+fn speed_choice(ui: &mut egui::Ui, speed: f64, can: bool) -> Option<f64> {
+    let mut picked = speed;
+    ui.add_enabled_ui(can, |ui| {
+        let r = egui::ComboBox::from_id_salt("speed")
+            .width(64.0)
+            // All of them in view, without scrolling.
+            .height(300.0)
+            .selected_text(format!("{speed}×"))
+            .show_ui(ui, |ui| {
+                for s in SPEEDS {
+                    ui.selectable_value(&mut picked, s, format!("{s}×"));
+                }
+            })
+            .response
+            .on_hover_text("Speed, for everyone in the room");
+        ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Speed"));
+    });
+    (picked != speed).then_some(picked)
 }
 
 /// After a jump in the room, for a while: who jumped where, and a button back to where the
@@ -280,7 +305,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
 mod tests {
     use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use sppy_proto::*;
 
     use super::*;
@@ -407,5 +432,50 @@ mod tests {
         h.get_by_label("Repeat one").click();
         h.run();
         assert!(matches!(h.state()[..], [UiCommand::SetRepeat(Repeat::One)]), "{:?}", h.state());
+    }
+
+    /// At `speed`, in a window as small as it gets.
+    fn at_speed(speed: f64, control: ControlMode) -> crate::testing::TestApp {
+        let mut app = crate::testing::app(crate::testing::config());
+        app.harness.set_size(egui::vec2(640.0, 420.0));
+        let mut snap = jumped(control);
+        snap.undo_seek = None;
+        snap.connection = sppy_client_core::api::ConnState::Connected;
+        snap.playback.as_mut().unwrap().speed = speed;
+        snap.playlist = vec![Item {
+            item_id: ItemId(1),
+            source: Source::Url { url: "https://example.org/v".into() },
+            title: "Film".into(),
+            duration_ms: Some(3_600_000),
+            added_by: ParticipantId(2),
+            subtitles: vec![],
+            fingerprint: None,
+            watched: false,
+        }];
+        app.show(snap);
+        app
+    }
+
+    #[test]
+    fn the_speed_of_the_room_is_picked_from_a_list() {
+        let mut app = at_speed(1.0, ControlMode::Everyone);
+        app.sent();
+        app.harness.get_by_role_and_label(Role::ComboBox, "Speed").click();
+        app.harness.run();
+        // The last one: the whole list is in view, nothing to scroll.
+        app.harness.get_by_label("2×").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::SetSpeed(2.0)]);
+    }
+
+    /// Also one that is not in the list; those who may not change it see it all the same.
+    #[test]
+    fn the_speed_of_the_room_is_shown_to_everyone() {
+        for (control, may) in [(ControlMode::Everyone, true), (ControlMode::HostOnly, false)] {
+            let app = at_speed(1.1, control);
+            let speed = app.harness.get_by_role_and_label(Role::ComboBox, "Speed");
+            assert_eq!(speed.value().as_deref(), Some("1.1×"));
+            assert_eq!(speed.accesskit_node().is_disabled(), !may);
+        }
     }
 }

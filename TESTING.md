@@ -81,14 +81,18 @@ Run each instance with its own home so they do not share config and cache:
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
    …"; B sees it too. A clicks it → both players return there, and A is offered no undo
    of the undo (B is: "A jumped to …"). After 30 s, or on another item, the line is gone.
+   Then A picks **1.5×** at the right of *Now playing* → both players play faster and stay in
+   sync, and B sees the speed too. Back to **1×**.
 8. A: Host → *Only the host*; B pauses in mpv, then seeks → both are taken back at once
    with "Only those who control the room can do that"; A's player does not flinch.
    Switch to *Selected participants*, tick `ctrl` for B → B can pause again.
 9. B: switch to **Preload**, select another item → B's player pauses; progress bar in
    Participants
    (point at it: "Downloading: 45%", growing), then playback from the cache. Settings shows
-   the cache size; **Clear cache** keeps playlist files. Cut B's network during a download
-   for a minute → it goes on where it was, and the item plays from the cache.
+   the cache size; **Clear cache** keeps playlist files. With *Cache limit* at 1 GB and three
+   files of about 600 MB, only the current item and the next one stay once another is
+   downloaded. Cut B's network during a download for a minute → it goes on where it was, and
+   the item plays from the cache.
 10. A: while hosting, add a folder in Settings → My media folders and Save → it appears
    in B's Library without restarting. Rename that folder (same path) and Save → B's Library
    shows the new name at once, and an item from it already in the playlist still plays.

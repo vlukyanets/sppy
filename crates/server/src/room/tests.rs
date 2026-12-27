@@ -183,6 +183,94 @@ mod participants {
         assert_eq!(late.unwrap_err(), ErrorCode::SessionExpired);
     }
 
+    /// Alice and Bob watch a film of 10 minutes since 0.
+    fn watching() -> (Room, ParticipantId, ParticipantId) {
+        let mut r = room();
+        let a = join(&mut r, "alice");
+        let b = join(&mut r, "bob");
+        let item = |id| Item {
+            item_id: ItemId(id),
+            source: Source::Url { url: format!("https://example.org/{id}") },
+            title: format!("film {id}"),
+            duration_ms: Some(600_000),
+            added_by: a,
+            subtitles: vec![],
+            fingerprint: None,
+            watched: false,
+        };
+        r.test_set_current(item(1));
+        r.playlist.push(item(2));
+        r.stage = Stage::Playing;
+        (r, a, b)
+    }
+
+    /// Nobody comes back to the end of a film that played on without them.
+    #[test]
+    fn the_room_pauses_where_the_last_one_left() {
+        let (mut r, a, b) = watching();
+        r.leave(100_000, a);
+        assert_eq!(r.playback().stage, Stage::Playing, "Bob still watches");
+        let effects = r.leave(120_000, b);
+        assert_eq!((r.playback().stage, r.playback().position_ms), (Stage::Paused, 120_000));
+        assert!(effects.contains(&Effect::Persist));
+        r.tick(3_600_000);
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+        assert_eq!(r.expected_position_ms(3_600_000), 120_000);
+    }
+
+    /// Their player went on for as long as it could: what counts is when they were lost.
+    #[test]
+    fn whoever_is_lost_for_good_leaves_the_room_where_they_were_lost() {
+        let (mut r, a, b) = watching();
+        r.disconnected(100_000, a);
+        r.leave(120_000, b);
+        assert_eq!(r.playback().stage, Stage::Playing, "Alice may be back any moment");
+        r.tick(160_000);
+        assert_eq!((r.playback().stage, r.playback().position_ms), (Stage::Paused, 120_000));
+    }
+
+    /// A server that stops before they are given up on saves that place too.
+    #[test]
+    fn what_is_saved_with_nobody_there_is_where_they_were_lost() {
+        let (mut r, a, b) = watching();
+        r.leave(50_000, b);
+        assert_eq!(r.persisted(90_000).position_ms, 90_000);
+        r.disconnected(100_000, a);
+        assert_eq!(r.persisted(155_000).position_ms, 100_000);
+        r.resume(156_000, "sess-alice", "new".into()).unwrap();
+        assert_eq!(r.persisted(157_000).position_ms, 157_000);
+    }
+
+    #[test]
+    fn a_short_loss_of_the_only_one_does_not_stop_the_room() {
+        let (mut r, a, b) = watching();
+        r.leave(50_000, b);
+        r.disconnected(100_000, a);
+        r.tick(130_000);
+        r.resume(130_000, "sess-alice", "new".into()).unwrap();
+        assert_eq!(r.playback().stage, Stage::Playing);
+        assert_eq!(r.expected_position_ms(130_000), 130_000);
+        // Lost again: the time of the first loss is forgotten.
+        r.disconnected(200_000, a);
+        r.tick(260_000);
+        assert_eq!((r.playback().stage, r.playback().position_ms), (Stage::Paused, 200_000));
+    }
+
+    /// The film ended meanwhile: the next one starts in front of whoever comes.
+    #[test]
+    fn an_item_that_came_up_with_nobody_there_is_still_at_its_start() {
+        let (mut r, a, b) = watching();
+        r.leave(50_000, b);
+        r.disconnected(590_000, a);
+        for now in (590_000..=650_000).step_by(250) {
+            r.tick(now);
+        }
+        assert!(participant(&r, a).is_none());
+        assert_eq!(r.playback().item_id, Some(ItemId(2)));
+        assert!(r.playback().wait().is_some(), "{:?}", r.playback());
+        assert_eq!(r.expected_position_ms(700_000), 0);
+    }
+
     #[test]
     fn resume_within_grace_restores_identity() {
         let mut r = room();
