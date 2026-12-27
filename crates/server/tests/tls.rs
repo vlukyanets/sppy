@@ -35,6 +35,39 @@ async fn the_certificate_is_the_pinned_one_and_stays() {
     again.shutdown().await;
 }
 
+/// A new one in its place would end every link given out, and nobody would know why.
+#[tokio::test]
+async fn a_certificate_that_cannot_be_read_is_an_error_not_a_reason_for_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = || sppy_server::start(test_config(), dir.path().to_path_buf());
+    start().await.unwrap().shutdown().await;
+    let cert = std::fs::read(dir.path().join("tls-cert.der")).unwrap();
+    let refused = async |file: &str| {
+        let told = match start().await {
+            Ok(server) => panic!("started with the pin {}", server.cert_pin),
+            Err(e) => e.to_string(),
+        };
+        assert!(told.contains(file) && told.contains("rotate-cert"), "{told}");
+        assert_eq!(std::fs::read(dir.path().join("tls-cert.der")).unwrap_or(cert.clone()), cert);
+    };
+    #[cfg(unix)]
+    for file in ["tls-cert.der", "tls-key.der"] {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.path().join(file);
+        let allow = |mode| {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o000);
+        // As root nothing is refused.
+        if std::fs::read(&path).is_err() {
+            refused(file).await;
+        }
+        allow(0o600);
+    }
+    std::fs::remove_file(dir.path().join("tls-key.der")).unwrap();
+    refused("tls-key.der").await;
+}
+
 /// Without TLS nothing is served, not even a refusal: plain HTTP gets the connection
 /// closed, and a WebSocket over plain TCP fails.
 #[tokio::test]
