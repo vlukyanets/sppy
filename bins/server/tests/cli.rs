@@ -86,6 +86,48 @@ fn sigterm_stops_the_server_cleanly() {
     assert!(dir.path().join("data/state.json").exists(), "nothing saved");
 }
 
+/// How the server ended; `None` if it had to be killed.
+#[cfg(unix)]
+fn ended_in_time(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    None
+}
+
+/// A disk that does not answer while the library is scanned.
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_the_server_while_a_scan_hangs() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let config = "listen = \"127.0.0.1:0\"\nhash_delay_ms = 0\n";
+    std::fs::write(dir.path().join("server.toml"), config).unwrap();
+    std::fs::create_dir(dir.path().join("data")).unwrap();
+    // Reading a pipe waits for as long as someone holds its other end and writes nothing.
+    let cache = dir.path().join("data/library-cache.json");
+    assert!(Command::new("mkfifo").arg(&cache).status().unwrap().success());
+    let mut child = server(dir.path()).arg("run").stdout(Stdio::piped()).spawn().unwrap();
+    let mut printed = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    // Opens once the server reads it: first for the quick scan before the start.
+    let open = || std::fs::OpenOptions::new().write(true).open(&cache).unwrap();
+    open().write_all(b"[]").unwrap();
+    assert!(printed.any(|l| l.starts_with("Host link")), "it did not start");
+    let held = open();
+    let pid = child.id().to_string();
+    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    let ended = ended_in_time(&mut child);
+    drop(held);
+    assert!(ended.is_some_and(|s| s.success()), "{ended:?}");
+    assert!(dir.path().join("data/state.json").exists(), "nothing saved");
+}
+
 /// A disk that does not answer while the server starts: it can still be told to stop.
 #[cfg(unix)]
 #[test]
@@ -101,18 +143,7 @@ fn sigterm_ends_a_start_that_hangs() {
     let held = std::fs::OpenOptions::new().write(true).open(&state).unwrap();
     let pid = child.id().to_string();
     assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let ended = loop {
-        match child.try_wait().unwrap() {
-            Some(status) => break Some(status),
-            None if std::time::Instant::now() > deadline => break None,
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
-    };
-    if ended.is_none() {
-        child.kill().unwrap();
-        child.wait().unwrap();
-    }
+    let ended = ended_in_time(&mut child);
     drop(held);
     assert!(ended.is_some_and(|s| s.success()), "{ended:?}");
 }

@@ -87,9 +87,32 @@ pub enum InstallState {
     Failed(String),
 }
 
+/// The runtime. At its end it does not wait for a disk that does not answer, as a plain
+/// one would, for ever: the window is closed by then.
+pub struct Background(Option<Runtime>);
+
+/// How long it waits for what still reads or writes files.
+const LAST_READS: Duration = Duration::from_secs(2);
+
+impl std::ops::Deref for Background {
+    type Target = Runtime;
+
+    fn deref(&self) -> &Runtime {
+        self.0.as_ref().expect("there until it is dropped")
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_timeout(LAST_READS);
+        }
+    }
+}
+
 pub struct SppyApp {
     /// Runs the client core and the embedded server; must outlive the window.
-    pub rt: Runtime,
+    pub rt: Background,
     pub handle: ClientHandle,
     /// The server last joined with a link; `None` for the one running here.
     joined: Option<ServerAddress>,
@@ -190,7 +213,7 @@ impl SppyApp {
         let updater = crate::updater::detect(&paths.cache_dir);
         let events = handle.subscribe_events();
         SppyApp {
-            rt,
+            rt: Background(Some(rt)),
             handle,
             launcher,
             player_setup: config.player_setup(),
@@ -695,5 +718,30 @@ impl eframe::App for SppyApp {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_ends_although_a_disk_does_not_answer() {
+        let rt = Background(Some(Runtime::new().unwrap()));
+        let (answer, answers) = std::sync::mpsc::channel::<()>();
+        let (started, reading) = std::sync::mpsc::channel();
+        rt.spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = answers.recv();
+        });
+        reading.recv().unwrap();
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(rt);
+            ended.send(()).unwrap();
+        });
+        let end = end.recv_timeout(Duration::from_secs(20));
+        drop(answer);
+        end.expect("it waits for the disk");
     }
 }
