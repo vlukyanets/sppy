@@ -45,7 +45,8 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 }
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            let duration = current.and_then(|i| i.duration_ms);
+            let beside = ui.horizontal(|ui| {
                 ui.add_enabled_ui(can, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let prev = pos_in_list.and_then(|i| i.checked_sub(1)).map(|i| ids[i]);
@@ -81,30 +82,45 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                         app.send(UiCommand::Seek(0));
                     }
                 });
-                let pos = app.handle.expected_position_ms().unwrap_or(pb.position_ms);
-                let duration = current.and_then(|i| i.duration_ms);
-                let times = match duration {
-                    Some(d) => format!("{} / {}", fmt_time(pos.min(d)), fmt_time(d)),
-                    None => fmt_time(pos),
-                };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(times).monospace().color(theme::MUTED));
-                    if let Some(d) = duration {
-                        ui.spacing_mut().slider_width = ui.available_width().max(60.0);
-                        let mut v = pos.min(d) as f64;
-                        let slider = egui::Slider::new(&mut v, 0.0..=d as f64).show_value(false);
-                        let r = ui.add_enabled(can, slider);
-                        ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Position"));
-                        if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                            app.send(UiCommand::Seek(v as u64));
-                        }
-                    }
-                });
+                // In a small window the slider would lie over the buttons.
+                let beside = duration.is_none() || ui.available_width() >= POSITION_WIDTH;
+                if beside {
+                    position(app, ui, pb.position_ms, duration, can);
+                }
+                beside
             });
+            if !beside.inner {
+                ui.horizontal(|ui| position(app, ui, pb.position_ms, duration, can));
+            }
             if undo_jump(ui, snap) {
                 app.send(UiCommand::UndoSeek);
             }
         });
+}
+
+/// What the slider and the longest times ("10:00:00 / 10:00:00") take beside the buttons.
+const POSITION_WIDTH: f32 = 250.0;
+
+/// Where the room is, and a slider to jump with if the length is known.
+fn position(app: &mut SppyApp, ui: &mut egui::Ui, told_ms: u64, duration: Option<u64>, can: bool) {
+    let pos = app.handle.expected_position_ms().unwrap_or(told_ms);
+    let times = match duration {
+        Some(d) => format!("{} / {}", fmt_time(pos.min(d)), fmt_time(d)),
+        None => fmt_time(pos),
+    };
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(egui::RichText::new(times).monospace().color(theme::MUTED));
+        if let Some(d) = duration {
+            ui.spacing_mut().slider_width = ui.available_width().max(60.0);
+            let mut v = pos.min(d) as f64;
+            let slider = egui::Slider::new(&mut v, 0.0..=d as f64).show_value(false);
+            let r = ui.add_enabled(can, slider);
+            ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Position"));
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                app.send(UiCommand::Seek(v as u64));
+            }
+        }
+    });
 }
 
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -442,18 +458,35 @@ mod tests {
         snap.undo_seek = None;
         snap.connection = sppy_client_core::api::ConnState::Connected;
         snap.playback.as_mut().unwrap().speed = speed;
-        snap.playlist = vec![Item {
-            item_id: ItemId(1),
+        let film = |id| Item {
+            item_id: ItemId(id),
             source: Source::Url { url: "https://example.org/v".into() },
-            title: "Film".into(),
-            duration_ms: Some(3_600_000),
+            title: format!("Film {id}"),
+            duration_ms: Some(36_000_000),
             added_by: ParticipantId(2),
             subtitles: vec![],
             fingerprint: None,
             watched: false,
-        }];
+        };
+        snap.playlist = vec![film(1), film(2)];
         app.show(snap);
         app
+    }
+
+    /// Nothing lies over the buttons: a click on one is not a jump for the whole room.
+    #[test]
+    fn the_buttons_can_be_clicked_in_a_small_window() {
+        let mut app = at_speed(1.0, ControlMode::Everyone);
+        app.sent();
+        app.harness.get_by_label("Next").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::PlaylistSelect(ItemId(2))]);
+        app.harness.get_by_label("From the start").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::Seek(0)]);
+        // And there is a slider to drag.
+        let slider = app.harness.get_by_role_and_label(Role::Slider, "Position").rect();
+        assert!(slider.width() >= 60.0 && slider.right() <= 640.0, "{slider}");
     }
 
     #[test]

@@ -555,13 +555,11 @@ fn a_player_that_opens_the_next_item_at_normal_speed_gets_the_rooms_again() {
     h.event(PlayerEvent::Pause(true));
     h.event(PlayerEvent::Speed(1.0));
     h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
-    assert_eq!(player_cmds(&h.input(Input::Tick)), [PlayerCmd::Play]);
-    h.event(PlayerEvent::Pause(false));
-    let mut effects = Vec::new();
-    for _ in 0..12 {
-        effects.extend(h.later(250).input(Input::Tick));
-    }
-    assert!(speeds(&effects).contains(&1.25), "{effects:?}");
+    assert_eq!(
+        player_cmds(&h.input(Input::Tick)),
+        [PlayerCmd::SetSpeed(1.25), PlayerCmd::Play],
+        "before it plays, or it falls behind at once"
+    );
 }
 
 /// Where a seek lands says how long it took only if the room played on meanwhile.

@@ -115,3 +115,31 @@ fn a_player_is_brought_back_with_few_seeks() {
         assert!(seeks <= max_seeks, "{case}: seeks: {seeks}");
     }
 }
+
+/// Whoever joins has a player at 1×, paused, wherever the room is.
+#[test]
+fn a_player_starts_at_the_speed_of_the_room() {
+    for catch_up in [CatchUp::Speed, CatchUp::Jumps] {
+        for room_speed in [0.5, 1.5, 2.0] {
+            let mut ctl = DriftController::new(SyncParams::default());
+            ctl.set_catch_up(catch_up);
+            let start = 60_000.0;
+            let mut m =
+                Model { pos: start, speed: 1.0, paused: true, seek_until: None, queue: vec![] };
+            let mut worst = 0.0f64;
+            for now in (0..30_000).step_by(STEP_MS as usize) {
+                let target = start + now as f64 * room_speed;
+                if now % TICK_MS == 0 {
+                    let t = Target { position_ms: target as u64, playing: true, room_speed };
+                    let observed =
+                        Observed { position_ms: m.pos as u64, paused: m.paused, speed: m.speed };
+                    let commands = ctl.update(now, &t, &observed);
+                    m.queue.extend(commands.into_iter().map(|c| (now + CMD_LATENCY_MS, c)));
+                }
+                worst = worst.max((m.pos - target).abs());
+                m.step(now);
+            }
+            assert!(worst <= dead_band(), "{catch_up:?} at {room_speed}: {worst} ms off");
+        }
+    }
+}
