@@ -104,7 +104,7 @@ fn node(app: &mut SppyApp, ui: &mut egui::Ui, n: &LibraryNode, can_add: bool, de
 }
 
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    let can_add = snap.can_control();
+    let can_add = snap.can_control() && snap.connected();
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut app.ui.library_query)
@@ -115,7 +115,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         if !app.ui.library_query.is_empty() && ui.button("✕").clicked() {
             app.ui.library_query.clear();
         }
-        if snap.is_host && ui.button("Rescan").clicked() {
+        if snap.is_host && ui.add_enabled(snap.connected(), egui::Button::new("Rescan")).clicked() {
             app.send(UiCommand::RescanLibrary);
             // The library folders are also where this computer finds its local copies.
             app.apply_media_folders(true);

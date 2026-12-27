@@ -698,7 +698,7 @@ impl eframe::App for SppyApp {
                         }
                     });
                 ui.add_space(8.0);
-                ui::chat::show(self, ui);
+                ui::chat::show(self, ui, snap.connected());
             });
         let content = ui::theme::content_frame(ui);
         egui::CentralPanel::default().frame(content).show(ui, |ui| {

@@ -10,7 +10,7 @@ use crate::app::SppyApp;
 /// The current item's title and the transport: previous, play/pause, next, the position.
 pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let (Some(_), Some(pb)) = (&snap.room, &snap.playback) else { return };
-    let can = snap.can_control();
+    let can = snap.can_control() && snap.connected();
     let ids: Vec<ItemId> = snap.playlist.iter().map(|i| i.item_id).collect();
     let pos_in_list = pb.item_id.and_then(|id| ids.iter().position(|i| *i == id));
     let current = pos_in_list.map(|i| &snap.playlist[i]);
@@ -28,7 +28,9 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                             egui::RichText::new("NOW PLAYING").small().strong().color(theme::MUTED),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if let Some(speed) = speed_choice(ui, pb.speed, can) {
+                            if let Some(speed) = speed_choice(ui, pb.speed, can)
+                                && can
+                            {
                                 app.send(UiCommand::SetSpeed(speed));
                             }
                         });
@@ -92,7 +94,7 @@ pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             if !beside.inner {
                 ui.horizontal(|ui| position(app, ui, pb.position_ms, duration, can));
             }
-            if undo_jump(ui, snap) {
+            if ui.add_enabled_ui(can, |ui| undo_jump(ui, snap)).inner {
                 app.send(UiCommand::UndoSeek);
             }
         });
@@ -214,11 +216,14 @@ fn playlist_controls(ui: &mut egui::Ui, room: &RoomState, items: usize) -> Optio
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let (Some(room), Some(pb)) = (&snap.room, &snap.playback) else { return };
     let can = snap.can_control();
+    let can_now = can && snap.connected();
     let ids: Vec<ItemId> = snap.playlist.iter().map(|i| i.item_id).collect();
 
     if can
         && !snap.playlist.is_empty()
-        && let Some(cmd) = playlist_controls(ui, room, snap.playlist.len())
+        && let Some(cmd) =
+            ui.add_enabled_ui(can_now, |ui| playlist_controls(ui, room, snap.playlist.len())).inner
+        && can_now
     {
         app.send(cmd);
     }
@@ -240,12 +245,12 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             }
             let r = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click()));
             // Double-click plays another item; on the current one it would restart it for everyone.
-            if can && !is_current && r.on_hover_text("Double-click to play").double_clicked() {
+            if can_now && !is_current && r.on_hover_text("Double-click to play").double_clicked() {
                 app.send(UiCommand::PlaylistSelect(item.item_id));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if hovered {
-                    if can {
+                    if can_now {
                         if theme::icon(ui, "✕", "Remove") {
                             app.send(UiCommand::PlaylistRemove(item.item_id));
                         }
@@ -300,7 +305,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             let typed = app.ui.url.trim().to_owned();
             let link =
                 sppy_common::weblink::web_link(&sppy_client_core::media::normalize_url(&typed));
-            if ui.add_enabled(link.is_some(), egui::Button::new("Add link")).clicked()
+            if ui.add_enabled(can_now && link.is_some(), egui::Button::new("Add link")).clicked()
                 && let Some(url) = link.clone()
             {
                 app.send(UiCommand::PlaylistAdd(vec![Source::Url { url }]));
@@ -499,6 +504,72 @@ mod tests {
         app.harness.get_by_label("2×").click();
         app.harness.run();
         assert_eq!(app.sent(), [UiCommand::SetSpeed(2.0)]);
+    }
+
+    /// Whatever only asks the server for something is off while there is no connection: it
+    /// would be dropped. What is typed stays, to be used once the room is back.
+    #[test]
+    fn without_a_connection_nothing_is_asked_of_the_server() {
+        use sppy_client_core::api::{ConnState, DelayHint};
+        let mut app = at_speed(1.0, ControlMode::Everyone);
+        app.harness.set_size(egui::vec2(980.0, 1000.0));
+        app.harness.state_mut().ui.url = "https://example.org/new".into();
+        let mut online = Snapshot {
+            is_host: true,
+            library: Some(vec![]),
+            delay_hint: Some(DelayHint {
+                participant_id: ParticipantId(2),
+                nickname: "bob".into(),
+            }),
+            undo_seek: jumped(ControlMode::Everyone).undo_seek,
+            playback: app.harness.state().snapshot().playback,
+            playlist: app.harness.state().snapshot().playlist,
+            ..crate::testing::in_room(1, "bob")
+        };
+        // It waits for everyone to say that they are ready.
+        online.room.as_mut().unwrap().ready_check = true;
+        online.playback.as_mut().unwrap().stage = Stage::Waiting(Wait {
+            reason: WaitReason::ItemStart,
+            waiting_for: vec![ParticipantId(1), ParticipantId(2)],
+            then_play: true,
+        });
+        let connection = ConnState::Reconnecting { attempt: 1, refused: None };
+        let offline = Snapshot { connection, ..online.clone() };
+        for (snap, off) in [(online, false), (offline, true)] {
+            app.show(snap);
+            let node = |role, label: &str| {
+                let node = app.harness.get_by_role_and_label(role, label);
+                assert_eq!(node.accesskit_node().is_disabled(), off, "{label}, offline: {off}");
+            };
+            for label in ["Pause", "Next", "From the start"] {
+                let node = app.harness.get_by_label(label);
+                assert_eq!(node.accesskit_node().is_disabled(), off, "{label}, offline: {off}");
+            }
+            for button in [
+                "Back to 12:34",
+                "Shuffle",
+                "Add link",
+                "⋯",
+                "Rotate invite",
+                "Don't wait",
+                "Start without them",
+                "Don't wait for bob",
+            ] {
+                node(Role::Button, button);
+            }
+            node(Role::Slider, "Position");
+            node(Role::ComboBox, "Speed");
+            node(Role::CheckBox, "on Ready");
+            node(Role::CheckBox, "I'm ready");
+            let lists = app.harness.get_all_by_role(Role::ComboBox);
+            assert!(lists.into_iter().all(|n| n.accesskit_node().is_disabled() == off));
+            app.harness.state_mut().ui.tab = crate::app::Tab::Library;
+            app.harness.run();
+            let rescan = app.harness.get_by_role_and_label(Role::Button, "Rescan");
+            assert_eq!(rescan.accesskit_node().is_disabled(), off, "Rescan");
+            app.harness.state_mut().ui.tab = crate::app::Tab::Playlist;
+        }
+        assert_eq!(app.harness.state().ui.url, "https://example.org/new");
     }
 
     /// Also one that is not in the list; those who may not change it see it all the same.

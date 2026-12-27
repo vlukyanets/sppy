@@ -131,32 +131,37 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     }
                     if menu {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.menu_button("⋯", |ui| {
-                                let mut wait = p.waited_for;
-                                if theme::tick(ui, &mut wait, "The room waits for them")
-                                    .on_hover_text(
-                                        "Unticked, the room starts and plays on without \
+                            ui.add_enabled_ui(snap.connected(), |ui| {
+                                ui.menu_button("⋯", |ui| {
+                                    if !snap.connected() {
+                                        ui.disable();
+                                    }
+                                    let mut wait = p.waited_for;
+                                    if theme::tick(ui, &mut wait, "The room waits for them")
+                                        .on_hover_text(
+                                            "Unticked, the room starts and plays on without \
                                          waiting for their player",
-                                    )
-                                    .changed()
-                                {
-                                    app.send(UiCommand::SetWait(p.id, wait));
-                                }
-                                if !snap.is_host {
-                                    return;
-                                }
-                                if room.control_mode == ControlMode::Selected {
-                                    let mut allowed = p.can_control;
-                                    if theme::tick(ui, &mut allowed, "May control playback")
+                                        )
                                         .changed()
                                     {
-                                        app.send(UiCommand::SetCanControl(p.id, allowed));
+                                        app.send(UiCommand::SetWait(p.id, wait));
                                     }
-                                }
-                                if ui.button("Remove from the room…").clicked() {
-                                    app.ui.confirm_kick = Some((p.id, p.nickname.clone()));
-                                    ui.close();
-                                }
+                                    if !snap.is_host {
+                                        return;
+                                    }
+                                    if room.control_mode == ControlMode::Selected {
+                                        let mut allowed = p.can_control;
+                                        if theme::tick(ui, &mut allowed, "May control playback")
+                                            .changed()
+                                        {
+                                            app.send(UiCommand::SetCanControl(p.id, allowed));
+                                        }
+                                    }
+                                    if ui.button("Remove from the room…").clicked() {
+                                        app.ui.confirm_kick = Some((p.id, p.nickname.clone()));
+                                        ui.close();
+                                    }
+                                });
                             });
                         });
                     }
@@ -226,7 +231,7 @@ pub fn kick_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                  others need the new link.",
         );
         ui.horizontal(|ui| {
-            if ui.button("Remove").clicked() {
+            if ui.add_enabled(snap.connected(), egui::Button::new("Remove")).clicked() {
                 app.send(UiCommand::Kick(pid));
                 if app.ui.kick_new_link {
                     app.send(UiCommand::RotateInvite);

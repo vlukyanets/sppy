@@ -202,6 +202,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether the server gets what is asked of it now: without a connection, requests are
+    /// dropped.
+    pub fn connected(&self) -> bool {
+        self.connection == ConnState::Connected
+    }
+
     /// Whether I may control playback and edit the playlist (spec §4.4).
     pub fn can_control(&self) -> bool {
         let (Some(me), Some(room)) = (self.me, &self.room) else { return false };
