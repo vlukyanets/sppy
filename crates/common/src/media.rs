@@ -86,10 +86,11 @@ mod tests {
         assert!(made.success());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send((fingerprint(&pipe).is_err(), crate::duration::duration_ms(&pipe)));
+            let _ = tx
+                .send((fingerprint(&pipe).is_err(), crate::duration::duration_ms(&pipe).is_err()));
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(5));
-        assert_eq!(got.expect("it waits for the pipe"), (true, None));
+        assert_eq!(got.expect("it waits for the pipe"), (true, true));
     }
 
     #[test]

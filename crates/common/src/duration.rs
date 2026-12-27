@@ -7,6 +7,7 @@
 //! Only headers and a few small windows are read, never the whole file. Sizes and loop
 //! counts are bounded, so a broken file gives `None` rather than a long read.
 
+use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -15,11 +16,42 @@ const MAX_ELEMENTS: usize = 10_000;
 /// Header elements we read whole (Info, SeekHead, mvhd, …) are small.
 const MAX_HEADER_BYTES: u64 = 1 << 20;
 
-/// Duration in milliseconds, if the container header says it.
-pub fn duration_ms(path: &Path) -> Option<u64> {
-    let file = crate::media::open_file(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    from_reader(&mut BufReader::new(file), len)
+/// Duration in milliseconds, if the container header says it. An error: the file could not be
+/// read, which says nothing of its header.
+pub fn duration_ms(path: &Path) -> io::Result<Option<u64>> {
+    let file = crate::media::open_file(path)?;
+    let len = file.metadata()?.len();
+    let mut r = BufReader::new(Watched { file, failed: None });
+    let found = from_reader(&mut r, len);
+    match r.into_inner().failed.take() {
+        Some(e) if found.is_none() => Err(e),
+        _ => Ok(found),
+    }
+}
+
+/// A file that remembers the first error in reading it: the parsers only see that nothing
+/// more came. Not one in seeking: a broken header may point anywhere.
+struct Watched {
+    file: File,
+    failed: Option<io::Error>,
+}
+
+impl Read for Watched {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buf).map_err(|e| {
+            let kind = e.kind();
+            if kind != io::ErrorKind::Interrupted {
+                self.failed.get_or_insert(e);
+            }
+            kind.into()
+        })
+    }
+}
+
+impl Seek for Watched {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.file.seek(to)
+    }
 }
 
 /// [`duration_ms`] for any seekable source of `len` bytes.

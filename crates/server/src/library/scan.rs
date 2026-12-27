@@ -46,6 +46,14 @@ pub struct Library {
     skipped: HashSet<PathBuf>,
 }
 
+/// What came of reading files.
+#[derive(Debug, Default)]
+pub struct FilesRead {
+    pub files: usize,
+    /// A drive gave errors for one of them, and may be well again later.
+    pub missed: bool,
+}
+
 /// First 16 hex chars of `blake3` keyed with `key` of `root_path + "\0" + relative_path`,
 /// with `/` separators. The folder's path, not its name: a folder renamed keeps its ids.
 pub fn file_id(key: &LibraryKey, root_path: &Path, rel_path: &Path) -> FileId {
@@ -208,14 +216,14 @@ impl Library {
         }
     }
 
-    /// Fill in fingerprints and durations, from the cache or by reading the files. Returns
-    /// how many files were read; `read` is told what each of them gave.
+    /// Fill in fingerprints and durations, from the cache or by reading the files. `read` is
+    /// told what each of them gave.
     pub fn fill_metadata(
         &mut self,
         cache: &mut FingerprintCache,
         read: &dyn Fn(FingerprintCache),
-    ) -> usize {
-        let mut count = 0;
+    ) -> FilesRead {
+        let mut done = FilesRead::default();
         for f in self.files.iter_mut().filter(|f| f.fingerprint.is_none()) {
             match cache.get(&f.abs_path, f.size, f.mtime) {
                 Some(fp) => f.fingerprint = Some(fp.clone()),
@@ -227,22 +235,29 @@ impl Library {
                     }
                     Err(e) => {
                         tracing::warn!("cannot fingerprint {}: {e}", f.abs_path.display());
+                        done.missed |= may_pass(&e);
                         continue;
                     }
                 },
             }
             f.duration_ms = match cache.duration(&f.abs_path, f.size, f.mtime) {
                 Some(d) => d,
-                None => {
-                    let d = sppy_common::duration::duration_ms(&f.abs_path);
-                    cache.set_duration(&f.abs_path, d);
-                    read(cache.only(&f.abs_path));
-                    count += 1;
-                    d
-                }
+                None => match sppy_common::duration::duration_ms(&f.abs_path) {
+                    Ok(d) => {
+                        cache.set_duration(&f.abs_path, d);
+                        read(cache.only(&f.abs_path));
+                        done.files += 1;
+                        d
+                    }
+                    Err(e) => {
+                        tracing::warn!("cannot read the length of {}: {e}", f.abs_path.display());
+                        done.missed |= may_pass(&e);
+                        None
+                    }
+                },
             };
         }
-        count
+        done
     }
 
     /// Folder tree per root: directories first, then files, by name (case-insensitive).

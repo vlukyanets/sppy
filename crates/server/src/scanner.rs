@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use sppy_common::config::MediaRoot;
 
-use crate::library::{FingerprintCache, Library, LibraryKey, OutsideLinks, is_out_of_reach};
+use crate::library::{
+    FilesRead, FingerprintCache, Library, LibraryKey, OutsideLinks, is_out_of_reach,
+};
 use crate::looks::Looks;
 
 /// What a scan found.
@@ -164,34 +166,34 @@ impl Scanner {
         let mut complete = silent.is_empty();
         for (root, mut files) in found {
             let done = match metadata {
-                Metadata::Known => true,
+                Metadata::Known => Some(FilesRead::default()),
                 Metadata::Read(save) => self.read(root, files.clone(), cache, save),
             };
-            complete &= done && files.is_complete();
+            complete &= done.as_ref().is_some_and(|d| !d.missed) && files.is_complete();
             // The files are known, whatever became of reading them.
             files.fill_known_metadata(cache);
             library.add(files);
-            if done {
+            if done.is_some() {
                 self.answered(&root.path, Kind::Read);
             }
         }
         Scanned { library, silent, complete }
     }
 
-    /// Read what the cache does not know of `files`; whether it came to the end.
+    /// Read what the cache does not know of `files`; `None` if it did not come to the end.
     fn read(
         &self,
         root: &MediaRoot,
         mut files: Library,
         cache: &mut FingerprintCache,
         save: &dyn Fn(&FingerprintCache),
-    ) -> bool {
+    ) -> Option<FilesRead> {
         let (mut known, all) = (cache.clone(), self.read.clone());
         let work = move |_: &Path, news: &dyn Fn(FingerprintCache)| {
             files.fill_metadata(&mut known, &|read| {
                 all.lock().expect("read").merge(read.clone());
                 news(read);
-            });
+            })
         };
         let mut saved = Instant::now();
         let done = self.ask(&root.path, Kind::Read, WORK, work, |read| {
@@ -204,7 +206,7 @@ impl Scanner {
         if done.is_none() {
             tracing::warn!("reading the files in {} takes too long", root.path.display());
         }
-        done.is_some()
+        done
     }
 
     /// `path` is in time again: should it be too slow once more, that is a new outage.
@@ -412,6 +414,18 @@ mod tests {
 
     fn titles(scanned: &Scanned) -> Vec<&str> {
         scanned.library.files().map(|f| f.title.as_str()).collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scan_that_could_not_read_a_film_is_not_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        let films = root("films", dir.path());
+        // Reading its first bytes is an I/O error.
+        std::os::unix::fs::symlink("/proc/self/mem", films.path.join("bad.mkv")).unwrap();
+        let found = scan(&Scanner::new(|| {}), &[films]);
+        assert_eq!(titles(&found), ["bad", "films"]);
+        assert!(!found.complete, "it is read again");
     }
 
     /// The `nth` time it is asked, the folder answers only to what is sent, or once the
