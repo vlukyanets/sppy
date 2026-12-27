@@ -218,6 +218,11 @@ impl ClientMachine {
         ) {
             self.items.before_open = true;
         }
+        self.drop_current();
+    }
+
+    /// Forget the current item, and stop its download: another item's would wait for it.
+    fn drop_current(&mut self) {
         if let Some(c) = self.items.current.take()
             && matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
             && let Some(file_id) = c.file_id
@@ -252,9 +257,8 @@ impl ClientMachine {
 
     /// The player is gone: it has nothing loaded any more.
     pub(crate) fn player_lost(&mut self) {
-        self.items.current = None;
         self.items.before_open = false;
-        self.on_item_left();
+        self.drop_current();
     }
 
     pub(crate) fn on_player_opened(&mut self) {

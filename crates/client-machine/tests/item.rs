@@ -462,6 +462,17 @@ fn a_new_item_cancels_the_old_download() {
     assert_eq!(locates(&effects)[0].0, ItemId(2));
 }
 
+/// Left going, it would hold up the download of whatever the room is at by the time the
+/// player is opened again: there is one download at a time.
+#[test]
+fn a_closed_player_cancels_the_download() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    found(&mut h, 1, Located::default());
+    assert_eq!(cancels(&h.player(PlayerInput::Gone { code: Some(0) })), [file_id(&item)]);
+}
+
 #[test]
 fn a_removed_current_item_ignores_its_late_results() {
     let mut h = preload();
