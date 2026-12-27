@@ -8,4 +8,4 @@ mod scan;
 pub use cache::FingerprintCache;
 pub use key::LibraryKey;
 pub use places::{OutsideLinks, SharedPlaces};
-pub use scan::{Library, LibraryFile, file_id};
+pub use scan::{Avoid, Library, LibraryFile, file_id};

@@ -23,25 +23,32 @@ impl Seen {
     }
 }
 
+#[cfg(test)]
+type Before = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+
+#[derive(Clone, Default)]
 pub struct Looks {
-    /// How long a folder may take before it counts as not there.
-    pub wait: Duration,
     /// Tests: runs before each look, and may hold it up.
     #[cfg(test)]
-    pub before: std::sync::Arc<dyn Fn(&Path) + Send + Sync>,
-}
-
-impl Default for Looks {
-    fn default() -> Looks {
-        Looks {
-            wait: WAIT,
-            #[cfg(test)]
-            before: std::sync::Arc::new(|_| {}),
-        }
-    }
+    pub before: Option<Before>,
+    /// Tests: the folder that is not waited for so long, whatever the machine is busy with.
+    #[cfg(test)]
+    pub short: Option<(PathBuf, Duration)>,
 }
 
 impl Looks {
+    /// How long the folder may take before it counts as not there.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    pub fn wait(&self, path: &Path) -> Duration {
+        #[cfg(test)]
+        if let Some((short, wait)) = &self.short
+            && path.starts_with(short)
+        {
+            return *wait;
+        }
+        WAIT
+    }
+
     /// What `look` finds at `path`, on a thread of its own, however long it takes. Not on
     /// the runtime's threads: it would wait for them when it stops.
     pub fn at<T: Send + 'static>(
@@ -55,7 +62,9 @@ impl Looks {
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             #[cfg(test)]
-            before(&path);
+            if let Some(before) = before {
+                before(&path);
+            }
             let _ = tx.send(look(&path));
         });
         rx

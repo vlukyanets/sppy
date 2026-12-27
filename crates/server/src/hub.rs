@@ -15,10 +15,11 @@ use sppy_proto::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::clock::ServerClock;
-use crate::library::Library;
+use crate::library::{FingerprintCache, LibraryKey, OutsideLinks};
 use crate::looks::{Looks, Seen};
-use crate::media::{SharedMedia, scan_with_fingerprints};
+use crate::media::SharedMedia;
 use crate::room::{Effect, FileInfo, JoinRequest, JoinRole, Joined, Room, RoomConfig};
+use crate::scanner::{Metadata, Scanned, Scanner};
 use crate::{rooms, tokens};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -78,8 +79,10 @@ pub enum HubInput {
     /// asked for is dropped.
     LibraryUpdated {
         generation: u64,
-        library: Option<Library>,
+        scanned: Option<Scanned>,
     },
+    /// A folder a scan had left out answers after all.
+    FolderBack,
     /// The embedding app replaced the shared folders.
     SetMediaFolders(Vec<MediaRoot>),
     /// A shared folder being looked at has not answered in time; it still may.
@@ -335,6 +338,7 @@ pub struct Hub {
     room_config: RoomConfig,
     media: Arc<SharedMedia>,
     folders: Folders,
+    scanner: Scanner,
     scan_generation: u64,
     /// A scan runs. Another one waits for it: at once they would hash the same files again
     /// and write the fingerprint cache through the same temporary file.
@@ -354,6 +358,32 @@ pub struct Hub {
     rooms_looked_up: Option<u64>,
 }
 
+/// A full scan, files read included (blocking). What was read is kept for the next one.
+fn scan(
+    scanner: &Scanner,
+    key: &LibraryKey,
+    roots: &[MediaRoot],
+    links: OutsideLinks,
+    data_dir: &Path,
+) -> Scanned {
+    let save = |cache: &FingerprintCache| {
+        if let Err(e) = cache.save(data_dir) {
+            tracing::warn!("cannot save fingerprint cache: {e}");
+        }
+    };
+    let mut cache = FingerprintCache::load(data_dir);
+    let before = cache.clone();
+    let scanned = scanner.scan(key, roots, links, &mut cache, Metadata::Read(&save));
+    // The files of a folder that does not answer are not gone.
+    if scanned.silent.is_empty() {
+        cache.forget_absent(scanned.library.files().map(|f| f.abs_path.as_path()));
+    }
+    if cache != before {
+        save(&cache);
+    }
+    scanned
+}
+
 impl Hub {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -363,6 +393,7 @@ impl Hub {
         room_config: RoomConfig,
         media: Arc<SharedMedia>,
         folders: Folders,
+        scanner: Scanner,
         self_tx: mpsc::UnboundedSender<HubInput>,
     ) -> Hub {
         assert!(!slots.is_empty(), "the main room is always there");
@@ -373,6 +404,7 @@ impl Hub {
             room_config,
             media,
             folders,
+            scanner,
             scan_generation: 0,
             scanning: false,
             scan_wanted: false,
@@ -389,6 +421,11 @@ impl Hub {
     /// however many were asked for meanwhile.
     pub fn spawn_scan(&mut self) {
         self.scan_generation += 1;
+        self.scan_again();
+    }
+
+    /// One more scan of the same folders. What a scan running now finds is still good.
+    fn scan_again(&mut self) {
         if self.scanning {
             self.scan_wanted = true;
         } else {
@@ -403,16 +440,16 @@ impl Hub {
         let links = self.folders.links;
         let key = self.folders.key.clone();
         let data_dir = self.data_dir.clone();
+        let scanner = self.scanner.clone();
         let tx = self.self_tx.clone();
         let delay = Duration::from_millis(self.folders.hash_delay_ms);
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            let scan = tokio::task::spawn_blocking(move || {
-                scan_with_fingerprints(&key, &roots, links, &data_dir)
-            });
-            let library =
+            let scan =
+                tokio::task::spawn_blocking(move || scan(&scanner, &key, &roots, links, &data_dir));
+            let scanned =
                 scan.await.inspect_err(|e| tracing::error!("library scan failed: {e}")).ok();
-            let _ = tx.send(HubInput::LibraryUpdated { generation, library });
+            let _ = tx.send(HubInput::LibraryUpdated { generation, scanned });
         });
     }
 
@@ -431,7 +468,7 @@ impl Hub {
     fn look_at_folder(&mut self, path: PathBuf) {
         let mut look = self.looks.at(&path, Seen::at);
         self.looking.insert(path.clone(), false);
-        let wait = self.looks.wait;
+        let wait = self.looks.wait(&path);
         let tx = self.self_tx.clone();
         tokio::spawn(async move {
             let seen = match tokio::time::timeout(wait, &mut look).await {
@@ -449,6 +486,10 @@ impl Hub {
     fn folder_seen(&mut self, path: PathBuf, seen: Option<Seen>) {
         let before = self.folders_msg();
         let last = self.seen.remove(&path);
+        // The scans since it went have not seen its files.
+        if seen.as_ref().is_some_and(|s| s.there) && last.as_ref().is_some_and(|s| !s.there) {
+            self.scan_again();
+        }
         let seen = seen.unwrap_or(Seen { there: false, real: last.and_then(|s| s.real) });
         self.seen.insert(path, seen);
         if self.folders_msg() != before {
@@ -475,7 +516,7 @@ impl Hub {
             let root = folders::new_folder_beside(&roots, path, name.as_deref(), real)?;
             Ok((root, Seen::at(path)))
         });
-        let wait = self.looks.wait;
+        let wait = self.looks.wait(&wanted.path);
         let tx = self.self_tx.clone();
         tokio::spawn(async move {
             let found = match tokio::time::timeout(wait, check).await {
@@ -701,16 +742,22 @@ impl Hub {
             HubInput::FolderChecked { wanted, among, found } => {
                 self.folder_checked(wanted, among, found);
             }
-            HubInput::LibraryUpdated { generation, library } => {
+            HubInput::FolderBack => {
+                self.scan_again();
+                self.look_at_folders();
+            }
+            HubInput::LibraryUpdated { generation, scanned } => {
                 self.scanning = false;
                 if std::mem::take(&mut self.scan_wanted) {
                     self.start_scan();
                 }
-                let Some(lib) = library.filter(|_| generation == self.scan_generation) else {
-                    return;
-                };
+                let scanned = scanned.filter(|_| generation == self.scan_generation);
+                let Some(Scanned { library: mut lib, silent }) = scanned else { return };
+                let mut library = self.media.library.write().expect("library lock");
+                lib.keep_files(&silent, &library);
                 let (infos, tree) = (lib.file_infos(), lib.tree());
-                *self.media.library.write().expect("library lock") = lib;
+                *library = lib;
+                drop(library);
                 self.publish_library(now, infos, tree);
             }
             HubInput::Shutdown { .. } => unreachable!("handled in run"),
@@ -1119,6 +1166,10 @@ mod tests {
             key: crate::library::LibraryKey::fixed(),
         };
         let (self_tx, self_rx) = mpsc::unbounded_channel();
+        let back = self_tx.clone();
+        let scanner = Scanner::new(move || {
+            let _ = back.send(HubInput::FolderBack);
+        });
         let hub = Hub::new(
             vec![slot],
             ServerClock::new(),
@@ -1126,6 +1177,7 @@ mod tests {
             config,
             Arc::default(),
             folders,
+            scanner,
             self_tx,
         );
         (hub, self_rx)
@@ -1230,14 +1282,14 @@ mod tests {
         let (mut hub, mut rx) = hub_sharing(&[("Films", &gone)]);
         let (answer, answers) = std::sync::mpsc::channel::<()>();
         let answers = std::sync::Mutex::new(answers);
-        hub.looks.wait = Duration::from_millis(100);
+        hub.looks.short = Some((gone.clone(), Duration::from_millis(100)));
         let held = gone.clone();
         // Until `answer` is dropped.
-        hub.looks.before = Arc::new(move |path| {
+        hub.looks.before = Some(Arc::new(move |path| {
             if path.starts_with(&held) {
                 let _ = answers.lock().unwrap().recv();
             }
-        });
+        }));
         let (seat, mut sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
         let shows = |films| move |hub: &Hub| shown(hub).contains(&("Films".into(), films));
         run_until(&mut hub, &mut rx, shows(false)).await;
@@ -1246,12 +1298,83 @@ mod tests {
         let told = tokio::select! { told = denied(&mut sent) => told, () = run => unreachable!() };
         let problem = MediaFolderProblem::NotFound;
         assert_eq!(told, (7, ErrorCode::MediaFolder { problem }));
-        hub.looks.wait = Duration::from_secs(10);
         add(&mut hub, seat, 8, &good);
         run_until(&mut hub, &mut rx, |hub| hub.folders.roots.len() == 2).await;
         assert_eq!(shown(&hub), [("Films".into(), false), ("good".into(), true)]);
         drop(answer);
         run_until(&mut hub, &mut rx, shows(true)).await;
+    }
+
+    /// It may only be slow, or back in a moment: what plays from it plays on.
+    #[tokio::test]
+    async fn the_files_of_a_folder_that_no_longer_answers_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let [gone, good] = ["gone", "good"].map(|name| dir.path().join(name));
+        for path in [&gone, &good] {
+            std::fs::create_dir(path).unwrap();
+            std::fs::write(path.join("film.mkv"), "x").unwrap();
+        }
+        let (mut hub, mut rx) = hub_sharing(&[("Gone", &gone), ("Good", &good)]);
+        hub.folders.hash_delay_ms = 0;
+        hub.data_dir = dir.path().join("data");
+        hub.spawn_scan();
+        scanned(&mut hub, &mut rx).await;
+        std::fs::write(good.join("new.mkv"), "y").unwrap();
+        let (answer, answers) = std::sync::mpsc::channel::<()>();
+        let answers = std::sync::Mutex::new(answers);
+        hub.scanner.looks.short = Some((gone.clone(), Duration::from_millis(100)));
+        hub.scanner.looks.before = Some(Arc::new(move |path| {
+            if path == gone {
+                let _ = answers.lock().unwrap().recv();
+            }
+        }));
+        hub.spawn_scan();
+        scanned(&mut hub, &mut rx).await;
+        let titles = |hub: &Hub| {
+            let library = hub.media.library.read().unwrap();
+            let mut titles: Vec<_> = library.files().map(|f| f.title.clone()).collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(titles(&hub), ["film", "film", "new"]);
+        // It answers, and is scanned by itself.
+        std::fs::write(dir.path().join("gone/more.mkv"), "z").unwrap();
+        drop(answer);
+        run_until(&mut hub, &mut rx, |hub| titles(hub).len() == 4).await;
+    }
+
+    /// It may do so again and again: were the scan running then given up, none would ever
+    /// bring anything.
+    #[tokio::test]
+    async fn a_folder_that_is_back_does_not_spoil_the_scan_running() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("film.mkv"), "x").unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[("A", dir.path())]);
+        hub.folders.hash_delay_ms = 0;
+        hub.data_dir = dir.path().join("data");
+        hub.spawn_scan();
+        hub.handle(HubInput::FolderBack);
+        scanned(&mut hub, &mut rx).await;
+        assert_eq!(hub.media.library.read().unwrap().files().count(), 1);
+        assert!(hub.scanning, "and one more comes");
+    }
+
+    /// A drive that gave errors for a while is seen again when a host joins.
+    #[tokio::test]
+    async fn a_folder_that_is_there_again_is_scanned() {
+        let dir = tempfile::tempdir().unwrap();
+        let films = dir.path().join("films");
+        let (mut hub, mut rx) = hub_sharing(&[("A", &films)]);
+        hub.folders.hash_delay_ms = 0;
+        hub.data_dir = dir.path().join("data");
+        hub.look_at_folders();
+        run_until(&mut hub, &mut rx, |hub| hub.looking.is_empty()).await;
+        assert!(!hub.scanning);
+        std::fs::create_dir(&films).unwrap();
+        std::fs::write(films.join("film.mkv"), "x").unwrap();
+        hub.look_at_folders();
+        scanned(&mut hub, &mut rx).await;
+        assert_eq!(hub.media.library.read().unwrap().files().count(), 1);
     }
 
     /// The host's connection may break while the folder is looked at.

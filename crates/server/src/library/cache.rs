@@ -32,7 +32,7 @@ struct Entry {
     parser: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FingerprintCache {
     entries: HashMap<String, Entry>,
 }
@@ -102,6 +102,19 @@ impl FingerprintCache {
                 parser: 0,
             },
         );
+    }
+
+    /// Only what is known of the file at `path`.
+    pub fn only(&self, path: &Path) -> FingerprintCache {
+        let entry = self.entries.get_key_value(path.to_string_lossy().as_ref());
+        FingerprintCache {
+            entries: entry.map(|(p, e)| (p.clone(), e.clone())).into_iter().collect(),
+        }
+    }
+
+    /// Take over what `other` knows.
+    pub fn merge(&mut self, other: FingerprintCache) {
+        self.entries.extend(other.entries);
     }
 
     /// Remember the duration read from the header of a cached file.
@@ -202,7 +215,7 @@ mod tests {
         let roots = [sppy_common::config::MediaRoot { name: "M".into(), path: dir.path().into() }];
         let mut lib = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
         let mut cache = FingerprintCache::default();
-        assert_eq!(lib.fill_metadata(&mut cache), 2);
+        assert_eq!(lib.fill_metadata(&mut cache, &|_| {}), 2);
         let duration = |lib: &crate::library::Library, name: &str| {
             lib.files().find(|f| f.title == name).unwrap().duration_ms
         };
@@ -217,7 +230,7 @@ mod tests {
         cache.save(data.path()).unwrap();
         let mut cache = FingerprintCache::load(data.path());
         let mut lib2 = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
-        assert_eq!(lib2.fill_metadata(&mut cache), 0, "nothing read again");
+        assert_eq!(lib2.fill_metadata(&mut cache, &|_| {}), 0, "nothing read again");
         assert_eq!(duration(&lib2, "a"), Some(1_500));
     }
 
@@ -246,7 +259,7 @@ mod tests {
             let mut cache = FingerprintCache::load(data.path());
             let mut lib =
                 crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
-            let read = lib.fill_metadata(&mut cache);
+            let read = lib.fill_metadata(&mut cache, &|_| {});
             let file = lib.files().next().unwrap();
             assert_eq!(file.fingerprint.as_ref(), Some(&fp), "from the cache");
             (read, file.duration_ms)
