@@ -440,6 +440,34 @@ fn subtitles_go_with_the_media() {
     );
 }
 
+/// One that could not be downloaded, or that the host added since.
+#[test]
+fn a_cached_item_gets_missing_subtitles_from_the_server() {
+    let mut h = preload();
+    let mut item = file_item(1, Some(fp(1)));
+    item.subtitles =
+        (0..2).map(|index| Subtitle { index, label: None, ext: "srt".into() }).collect();
+    let id = file_id(&item).0;
+    playing(&mut h, vec![item]);
+    let effects = found(
+        &mut h,
+        1,
+        Located {
+            cached: Some("/cache/x".into()),
+            subtitles_present: vec![false, true],
+            ..Located::default()
+        },
+    );
+    let on_disk = PathBuf::from("/cache").join(format!("{id}.sub1.srt"));
+    assert_eq!(
+        loads(&effects),
+        [(
+            MediaSource::Path("/cache/x".into()),
+            vec![MediaSource::Url(subtitle_url(RELAY, &id, 0)), MediaSource::Path(on_disk)]
+        )]
+    );
+}
+
 #[test]
 fn a_malformed_file_id_is_refused() {
     let mut h = preload();
