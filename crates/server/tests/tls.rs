@@ -47,7 +47,7 @@ async fn a_certificate_that_cannot_be_read_is_an_error_not_a_reason_for_a_new_on
             Ok(server) => panic!("started with the pin {}", server.cert_pin),
             Err(e) => e.to_string(),
         };
-        assert!(told.contains(file) && told.contains("rotate-cert"), "{told}");
+        assert!(told.contains(file) && told.contains("delete"), "{told}");
         assert_eq!(std::fs::read(dir.path().join("tls-cert.der")).unwrap_or(cert.clone()), cert);
     };
     #[cfg(unix)]

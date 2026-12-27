@@ -43,9 +43,10 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServerTls, ServerError> {
     let read = |path: &Path| {
         std::fs::read(path).map_err(|e| {
             ServerError::State(format!(
-                "cannot read {}: {e}. The links given out need it: let the user the server runs \
-                 as read it, or run `sppy-server rotate-cert` as that user and give out new links",
-                path.display()
+                "cannot read {}: {e}. The links given out need it: make it readable for the user \
+                 the server runs as, or delete {} for a new certificate and give out new links",
+                path.display(),
+                cert.display()
             ))
         })
     };
