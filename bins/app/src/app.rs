@@ -1,6 +1,7 @@
 //! Application state and the top-level layout.
 
 use sppy_client_core::api::{ClientHandle, Snapshot, UiCommand, UiEvent};
+use sppy_common::link::ServerAddress;
 use std::time::{Duration, Instant};
 
 use sppy_client_core::config::{ClientConfig, ClientPaths, SavedServer};
@@ -90,6 +91,8 @@ pub struct SppyApp {
     /// Runs the client core and the embedded server; must outlive the window.
     pub rt: Runtime,
     pub handle: ClientHandle,
+    /// The server last joined with a link; `None` for the one running here.
+    joined: Option<ServerAddress>,
     /// Shared with the client core: changing it affects the next player launch.
     pub launcher: AnyLauncher,
     /// What the launcher starts now; Save restarts the player when the settings differ.
@@ -202,6 +205,7 @@ impl SppyApp {
             update_check: None,
             start_check_done: false,
             updater,
+            joined: None,
             install_download: None,
             install_confirmed: false,
             install_ready: None,
@@ -229,6 +233,20 @@ impl SppyApp {
         self.launcher.set_setup(self.player_setup.clone());
         self.ui.player_problem = None;
         self.send(UiCommand::RestartPlayer);
+    }
+
+    /// Join the server the form names.
+    pub fn connect(&mut self) {
+        let address = self.ui.address.trim().to_owned();
+        self.remember_server(&address);
+        self.joining(sppy_common::link::parse_address(&address).ok());
+        let nickname = self.ui.nickname.trim().to_owned();
+        self.send(UiCommand::Connect { address, nickname });
+    }
+
+    /// Another try to join a room, at `server` or (`None`) the one running here.
+    fn joining(&mut self, server: Option<ServerAddress>) {
+        self.joined = server;
     }
 
     /// Remember the nickname and server for next time.
@@ -316,6 +334,7 @@ impl SppyApp {
 
     /// Join the room of the server running here again (after Disconnect).
     pub fn rejoin_own_room(&mut self) {
+        self.joining(None);
         let Some(host) = &self.host else { return };
         let cmd = UiCommand::BecomeHostConnect {
             listen: host.local_addr,
@@ -473,6 +492,7 @@ impl SppyApp {
         match rx.try_recv() {
             Ok(Ok(handle)) => {
                 self.host_starting = None;
+                self.joining(None);
                 self.send(UiCommand::BecomeHostConnect {
                     listen: handle.local_addr,
                     host_token: handle.host_token.clone(),
@@ -502,8 +522,17 @@ impl SppyApp {
         (options, chosen)
     }
 
-    /// Invite link for the embedded server.
+    /// Whether the room is, or would be, on the server running here.
+    pub fn in_own_room(&self) -> bool {
+        self.host.is_some() && self.joined.is_none()
+    }
+
+    /// Invite link for the room: at the address it was joined at, or for the embedded server
+    /// the one chosen to be reached by.
     pub fn invite_link(&self, token: &str) -> Option<String> {
+        if let Some(server) = &self.joined {
+            return Some(ServerAddress { token: Some(token.into()), ..server.clone() }.to_link());
+        }
         let host = self.host.as_ref()?;
         let (port, pin) = (host.local_addr.port(), host.cert_pin.as_str());
         let (options, chosen) = self.invite_hosts();
