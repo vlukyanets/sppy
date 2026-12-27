@@ -144,6 +144,10 @@ impl DriftController {
         // Play/pause state is corrected immediately, even while settling.
         if target.playing && observed.paused {
             if self.may_send_pause(false, now_ms) {
+                // Nothing corrects the speed while settling: it has to be right from the start.
+                if (current_speed - target.room_speed).abs() > SPEED_EPS {
+                    self.set_speed(target.room_speed, &mut out);
+                }
                 out.push(Correction::Play);
                 // Starting playback: a seek now is invisible, so fix any drift right away.
                 if abs > self.p.dead_band_ms {
