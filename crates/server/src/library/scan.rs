@@ -2,9 +2,9 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use std::{fs, io};
 
 use sppy_common::config::MediaRoot;
 use sppy_common::media::{is_subtitle, is_video};
@@ -42,7 +42,7 @@ pub struct Library {
     files: Vec<LibraryFile>,
     index: HashMap<FileId, usize>,
     places: SharedPlaces,
-    /// What the scan did not touch as it does not answer.
+    /// What the scan could not see: it does not answer, or gives errors.
     skipped: Vec<PathBuf>,
 }
 
@@ -57,6 +57,27 @@ pub fn file_id(key: &LibraryKey, root_path: &Path, rel_path: &Path) -> FileId {
 
 fn hidden(name: &str) -> bool {
     name.starts_with('.')
+}
+
+/// Whether an error says nothing of what is there, as those of a failing drive or a lost
+/// connection.
+fn may_pass(error: &io::Error) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+    match error.raw_os_error() {
+        // No such drive, server or share: `NotFound` to Rust.
+        Some(15 | 53 | 67) if cfg!(windows) => return true,
+        // Links that lead in a circle.
+        Some(40) if cfg!(target_os = "linux") => return false,
+        Some(62) if cfg!(target_os = "macos") => return false,
+        _ => {}
+    }
+    !matches!(error.kind(), NotFound | NotADirectory | PermissionDenied)
+}
+
+/// Whether the shared folder `path` cannot be seen now, but may be again: it is on a drive
+/// that fails or was pulled out. Nobody deletes a folder and goes on sharing it.
+pub fn is_out_of_reach(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound || may_pass(&e))
 }
 
 impl Library {
@@ -94,6 +115,7 @@ impl Library {
         let mut lib = Library { roots: vec![root.clone()], ..Library::default() };
         if !root.path.is_dir() {
             tracing::warn!("media folder {} is not a directory, skipping", root.path.display());
+            lib.skipped.extend(is_out_of_reach(&root.path).then(|| root.path.clone()));
             return lib;
         }
         let skipped = RefCell::default();
@@ -103,6 +125,8 @@ impl Library {
         lib.files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         lib.places = places;
         lib.skipped = skipped.into_inner();
+        // Pulled out half way, a drive looks as if its files were deleted.
+        lib.skipped.extend(is_out_of_reach(&root.path).then(|| root.path.clone()));
         lib.index_files();
         lib
     }
@@ -115,12 +139,13 @@ impl Library {
     }
 
     /// Take the files of `folders`, and those behind what was skipped, from `before`, the
-    /// library until now: this scan could not see them.
+    /// library until now: this scan could not see them, or not all.
     pub fn keep_files(&mut self, folders: &[PathBuf], before: &Library) {
         let unseen = |f: &&LibraryFile| {
             folders.contains(&f.root) || self.skipped.iter().any(|s| f.abs_path.starts_with(s))
         };
-        let kept: Vec<_> = before.files.iter().filter(unseen).cloned().collect();
+        let new = |f: &&LibraryFile| !self.index.contains_key(&f.file_id);
+        let kept: Vec<_> = before.files.iter().filter(unseen).filter(new).cloned().collect();
         self.files.extend(kept);
         self.index_files();
     }
@@ -400,6 +425,13 @@ impl Walk<'_> {
         silent
     }
 
+    /// What was at `path` may still be there, unless the error says otherwise.
+    fn failed(&self, path: &Path, error: &io::Error) {
+        if may_pass(error) {
+            self.skipped.borrow_mut().push(path.to_owned());
+        }
+    }
+
     fn folder(
         &self,
         dir: &Path,
@@ -417,12 +449,21 @@ impl Walk<'_> {
             Ok(e) => e,
             Err(e) => {
                 tracing::warn!("cannot read {}: {e}", dir.display());
+                self.failed(dir, &e);
                 return;
             }
         };
         let mut videos = Vec::new();
         let mut subs = Vec::new();
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    tracing::warn!("cannot read all of {}: {e}", dir.display());
+                    self.failed(dir, &e);
+                    break;
+                }
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             if hidden(&name) {
                 continue;
@@ -431,7 +472,13 @@ impl Walk<'_> {
             if self.is_silent(&entry) {
                 continue;
             }
-            let Ok(meta) = fs::metadata(&path) else { continue };
+            let meta = match fs::metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) => {
+                    self.failed(&path, &e);
+                    continue;
+                }
+            };
             (self.working)();
             if !(meta.is_dir() || is_video(&path) || is_subtitle(&path))
                 || leads_out(places, &entry)
@@ -615,6 +662,21 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["Renamed"]);
         assert!(!lib.keep_roots(&[root("Renamed", &a)]), "nothing changed");
+    }
+
+    #[test]
+    fn only_some_errors_say_that_a_file_is_gone() {
+        use std::io::ErrorKind::*;
+        let passes = |kind: io::ErrorKind| may_pass(&kind.into());
+        assert!([NotFound, PermissionDenied, NotADirectory].into_iter().all(|k| !passes(k)));
+        // An I/O error and a lost connection, as Linux has them.
+        #[cfg(target_os = "linux")]
+        assert!([5, 107, 116].into_iter().all(|e| may_pass(&io::Error::from_raw_os_error(e))));
+        #[cfg(target_os = "linux")]
+        assert!(!may_pass(&io::Error::from_raw_os_error(40)), "a loop stays one");
+        #[cfg(windows)]
+        assert!([15, 53, 67].into_iter().all(|e| may_pass(&io::Error::from_raw_os_error(e))));
+        assert!([NotConnected, TimedOut, Other].into_iter().all(passes));
     }
 
     #[test]

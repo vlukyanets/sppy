@@ -9,14 +9,14 @@ use std::time::{Duration, Instant};
 
 use sppy_common::config::MediaRoot;
 
-use crate::library::{FingerprintCache, Library, LibraryKey, OutsideLinks};
+use crate::library::{FingerprintCache, Library, LibraryKey, OutsideLinks, is_out_of_reach};
 use crate::looks::Looks;
 
 /// What a scan found.
 #[derive(Debug)]
 pub struct Scanned {
     pub library: Library,
-    /// The folders that did not answer: `library` has none of their files.
+    /// The folders that did not answer or are not there: `library` has none of their files.
     pub silent: Vec<PathBuf>,
 }
 
@@ -102,12 +102,19 @@ impl Scanner {
         let mut silent: Vec<PathBuf> = Vec::new();
         // All at once: several that do not answer take no longer than one.
         std::thread::scope(|s| {
-            let look =
-                |path| self.ask(path, Kind::Look, 1, |path, _: &dyn Fn(())| path.is_dir(), |()| {});
+            let look = |path| {
+                self.ask(
+                    path,
+                    Kind::Look,
+                    1,
+                    |path, _: &dyn Fn(())| !is_out_of_reach(path),
+                    |()| {},
+                )
+            };
             let asked: Vec<_> =
                 folders.iter().map(|r| (&r.path, s.spawn(move || look(&r.path)))).collect();
             for (path, answer) in asked {
-                if !answer.join().is_ok_and(|a| a.is_some()) {
+                if !answer.join().is_ok_and(|a| a == Some(true)) {
                     silent.push(path.clone());
                 }
             }
@@ -141,7 +148,7 @@ impl Scanner {
             }
         }
         for path in &silent {
-            tracing::warn!("media folder {} does not answer, leaving it out", path.display());
+            tracing::warn!("media folder {} cannot be reached, leaving it out", path.display());
         }
         let mut library = Library::empty(roots, links);
         for (root, mut files) in found {
@@ -613,6 +620,42 @@ mod tests {
         let scanned = scan(&scanner, &roots);
         assert_eq!(titles(&scanned), ["real"]);
         assert_eq!(scanned.silent, [roots[1].path.clone()]);
+    }
+
+    /// A drive that fails, or was pulled out, has not lost its files.
+    #[test]
+    fn known_files_of_a_folder_that_is_not_there_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = ["good", "gone"].map(|name| root(name, dir.path()));
+        let (scanner, _answer, _back) = scanner(Path::new("/none"), &[]);
+        let before = scan(&scanner, &roots);
+        std::fs::rename(&roots[1].path, dir.path().join("elsewhere")).unwrap();
+        let mut after = scan(&scanner, &roots);
+        after.library.keep_files(&after.silent, &before.library);
+        assert_eq!(titles(&after), ["good", "gone"]);
+        // A film deleted from a folder that is there is gone.
+        std::fs::remove_file(roots[0].path.join("good.mkv")).unwrap();
+        let mut last = scan(&scanner, &roots);
+        last.library.keep_files(&last.silent, &after.library);
+        assert_eq!(titles(&last), ["gone"]);
+    }
+
+    /// Only a file or folder that is not there is gone; any other error may pass.
+    #[cfg(unix)]
+    #[test]
+    fn known_files_that_give_an_error_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [root("films", dir.path())];
+        let (scanner, _answer, _back) = scanner(Path::new("/none"), &[]);
+        let before = scan(&scanner, &roots);
+        let film = roots[0].path.join("films.mkv");
+        std::fs::remove_file(&film).unwrap();
+        // The error easiest to have: a name too long.
+        std::os::unix::fs::symlink("x".repeat(300), &film).unwrap();
+        let mut after = scan(&scanner, &roots);
+        assert!(titles(&after).is_empty());
+        after.library.keep_files(&after.silent, &before.library);
+        assert_eq!(titles(&after), ["films"]);
     }
 
     #[test]
