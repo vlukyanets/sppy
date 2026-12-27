@@ -5,6 +5,7 @@ use sppy_proto::{ErrorCode, NoticeAction, Participant, ParticipantId, PlayerRepo
 use super::{
     CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, Member, PLAYBACK_BURST,
     PLAYBACK_REFILL_MS, REPORT_BURST, REPORT_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS, Room,
+    StageEvent,
 };
 use crate::rate::TokenBucket;
 
@@ -81,6 +82,7 @@ impl Room {
             counted_stall: None,
             delays_told: false,
         });
+        self.deserted_since = None;
         let waited_for = self.join_wait(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
@@ -125,8 +127,10 @@ impl Room {
         m.info.connected = true;
         m.disconnected_at = None;
         let pid = m.info.id;
+        let stalled = m.info.status == PlayerReport::Stalled;
+        self.deserted_since = None;
         // Still stalled, they report nothing new.
-        if m.info.status == PlayerReport::Stalled {
+        if stalled {
             self.stalled_since.insert(pid, now_ms);
         }
         let waited_for = self.counts(pid) && self.join_wait(pid);
@@ -160,6 +164,7 @@ impl Room {
             entry.drift_ms = None;
             self.progress_dirty = true;
         }
+        self.note_if_deserted(now_ms);
         let mut effects = vec![self.broadcast_room()];
         effects.extend(self.reevaluate_wait(now_ms));
         effects
@@ -171,10 +176,43 @@ impl Room {
             // The notice goes first so clients still know the nickname when rendering it.
             let mut effects =
                 vec![Self::notice(Some(pid), NoticeAction::Left), self.broadcast_room()];
+            self.note_if_deserted(now_ms);
+            effects.extend(self.pause_if_empty(now_ms));
             effects.extend(self.go_on_with_the_others(now_ms));
             effects
         } else {
             Vec::new()
+        }
+    }
+
+    fn note_if_deserted(&mut self, now_ms: u64) {
+        if !self.members.iter().any(|m| m.info.connected) {
+            self.deserted_since.get_or_insert(now_ms);
+        }
+    }
+
+    /// The last one is gone: whoever comes next finds the room where it was watched last, not
+    /// films further. An item that has not started waits for them, and then plays.
+    fn pause_if_empty(&mut self, now_ms: u64) -> Vec<Effect> {
+        let plays = self.stage.wants_to_play() && !super::stage::is_starting(&self.stage);
+        if !self.members.is_empty() || !plays {
+            return Vec::new();
+        }
+        let position_ms = self.last_seen_position_ms(now_ms);
+        self.go(now_ms, StageEvent::Pause);
+        self.rebase(now_ms, position_ms);
+        self.playback_changed();
+        self.cause = None;
+        vec![self.broadcast_playback(), Effect::Persist]
+    }
+
+    /// Where the item is, or was when the last one connected was lost.
+    pub(super) fn last_seen_position_ms(&self, now_ms: u64) -> u64 {
+        match self.deserted_since {
+            None => self.expected_position_ms(now_ms),
+            Some(since) if since >= self.at_server_ms => self.expected_position_ms(since),
+            // What the room did since then nobody saw.
+            Some(_) => self.position_ms,
         }
     }
 

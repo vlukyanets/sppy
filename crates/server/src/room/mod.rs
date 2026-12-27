@@ -188,6 +188,8 @@ pub struct Room {
     lag_stop: Option<lag::LagStop>,
     /// When the last such wait ended.
     lag_stopped_at: Option<u64>,
+    /// Since when nobody here is connected.
+    deserted_since: Option<u64>,
 }
 
 impl Room {
@@ -222,6 +224,7 @@ impl Room {
             items_dirty: Vec::new(),
             lag_stop: None,
             lag_stopped_at: None,
+            deserted_since: None,
         }
     }
 

@@ -377,6 +377,9 @@ stateDiagram-v2
     Paused --> Waiting: another chosen
 ```
 
+- When the last participant leaves, or is not back within a minute after losing the connection,
+  the room pauses where they left it (an item that ended within that minute stays ended). An
+  item that has not started yet waits for the next one to come.
 - When the current item is removed and none comes after it, the room is `Empty` again,
   whatever it was doing.
 - The room waits only for those who are connected, have a player open that can show the item,

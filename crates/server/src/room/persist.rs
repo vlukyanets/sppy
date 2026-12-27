@@ -31,7 +31,7 @@ impl Room {
             playlist: self.playlist.clone(),
             next_item_id: self.next_item_id,
             current: self.item_id,
-            position_ms: self.expected_position_ms(now_ms),
+            position_ms: self.last_seen_position_ms(now_ms),
             control_mode: self.control_mode,
             lag_policy: self.lag_policy,
             ready_check: self.ready_check,
