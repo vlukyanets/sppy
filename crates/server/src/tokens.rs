@@ -54,11 +54,10 @@ pub fn load(data_dir: &Path) -> Result<Option<Tokens>, ServerError> {
     }
 }
 
-/// When the tokens file of `data_dir` last changed, and its size: what a running server
-/// compares to notice a change made from the command line.
-pub fn stamp(data_dir: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let meta = fs::metadata(data_dir.join(TOKENS_FILE)).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+/// What the tokens file of `data_dir` holds, for a running server to notice a change made from
+/// the command line. Its time would not do: two changes in a row may have the same.
+pub fn stamp(data_dir: &Path) -> Option<Vec<u8>> {
+    fs::read(data_dir.join(TOKENS_FILE)).ok()
 }
 
 pub fn rotate_host(data_dir: &Path) -> Result<Tokens, ServerError> {

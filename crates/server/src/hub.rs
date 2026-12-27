@@ -157,7 +157,7 @@ pub struct RoomSlot {
     pub dir: PathBuf,
     pub tokens: SharedTokens,
     /// The tokens file as last read ([`tokens::stamp`]): the command line may change it.
-    tokens_stamp: Option<(std::time::SystemTime, u64)>,
+    tokens_stamp: Option<Vec<u8>>,
     /// [`rooms::is_new`] would mean that the room was removed and added again.
     marked_if_new: bool,
     /// Removed from the command line while the server runs: nobody joins it any more and
@@ -1130,6 +1130,22 @@ mod tests {
         let fresh = tokens::rotate_invite(&dir).unwrap();
         slot.watch_files(true);
         assert!(!slot.closed);
+        assert_eq!(slot.invite(), fresh.invite);
+    }
+
+    /// Two changes within one tick of the file system's clock have the same time, and the file
+    /// the same size.
+    #[test]
+    fn new_links_are_taken_up_whatever_the_time_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        tokens::load_or_create(dir.path()).unwrap();
+        let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
+        let path = dir.path().join(tokens::TOKENS_FILE);
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let fresh = tokens::rotate_invite(dir.path()).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        slot.watch_files(false);
         assert_eq!(slot.invite(), fresh.invite);
     }
 
