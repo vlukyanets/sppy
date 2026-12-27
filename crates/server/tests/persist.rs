@@ -68,6 +68,43 @@ async fn a_state_that_cannot_be_read_is_kept_aside() {
     }
 }
 
+/// A big library takes minutes to hash. Stopped before that is over, the server still knows
+/// its playlist's files by what is in them.
+#[tokio::test]
+async fn fingerprints_survive_a_restart_during_the_scan() {
+    let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(media.path().join("Movie.mkv"), b"movie").unwrap();
+    let cfg = sppy_server::ServerConfig {
+        media: vec![sppy_server::MediaRoot { name: "M".into(), path: media.path().into() }],
+        ..test_config()
+    };
+    let server = start_server(dir.path(), cfg.clone()).await;
+    let id = server.file_id(media.path(), std::path::Path::new("Movie.mkv"));
+    let (mut h, _) =
+        TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
+            .await;
+    h.recv_until(|m| {
+        matches!(m, ServerMsg::Library { roots } if format!("{roots:?}").contains("Fingerprint"))
+    })
+    .await;
+    let sources = vec![Source::File { file_id: id }];
+    h.send(ClientMsg::command(1, Action::PlaylistAdd { sources, after: None })).await;
+    let added =
+        h.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if !items.is_empty())).await;
+    let ServerMsg::Playlist { items } = added else { unreachable!() };
+    assert!(items[0].fingerprint.is_some());
+    server.shutdown().await;
+
+    let still_hashing = sppy_server::ServerConfig { hash_delay_ms: 600_000, ..cfg };
+    for restart in 1..=2 {
+        let server = start_server(dir.path(), still_hashing.clone()).await;
+        let auth = Auth::Host { token: server.host_token.clone() };
+        let (_h, w) = TestClient::join(server.local_addr, auth, "h").await;
+        assert_eq!(w.playlist[0].fingerprint, items[0].fingerprint, "restart {restart}");
+        server.shutdown().await;
+    }
+}
+
 /// A playlist saved by a server that made its file ids another way (an older version,
 /// here: another key) still plays: its items find their files by fingerprint.
 #[tokio::test]
