@@ -283,3 +283,65 @@ async fn an_items_subtitles_together_stay_within_the_cache_limit() {
     assert!(on_disk.iter().map(|(_, size)| size).sum::<u64>() <= 1_000, "{on_disk:?}");
     assert!(on_disk.iter().all(|(name, _)| !name.ends_with(".part")), "{on_disk:?}");
 }
+
+/// Sends the next tenth of a file of `total` bytes on each connection, then drops it.
+async fn serve_in_tenths(listener: tokio::net::TcpListener, total: usize) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    while let Ok((mut connection, _)) = listener.accept().await {
+        let mut request = vec![0u8; 8192];
+        let n = connection.read(&mut request).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..n]).to_lowercase();
+        let from = request
+            .split_once("bytes=")
+            .map_or(0, |(_, range)| range.split('-').next().unwrap().parse().unwrap());
+        let status = match from {
+            _ if from >= total => {
+                let head = format!(
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\n\
+                     Content-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                connection.write_all(head.as_bytes()).await.unwrap();
+                continue;
+            }
+            0 => "200 OK".to_owned(),
+            _ => {
+                format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{total}", total - 1)
+            }
+        };
+        let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", total - from);
+        connection.write_all(head.as_bytes()).await.unwrap();
+        connection.write_all(&vec![1; (total / 10).min(total - from)]).await.unwrap();
+    }
+}
+
+/// A long film over a poor connection: only tries that bring nothing count as failed.
+#[tokio::test]
+async fn a_download_that_gets_on_is_not_given_up() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/f", listener.local_addr().unwrap());
+    tokio::spawn(serve_in_tenths(listener, 100_000));
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("a");
+    let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
+    dl.enqueue(job("a", url, dest.clone()), Priority::Current);
+    let (ev, _) = until_final(&mut rx).await;
+    assert_eq!(ev, DownloadEvent::Done { file_id: FileId("a".into()) });
+    assert_eq!(std::fs::metadata(&dest).unwrap().len(), 100_000);
+}
+
+/// The part on disk is of a longer file that the host has replaced: how far that one had got
+/// says nothing about this one.
+#[tokio::test]
+async fn a_part_of_a_replaced_file_does_not_hide_that_it_gets_on() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/f", listener.local_addr().unwrap());
+    tokio::spawn(serve_in_tenths(listener, 100_000));
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("a");
+    std::fs::write(dir.path().join("a.part"), vec![2; 150_000]).unwrap();
+    let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
+    dl.enqueue(job("a", url, dest.clone()), Priority::Current);
+    let (ev, _) = until_final(&mut rx).await;
+    assert_eq!(ev, DownloadEvent::Done { file_id: FileId("a".into()) });
+    assert_eq!(std::fs::read(&dest).unwrap(), vec![1; 100_000]);
+}

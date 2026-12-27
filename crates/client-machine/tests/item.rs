@@ -178,6 +178,68 @@ fn a_failed_download_falls_back_to_streaming() {
     assert_eq!(progress(&effects), [Delivery::Stream]);
 }
 
+/// Preload with a download that failed as the connection was down, now opened as a stream.
+fn fallen_back() -> (Harness, Item) {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    found(&mut h, 1, Located::default());
+    h.conn(ConnInput::Disconnected { reason: "reset".into() });
+    h.input(Input::Download(DownloadInput::Failed { file_id: file_id(&item), attempts: 5 }));
+    found(&mut h, 1, Located::default());
+    (h, item)
+}
+
+fn reconnected(h: &mut Harness, item: &Item) -> Vec<Effect> {
+    h.conn(ConnInput::Connected {
+        welcome: welcome(vec![item.clone()], playback(Some(1), 0, 0, false)),
+        resumed: true,
+    })
+}
+
+#[test]
+fn a_download_that_failed_with_the_connection_goes_on_once_it_is_back() {
+    let (mut h, item) = fallen_back();
+    h.event(failure());
+    assert_eq!(locates(&reconnected(&mut h, &item)).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), [(file_id(&item), Priority::Current)]);
+}
+
+/// The stream was still opening when the connection came back, and broke only later.
+#[test]
+fn a_fallback_that_opens_after_the_reconnect_stays_a_stream() {
+    let (mut h, item) = fallen_back();
+    reconnected(&mut h, &item);
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    assert_eq!(locates(&h.event(failure())).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), []);
+    assert_eq!(loads(&effects).len(), 1);
+}
+
+/// The player gave up on the stream only after the connection was back.
+#[test]
+fn a_fallback_that_never_opened_is_downloaded_after_the_reconnect() {
+    let (mut h, item) = fallen_back();
+    reconnected(&mut h, &item);
+    assert_eq!(locates(&h.event(failure())).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), [(file_id(&item), Priority::Current)]);
+}
+
+/// Going back to a download in the middle would take it out of the room's playback.
+#[test]
+fn a_fallback_that_plays_stays_a_stream() {
+    let (mut h, item) = fallen_back();
+    h.event(PlayerEvent::FileLoaded { duration_ms: Some(600_000), title: None });
+    reconnected(&mut h, &item);
+    assert_eq!(locates(&h.event(failure())).len(), 1);
+    let effects = found(&mut h, 1, Located::default());
+    assert_eq!(downloads(&effects), []);
+    assert_eq!(loads(&effects).len(), 1);
+}
+
 #[test]
 fn an_unknown_fingerprint_waits_then_gives_up() {
     let mut h = preload();

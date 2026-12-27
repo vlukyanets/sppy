@@ -273,6 +273,15 @@ impl ClientMachine {
     }
 
     pub(crate) fn items_on_joined(&mut self) {
+        // Downloads may work again. What plays as a stream, or is about to, stays one: a
+        // download would take it out of the room's playback.
+        let streamed = self
+            .items
+            .current
+            .as_ref()
+            .filter(|c| matches!(c.phase, Phase::Opening(_) | Phase::Following(_)))
+            .map(|c| c.id);
+        self.items.stream_fallback.retain(|id| Some(*id) == streamed);
         let wanted = self.current_item_id();
         if let Some(c) = &mut self.items.current
             && Some(c.id) == wanted
@@ -296,6 +305,10 @@ impl ClientMachine {
         let Some(c) = &mut self.items.current else { return };
         if c.cut_off && joined {
             let id = c.id;
+            if matches!(c.phase, Phase::Opening(_)) {
+                // It never played: a download takes nothing away.
+                self.items.stream_fallback.remove(&id);
+            }
             self.resolve(id);
             return;
         }
