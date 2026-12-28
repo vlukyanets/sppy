@@ -10,6 +10,8 @@ dir=$(mktemp -d)
 servers=()
 stop() {
   for pid in "${servers[@]}"; do kill "$pid" 2>/dev/null || true; done
+  # A server asked to stop still saves its state: rm fails on a file that turns up meanwhile.
+  for pid in "${servers[@]}"; do wait "$pid" 2>/dev/null || true; done
   rm -rf "$dir"
 }
 trap stop EXIT
