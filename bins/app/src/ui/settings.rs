@@ -497,10 +497,20 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 &edited.ytdlp_options,
                 &edited.extra_args,
             );
+            let footer_height =
+                |ui: &egui::Ui, id| egui::PanelState::load(ui.ctx(), id).map(|p| p.size().y);
+            let footer_id = ui.scope_id().with_salt(egui::IdSalt::new("settings-footer"));
+            let before = footer_height(ui, footer_id);
             egui::Panel::bottom("settings-footer")
                 .frame(egui::Frame::NONE)
                 .show_separator_line(false)
                 .show(ui, |ui| (save, reset) = footer(ui, blocker, &mut edited.confirm_reset));
+            if before.is_some() && before != footer_height(ui, footer_id) {
+                // It was placed by its height of before: too low, or with a gap below it. The
+                // window must not shrink by that gap.
+                ui.expand_to_include_rect(ui.max_rect());
+                ui.ctx().request_discard("the height below the settings changed");
+            }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let c = &mut edited.config;
                 restart |= player_card(
@@ -1113,6 +1123,35 @@ mod tests {
                 assert!(screen.contains_rect(save.union(reset)), "{size}, {setting}: {save:?}");
                 let shown = rect(setting);
                 assert!(shown.bottom() <= save.top(), "{size}, {setting}: {shown:?}, {save:?}");
+            }
+        }
+    }
+
+    /// The question changes the height of what is below the settings.
+    #[test]
+    fn save_and_the_reset_question_stay_in_the_window() {
+        for size in [egui::vec2(640.0, 420.0), egui::vec2(980.0, 640.0)] {
+            let mut app = crate::testing::app(crate::testing::config());
+            app.harness.set_size(size);
+            app.harness.state_mut().ui.settings_open = true;
+            app.harness.run();
+            for (button, shown) in
+                [("Reset to defaults", &["Save", "Reset", "Cancel"][..]), ("Cancel", &["Save"])]
+            {
+                app.harness.get_by_role_and_label(Role::Button, button).click();
+                app.harness.step();
+                // The click is seen by now. Every frame from here on is a whole one.
+                for frame in 0..4 {
+                    app.harness.step();
+                    let window = app.harness.get_by_role_and_label(Role::Window, "Settings").rect();
+                    for label in shown {
+                        let rect = app.harness.get_by_role_and_label(Role::Button, label).rect();
+                        assert!(
+                            window.contains_rect(rect),
+                            "{size}, {frame} after {button}: {label} at {rect:?} in {window:?}"
+                        );
+                    }
+                }
             }
         }
     }
