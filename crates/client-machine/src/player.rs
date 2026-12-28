@@ -34,11 +34,19 @@ pub(crate) struct Player {
     pub speed: f64,
     /// When it last crashed and was restarted.
     last_crash_ms: Option<u64>,
+    /// A restart was asked for while it was starting: with the settings of before.
+    restart_once_up: bool,
 }
 
 impl Default for Player {
     fn default() -> Player {
-        Player { state: PlayerState::None, paused: true, speed: 1.0, last_crash_ms: None }
+        Player {
+            state: PlayerState::None,
+            paused: true,
+            speed: 1.0,
+            last_crash_ms: None,
+            restart_once_up: false,
+        }
     }
 }
 
@@ -87,6 +95,11 @@ impl ClientMachine {
                 if self.player.state != PlayerState::Launching {
                     return;
                 }
+                if self.player.restart_once_up {
+                    self.out.push(Effect::KillPlayer);
+                    self.launch_again();
+                    return;
+                }
                 self.player.state = PlayerState::Open { capabilities };
                 // Players are started paused.
                 self.player.paused = true;
@@ -95,6 +108,10 @@ impl ClientMachine {
             }
             PlayerInput::LaunchFailed { not_installed, message } => {
                 if self.player.state != PlayerState::Launching {
+                    return;
+                }
+                if self.player.restart_once_up {
+                    self.launch_again();
                     return;
                 }
                 self.player.state = PlayerState::None;
@@ -170,9 +187,17 @@ impl ClientMachine {
         self.ensure_player();
     }
 
+    /// The one that was starting has the settings of before: another one instead.
+    fn launch_again(&mut self) {
+        self.player.restart_once_up = false;
+        self.player.state = PlayerState::None;
+        self.ensure_player();
+    }
+
     /// Kill it and start a new one with the launcher's current settings.
     pub(crate) fn restart_player(&mut self) {
         if self.player.state == PlayerState::Launching {
+            self.player.restart_once_up = true;
             return;
         }
         if self.player.is_open() {

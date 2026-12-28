@@ -171,6 +171,29 @@ fn restart_player_kills_it_and_clears_the_crash_window() {
     assert_eq!(launches(&h.later(10).player(PlayerInput::Gone { code: None })), 1);
 }
 
+/// Another player or other arguments were picked while the one before was still starting:
+/// it started with the old ones.
+#[test]
+fn a_restart_asked_for_while_the_player_starts_is_made_once_it_is_up() {
+    let failed = PlayerInput::LaunchFailed { not_installed: None, message: "old path".into() };
+    for (first, kills) in [(PlayerInput::Launched { capabilities: caps() }, 1), (failed, 0)] {
+        let mut h = Harness::new();
+        h.connected(welcome(vec![file_item(1, None)], playback(Some(1), 0, 0, true)));
+        for _ in 0..2 {
+            assert_eq!(launches(&h.ui(UiCommand::RestartPlayer)), 0, "one at a time");
+        }
+        let effects = h.later(10).player(first);
+        assert_eq!(launches(&effects), 1);
+        assert_eq!(effects.iter().filter(|e| matches!(e, Effect::KillPlayer)).count(), kills);
+        assert_eq!(emitted(&effects), [], "the old one's failure is of no interest");
+        assert_eq!(player_cmds(&effects), []);
+        assert!(!h.snap().player_open);
+        let effects = h.later(10).player(PlayerInput::Launched { capabilities: caps() });
+        assert_eq!(launches(&effects), 0, "once");
+        assert!(h.snap().player_open);
+    }
+}
+
 #[test]
 fn chat_and_notices_show_only_in_an_open_player() {
     let mut h = Harness::new();
