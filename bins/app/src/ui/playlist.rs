@@ -7,6 +7,10 @@ use sppy_proto::{ItemId, Repeat, RoomState, Source};
 use super::theme;
 use crate::app::SppyApp;
 
+/// What [`now_playing`] takes at most: in a small window, where the position has a row of
+/// its own.
+pub const NOW_PLAYING_HEIGHT: f32 = 185.0;
+
 /// The current item's title and the transport: previous, play/pause, next, the position.
 pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let (Some(_), Some(pb)) = (&snap.room, &snap.playback) else { return };

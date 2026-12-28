@@ -712,7 +712,13 @@ impl eframe::App for SppyApp {
             });
         let content = ui::theme::content_frame(ui);
         egui::CentralPanel::default().frame(content).show(ui, |ui| {
-            ui::banners(self, ui, &snap);
+            // However much there is to tell, the player's buttons stay in view below it.
+            let room = (ui.available_height() - ui::playlist::NOW_PLAYING_HEIGHT).max(60.0);
+            egui::ScrollArea::vertical()
+                .id_salt("banners")
+                .max_height(room)
+                .auto_shrink([false, true])
+                .show(ui, |ui| ui::banners(self, ui, &snap));
             ui::playlist::now_playing(self, ui, &snap);
             ui.add_space(10.0);
             ui::theme::segmented(

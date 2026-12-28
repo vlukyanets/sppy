@@ -280,6 +280,59 @@ mod status_tests {
 
     use crate::testing;
 
+    /// The more people a room waits for, the higher the waiting line: it must not push the
+    /// player's buttons out of the window.
+    #[test]
+    fn the_buttons_stay_in_view_however_many_are_waited_for() {
+        use sppy_proto::*;
+        for (width, height, people) in [(640.0, 420.0, 6), (980.0, 640.0, 12)] {
+            let mut app = testing::app(testing::config());
+            app.harness.set_size(egui::vec2(width, height));
+            let mut snap = testing::in_room(1, "bob");
+            let room = snap.room.as_mut().unwrap();
+            let other = room.participants[1].clone();
+            room.participants.extend((3..=people).map(|id| Participant {
+                id: ParticipantId(id),
+                nickname: format!("Participant {id}"),
+                ..other.clone()
+            }));
+            for p in &mut room.participants[1..] {
+                p.status = PlayerReport::Loading;
+            }
+            snap.playlist = vec![Item {
+                item_id: ItemId(1),
+                source: Source::Url { url: "https://example.org/v".into() },
+                title: "Film".into(),
+                duration_ms: Some(3_600_000),
+                added_by: ParticipantId(2),
+                subtitles: vec![],
+                fingerprint: None,
+                watched: false,
+            }];
+            let waiting_for = (2..=people).map(ParticipantId).collect();
+            let wait = Wait { reason: WaitReason::ItemStart, waiting_for, then_play: true };
+            snap.playback = Some(PlaybackState {
+                run: RunId(1),
+                item_id: Some(ItemId(1)),
+                stage: Stage::Waiting(wait),
+                position_ms: 0,
+                at_server_ms: 0,
+                speed: 1.0,
+                cause: None,
+            });
+            app.show(snap);
+            // Down to the last of them by scrolling.
+            let last = format!("Don't wait for Participant {people}");
+            app.harness.get_by_label(&last).scroll_to_me();
+            app.harness.run();
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            for label in ["Pause", "From the start", "Position", &last] {
+                let rect = app.harness.get_by_label(label).rect();
+                assert!(window.contains_rect(rect), "{width}, {people}: {label} {rect:?}");
+            }
+        }
+    }
+
     /// yt-dlp's errors are long, and so is the one about a client.toml that cannot be read.
     #[test]
     fn a_long_error_leaves_its_dismiss_button_and_the_version_in_view() {
