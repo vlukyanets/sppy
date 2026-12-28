@@ -80,6 +80,7 @@ fn invite_host_choice(app: &mut SppyApp, ui: &mut egui::Ui) {
         .on_hover_text("Address put into the invite link: pick the one others can reach");
     if picked == other {
         app.ui.custom_host = Some(app.config.host.public_address.clone().unwrap_or_default());
+        app.ui.focus_custom_host = true;
     } else if picked != chosen {
         let key = options[picked].key();
         app.change_config(|c| c.invite_host = Some(key.clone()));
@@ -91,13 +92,18 @@ fn custom_host_edit(app: &mut SppyApp, ui: &mut egui::Ui) {
     let Some(text) = app.ui.custom_host.as_mut() else { return };
     let edit = ui
         .add(egui::TextEdit::singleline(text).hint_text("host or host:port").desired_width(200.0));
-    if !edit.has_focus() && !edit.lost_focus() {
+    // Once: after that the keyboard is where the user clicked, in the chat for one.
+    if std::mem::take(&mut app.ui.focus_custom_host) {
         edit.request_focus();
     }
     let parsed = netaddr::parse_custom_host(text);
-    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let left_with = |key| edit.lost_focus() && ui.input(|i| i.key_pressed(key));
+    let (enter, escape) = (left_with(egui::Key::Enter), left_with(egui::Key::Escape));
+    if enter && parsed.is_err() {
+        edit.request_focus();
+    }
     let ok = ui.add_enabled(parsed.is_ok(), egui::Button::new("OK")).clicked();
-    let cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let cancel = ui.button("Cancel").clicked() || escape;
     if let Err(e) = &parsed
         && !text.trim().is_empty()
     {
@@ -607,6 +613,34 @@ mod tests {
         let mut app = testing::app(testing::config());
         app.show(testing::in_room(1, "bob"));
         assert!(app.harness.query_by_role_and_label(Role::Button, "Copy invite link").is_none());
+    }
+
+    /// It is ready to be typed into when it opens; then the keyboard goes where one clicks.
+    #[test]
+    fn the_field_for_another_address_does_not_keep_the_keyboard() {
+        let mut config = testing::config();
+        config.nickname = "Jack".into();
+        let mut app = hosting(config);
+        app.show(as_host("INVITE"));
+        let lists = app.harness.get_all_by_role(Role::ComboBox);
+        let top = lists.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        top.expect("the addresses").click();
+        app.harness.run();
+        app.harness.get_by_label("Other address…").click();
+        app.harness.run();
+        app.harness.event(egui::Event::Text("box.example".into()));
+        app.harness.run();
+        let typed = |app: &testing::TestApp| app.harness.state().ui.custom_host.clone();
+        assert_eq!(typed(&app).as_deref(), Some("box.example"));
+        app.harness.get_by_role_and_label(Role::TextInput, "Message").click();
+        app.harness.run();
+        app.harness.event(egui::Event::Text("hello".into()));
+        app.harness.run();
+        assert_eq!(app.harness.state().ui.chat, "hello");
+        assert_eq!(typed(&app).as_deref(), Some("box.example"), "still open");
+        app.harness.get_by_role_and_label(Role::Button, "OK").click();
+        app.harness.run();
+        assert_eq!(app.harness.state().config.invite_host.as_deref(), Some("box.example"));
     }
 
     /// In line with my name when there is room for it, else in a row of its own.

@@ -58,6 +58,8 @@ pub struct UiState {
     pub server_folder_name: String,
     /// The invite address being typed ("Other address…").
     pub custom_host: Option<String>,
+    /// That field has just been opened: it gets the keyboard.
+    pub focus_custom_host: bool,
     /// Folders the core searches for local copies, as last sent to it.
     pub media_folders: Vec<std::path::PathBuf>,
     /// An invite link that arrived while in a room (it is also in `address`).
@@ -198,6 +200,7 @@ impl SppyApp {
             local_ips: Vec::new(),
             local_ips_at: None,
             custom_host: None,
+            focus_custom_host: false,
             confirm_unshare: None,
             server_folder_path: String::new(),
             server_folder_name: String::new(),
