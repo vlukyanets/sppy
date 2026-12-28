@@ -87,11 +87,18 @@ impl EventLog {
             }
             return;
         }
-        // The history begins with the last lines shown: the rest was said meanwhile.
-        let known = (0..=shown.len().min(history.len()))
-            .rev()
-            .find(|n| shown[shown.len() - n..].iter().copied().eq(&history[..*n]))
-            .unwrap_or(0);
+        // The last lines shown are somewhere in the history, and what follows them was said
+        // meanwhile. The history may also begin before the log, which forgets its oldest
+        // lines. Of several such places the one with the most lines in common.
+        let mut known = 0;
+        let mut most = 0;
+        for end in 1..=history.len() {
+            let common = end.min(shown.len());
+            let last = shown[shown.len() - common..].iter().copied();
+            if common > most && last.eq(&history[end - common..end]) {
+                (known, most) = (end, common);
+            }
+        }
         for line in history.into_iter().skip(known) {
             self.add(line);
         }
@@ -158,6 +165,27 @@ mod tests {
         log.add_history(history(&["b", "c"]));
         log.add_history(Vec::new());
         assert_eq!(lines(&log), ["a", "b", "bob joined", "c"]);
+    }
+
+    /// The log holds fewer lines than the server remembers once notices pushed them out.
+    #[test]
+    fn history_that_begins_before_the_log_is_not_added_twice() {
+        let history = |lines: &[&str]| lines.iter().map(|l| said(l)).collect::<Vec<_>>();
+        for (shown, told, after) in [
+            (["c", "d"], &["a", "b", "c", "d", "e"][..], &["c", "d", "e"][..]),
+            (["c", "d"], &["a", "b", "c", "d"], &["c", "d"]),
+            (["b", "a"], &["a", "b", "a", "c"], &["b", "a", "c"]),
+            // The same line said again meanwhile is a new one.
+            (["a", "a"], &["a", "a", "a"], &["a", "a", "a"]),
+            // Nothing in common: all of it was said meanwhile.
+            (["a", "b"], &["x", "y"], &["a", "b", "x", "y"]),
+        ] {
+            let mut log = EventLog::new(20);
+            history(&shown).into_iter().for_each(|line| log.push_chat(line));
+            log.add_history(history(told));
+            let lines: Vec<_> = log.iter().map(|e| e.text.as_str()).collect();
+            assert_eq!(lines, after, "{shown:?} + {told:?}");
+        }
     }
 
     #[test]
