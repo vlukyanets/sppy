@@ -61,12 +61,14 @@ Run each instance with its own home so they do not share config and cache:
 
 1. A: Settings → My media folders → add a folder (with a video and a `.srt` next to it), Save,
    **Become host**. Pick an address in the list next to **Copy invite link** (or
-   *Other address…* to type one), then **Copy invite link**.
-2. B: paste the link, nickname, **Connect**. Both list two participants.
+   *Other address…* to type one; meanwhile the chat can be typed into), then
+   **Copy invite link**.
+2. B: paste the link, nickname, Enter (or **Connect**). Both list two participants.
 3. A: Library → `+` a file; Playlist shows it; both mpv windows load it; **Play**.
 4. Subtitles appear in both players.
 5. Reorder (▲▼, or drag a row with the mouse: a line shows where it goes, Esc gives it up;
-   without control of the room a row does not move), add a second file, double-click it → both switch; remove an item.
+   without control of the room a row does not move), add a second file, double-click it →
+   both switch; remove an item.
    While it plays, remove every item → both players pause, their windows stay open. Add
    the files again and **Play**; B: **Disconnect** → B's player pauses, A's plays on.
    Connect B again.
@@ -270,8 +272,9 @@ Needs VLC 3 with its window (the automated tests only run it headless).
 
 1. ⚙ Settings → *Player* → **VLC**; the framed fields right under the choice turn into
    *VLC path* and VLC's own extra arguments (`vlc` and none at first); back to **mpv**
-   shows mpv's again, as they were. **VLC**, **Save** → the mpv window closes and a VLC
-   window opens (no "continue playback?" or privacy question). `sppy.lua` is in VLC's Lua folder (README).
+   shows mpv's again, as they were. Save stays in view below, however far one scrolls.
+   **VLC**, **Save** → the mpv window closes and a VLC window opens (no "continue
+   playback?" or privacy question). `sppy.lua` is in VLC's Lua folder (README).
 2. Two instances as above, A with mpv and B with VLC: add a library file, **Play**. Both
    play; B's drift in the participants list stays small (under ~100 ms) after it settles.
 3. In VLC: pause, seek with the slider and the arrow keys, change the speed (`]`) → A
@@ -332,7 +335,7 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
 4. Change *My offset* and add a media folder, close Settings with ✕ → opened again, they
    show the old values. Then switch Stream/Preload and restart sppy: still the old values.
 
-## Manual: yt-dlp settings
+## Manual: yt-dlp settings and arguments
 
 1. ⚙ Settings → *yt-dlp* → *Quality* **Up to 480p**, **Save** → the player restarts. Add
    a YouTube link: the video is 480p (mpv: `i` shows the size), with mpv and with VLC.
@@ -343,6 +346,10 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    status line and the participant list say "yt-dlp is not installed or not found" (mpv;
    VLC first tries its own scripts and says so only when they fail too). Clearing the
    path → it works again.
+4. *Player* → **mpv**, extra arguments `--volum=70`, **Save** → at once the window says that mpv
+   closed, and names the argument. `--title="My films"` → mpv starts with that title, and the
+   field shows the quotes again the next time. Then pick another player and **Save** while
+   mpv is still starting → the other one opens.
 
 ## Manual: headless server over Tailscale
 
