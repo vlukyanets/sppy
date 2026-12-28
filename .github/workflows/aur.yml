@@ -7,8 +7,8 @@ name: AUR
 # as a new dependency, is changed by hand in its AUR repository: this builds on what is there.
 #
 # Set up once: an environment `aur` with the secret AUR_SSH_KEY, a private key whose public
-# half is in the maintainer's AUR account. A required reviewer there makes every push wait
-# for a yes; only tags v* should be allowed to use it.
+# half is in the maintainer's AUR account. Only tags v* should be allowed to use it.
+# It has no required reviewer: once both packages build, they are pushed without asking.
 on:
   workflow_call:
   workflow_dispatch:
