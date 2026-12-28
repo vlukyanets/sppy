@@ -126,15 +126,22 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     if !online {
         return;
     }
+    let mut invite = Invite::of(app, snap);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             room_buttons(app, ui, snap);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 who_and_where(app, ui, snap);
+                if let Some(invite) = invite.take_if(|i| i.fits(app, ui)) {
+                    invite.show(app, ui);
+                }
             });
         });
     });
-    invite_row(app, ui, snap);
+    // In a small window, or beside long names, a line of its own.
+    if let Some(invite) = invite {
+        ui.horizontal_wrapped(|ui| invite.show(app, ui));
+    }
 }
 
 /// On the right: Settings, and out of the room.
@@ -198,25 +205,64 @@ fn who_and_where(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
 /// The room left for the Stream/Preload switch beside the texts.
 const MODE_SWITCH_WIDTH: f32 = 160.0;
 
-/// For the host: the invite link, and for a server running here where others reach it. A
-/// line of its own: beside the buttons there is no room for an address.
-fn invite_row(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    let link = snap.invite_token.as_deref().and_then(|t| app.invite_link(t));
-    let port = app.host.as_ref().filter(|_| app.in_own_room()).map(|h| h.local_addr.port());
-    if link.is_none() && port.is_none() {
-        return;
+/// For the host: the invite link, and for a server running here where others reach it.
+struct Invite {
+    link: Option<String>,
+    port: Option<u16>,
+}
+
+impl Invite {
+    fn of(app: &SppyApp, snap: &Snapshot) -> Option<Invite> {
+        let link = snap.invite_token.as_deref().and_then(|t| app.invite_link(t));
+        let port = app.host.as_ref().filter(|_| app.in_own_room()).map(|h| h.local_addr.port());
+        (link.is_some() || port.is_some()).then_some(Invite { link, port })
     }
-    ui.horizontal_wrapped(|ui| {
-        if let Some(port) = port {
-            ui.label(egui::RichText::new(format!("Hosting on :{port}")).color(theme::MUTED));
+
+    /// Whether all of it fits into what is left of the row. An address being typed never
+    /// does: it comes with buttons, and with what is wrong with it.
+    fn fits(&self, app: &SppyApp, ui: &egui::Ui) -> bool {
+        if self.port.is_some() && app.ui.custom_host.is_some() {
+            return false;
+        }
+        let text = |text: String| {
+            let wrap = Some(egui::TextWrapMode::Extend);
+            egui::WidgetText::from(text)
+                .into_galley(ui, wrap, f32::INFINITY, egui::TextStyle::Button)
+                .size()
+                .x
+        };
+        let s = ui.spacing();
+        let padding = 2.0 * s.button_padding.x;
+        let mut width = 0.0;
+        if let Some(port) = self.port {
+            let (options, chosen) = app.invite_hosts();
+            let address = options.get(chosen).map(|o| o.label()).unwrap_or_default();
+            let list = text(address) + s.icon_spacing + s.icon_width + padding;
+            width += text(hosting_text(port)) + list.max(s.combo_width) + 2.0 * s.item_spacing.x;
+        }
+        if self.link.is_some() {
+            width += text(COPY_LINK.into()) + padding + s.item_spacing.x;
+        }
+        width <= ui.available_width()
+    }
+
+    fn show(self, app: &mut SppyApp, ui: &mut egui::Ui) {
+        if let Some(port) = self.port {
+            ui.label(egui::RichText::new(hosting_text(port)).color(theme::MUTED));
             invite_host_choice(app, ui);
         }
-        if let Some(link) = link
-            && ui.add(theme::primary("Copy invite link")).on_hover_text(&link).clicked()
+        if let Some(link) = self.link
+            && ui.add(theme::primary(COPY_LINK)).on_hover_text(&link).clicked()
         {
             ui.ctx().copy_text(link);
         }
-    });
+    }
+}
+
+const COPY_LINK: &str = "Copy invite link";
+
+fn hosting_text(port: u16) -> String {
+    format!("Hosting on :{port}")
 }
 
 /// When not in a room: the join form, as a card in the middle of the window.
@@ -561,6 +607,28 @@ mod tests {
         let mut app = testing::app(testing::config());
         app.show(testing::in_room(1, "bob"));
         assert!(app.harness.query_by_role_and_label(Role::Button, "Copy invite link").is_none());
+    }
+
+    /// In line with my name when there is room for it, else in a row of its own.
+    #[test]
+    fn the_invite_link_shares_the_row_when_it_fits() {
+        let mut config = testing::config();
+        config.nickname = "Jack".into();
+        config.host.public_address = Some("watch.example.net:8740".into());
+        let mut app = hosting(config);
+        for (width, one_row) in [(980.0, true), (640.0, false), (980.0, true)] {
+            app.harness.set_size(egui::vec2(width, 420.0));
+            app.show(Snapshot { player_open: true, ..as_host("INVITE") });
+            let rect = |label: &str| app.harness.get_by_label(label).rect();
+            let (copy, stop) = (rect("Copy invite link"), rect("Stop hosting"));
+            assert_eq!(copy.y_range().contains(stop.center().y), one_row, "{width}: {copy:?}");
+            assert!(!one_row || copy.right() < stop.left(), "{width}: {copy:?}, {stop:?}");
+        }
+        // An address being typed needs more room.
+        app.harness.state_mut().ui.custom_host = Some("not an address".into());
+        app.harness.run();
+        let rect = |label: &str| app.harness.get_by_label(label).rect();
+        assert!(rect("Copy invite link").top() > rect("Stop hosting").bottom());
     }
 
     /// The narrowest window, the longest nickname, a long address, the player closed.

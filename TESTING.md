@@ -350,7 +350,7 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    `public_address = "<tailscale-name>"` set (`sppys://<tailscale-name>:8740/<invite>#<pin>`).
 3. Repeat steps 2–5 above in stream mode, then in preload mode.
 4. Connect with the host link instead of the invite link:
-   you are the host. **Copy invite link** under the top bar gives a link with the server's
+   you are the host. **Copy invite link** in the top bar gives a link with the server's
    address, not the host's token, and others join with it. Settings → *Server folders* lists the `[[media]]` folders. Without
    `media_root` in `server.toml` it says to set one and offers no way to add. Set
    `media_root = "/srv/media"` and restart: the hint shows it. Share a folder inside it →
