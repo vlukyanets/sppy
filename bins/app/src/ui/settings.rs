@@ -140,8 +140,8 @@ fn save_blocker(
     Some(format!("Sync settings: {}", problem.message))
 }
 
-/// The end of the window, in line with the cards above: Save, "Reset to defaults" at the
-/// other edge, and what Save does or why it cannot. Whether to save, and to reset.
+/// The end of the window, in line with the cards above: Save, "Reset to defaults", and
+/// what Save does or why it cannot. Whether to save, and to reset.
 fn footer(ui: &mut egui::Ui, blocker: Option<String>, confirming: &mut bool) -> (bool, bool) {
     let mut save = false;
     let mut asked = false;
@@ -151,13 +151,11 @@ fn footer(ui: &mut egui::Ui, blocker: Option<String>, confirming: &mut bool) -> 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             save = ui.add_enabled(blocker.is_none(), theme::primary("Save")).clicked();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let reset = ui
-                    .add_enabled(!*confirming, egui::Button::new("Reset to defaults"))
-                    .on_hover_text("Player, yt-dlp, sync, downloads and the hosting address");
-                asked = reset.clicked();
-                *confirming |= asked;
-            });
+            asked = ui
+                .add_enabled(!*confirming, egui::Button::new("Reset to defaults"))
+                .on_hover_text("Player, yt-dlp, sync, downloads and the hosting address")
+                .clicked();
+            *confirming |= asked;
         });
         ui.add_space(2.0);
         match blocker {
@@ -868,6 +866,19 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    /// In a wide window the other edge is far from where one looks.
+    #[test]
+    fn reset_is_next_to_save() {
+        let mut h = Harness::builder().with_size([1800.0, 240.0]).build_ui(|ui| {
+            theme::apply(ui.ctx());
+            footer(ui, None, &mut false);
+        });
+        h.run();
+        let rect = |label| h.get_by_role_and_label(Role::Button, label).rect();
+        let gap = rect("Reset to defaults").left() - rect("Save").right();
+        assert!((1.0..40.0).contains(&gap), "{gap}");
     }
 
     #[test]
