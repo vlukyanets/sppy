@@ -178,6 +178,28 @@ fn secs_to_ms(v: &Value) -> Option<u64> {
     v.as_f64().filter(|s| s.is_finite() && *s >= 0.0).map(|s| (s * 1000.0).round() as u64)
 }
 
+/// Why mpv closed as soon as it was started. The player says nothing (`--no-terminal`), so
+/// mpv is asked again: it checks its arguments before it gets to `--version`.
+async fn why_closed(cfg: &MpvConfig) -> String {
+    const CLOSED: &str = "mpv closed as soon as it was started";
+    let asked = tokio::process::Command::new(&cfg.path)
+        .args(crate::ytdl::mpv_args(&cfg.ytdlp))
+        .args(&cfg.extra_args)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let said = match tokio::time::timeout(Duration::from_secs(3), asked).await {
+        Ok(Ok(output)) if !output.status.success() => [output.stdout, output.stderr].concat(),
+        _ => return CLOSED.into(),
+    };
+    let said = String::from_utf8_lossy(&said);
+    match said.lines().map(str::trim).find(|line| line.starts_with("Error parsing")) {
+        Some(line) => format!("{CLOSED}: {line}. See Extra arguments in Settings"),
+        None => CLOSED.into(),
+    }
+}
+
 impl MpvPlayer {
     async fn launch(cfg: &MpvConfig) -> PlayerResult<MpvPlayer> {
         #[cfg(unix)]
@@ -203,7 +225,13 @@ impl MpvPlayer {
                     PlayerError::Launch(format!("{}: {e}", cfg.path.display()))
                 }
             })?;
-        let (ipc, raw_events) = match MpvIpc::connect(&ipc_path, CONNECT_TIMEOUT).await {
+        let connected = tokio::select! {
+            connected = MpvIpc::connect(&ipc_path, CONNECT_TIMEOUT) => connected,
+            // Over an argument it does not know mpv closes before there is anything to
+            // connect to.
+            _ = child.wait() => return Err(PlayerError::Launch(why_closed(cfg).await)),
+        };
+        let (ipc, raw_events) = match connected {
             Ok(x) => x,
             Err(e) => {
                 let _ = child.kill().await;

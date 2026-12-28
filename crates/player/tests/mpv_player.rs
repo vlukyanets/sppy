@@ -324,3 +324,19 @@ async fn a_list_behind_a_link_does_not_go_on_by_itself() {
     assert_eq!(wait_for(&mut p, 10, after).await, PlayerEvent::Eof);
     assert_eq!(p.get_property("filename").await.unwrap(), "clip.mkv");
 }
+
+/// mpv closes at once over an argument it does not know. It says which one.
+#[tokio::test]
+async fn an_argument_mpv_does_not_know_is_named_at_once() {
+    if !mpv_available() {
+        eprintln!("mpv not found, skipping");
+        return;
+    }
+    let extra_args = vec!["--volum=70".into()];
+    let cfg = MpvConfig { headless: true, extra_args, ..MpvConfig::default() };
+    let launcher = MpvLauncher::new(cfg);
+    let launched = tokio::time::timeout(Duration::from_secs(8), launcher.launch()).await;
+    let launched = launched.expect("at once");
+    let error = launched.err().expect("it cannot start").to_string();
+    assert!(error.contains("volum") && error.contains("Extra arguments"), "{error}");
+}
