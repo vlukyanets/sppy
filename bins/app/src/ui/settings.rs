@@ -575,7 +575,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 && app.host.is_none()
                 && let Some(server) = &snap.server_folders
             {
-                server_folders(&mut app.ui, &app.handle, ui, server);
+                server_folders(&mut app.ui, &app.handle, ui, server, snap.connected());
             }
 
             if let Some(Some(registered)) = app.ui.link_handler {
@@ -760,13 +760,14 @@ fn server_folders(
     handle: &ClientHandle,
     ui: &mut egui::Ui,
     server: &ServerFolders,
+    connected: bool,
 ) {
     let send = |cmd| {
         let _ = handle.commands.send(cmd);
     };
     let about = "What the server shares with everyone. Paths are on the server's machine.";
     theme::card(ui, "Server folders", Some(about), |ui| {
-        server_folder_list(state, &send, ui, server)
+        server_folder_list(state, &send, ui, server, connected)
     });
 }
 
@@ -775,6 +776,7 @@ fn server_folder_list(
     send: &dyn Fn(UiCommand),
     ui: &mut egui::Ui,
     server: &ServerFolders,
+    connected: bool,
 ) {
     for f in &server.folders {
         ui.horizontal(|ui| {
@@ -793,7 +795,7 @@ fn server_folder_list(
         if server.editable && state.confirm_unshare.as_deref() == Some(f.name.as_str()) {
             ui.horizontal(|ui| {
                 ui.label(format!("Stop sharing {} for everyone?", f.name));
-                if ui.button("Yes").clicked() {
+                if ui.add_enabled(connected, egui::Button::new("Yes")).clicked() {
                     send(UiCommand::RemoveServerFolder { name: f.name.clone() });
                     state.confirm_unshare = None;
                 }
@@ -831,7 +833,7 @@ fn server_folder_list(
         );
         let path = state.server_folder_path.trim().to_owned();
         if ui
-            .add_enabled(!path.is_empty(), egui::Button::new("Share"))
+            .add_enabled(connected && !path.is_empty(), egui::Button::new("Share"))
             .on_hover_text("Share this folder of the server's machine")
             .clicked()
         {
@@ -1194,5 +1196,28 @@ mod tests {
         let refused = folder_to_share(&[], &odd).unwrap_err();
         assert!(refused.contains("rename"), "{refused}");
         assert!(folder_to_share(&[], dir.path()).is_ok());
+    }
+
+    /// The request would be dropped, and the path typed gone with it.
+    #[test]
+    fn a_folder_of_the_server_is_not_shared_without_a_connection() {
+        use sppy_client_core::api::ConnState;
+        let mut app = crate::testing::app(crate::testing::config());
+        app.harness.set_size(egui::vec2(980.0, 2000.0));
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.state_mut().ui.server_folder_path = "/srv/films".into();
+        let folders =
+            ServerFolders { folders: vec![], editable: true, adding: FolderAdding::Anywhere };
+        let online = Snapshot {
+            is_host: true,
+            server_folders: Some(folders),
+            ..crate::testing::in_room(1, "bob")
+        };
+        let connection = ConnState::Reconnecting { attempt: 1, refused: None };
+        for (snap, off) in [(online.clone(), false), (Snapshot { connection, ..online }, true)] {
+            app.show(snap);
+            let share = app.harness.get_by_role_and_label(Role::Button, "Share");
+            assert_eq!(share.accesskit_node().is_disabled(), off);
+        }
     }
 }

@@ -498,7 +498,8 @@ fn an_item_added_while_i_was_away_is_prefetched() {
 /// The player takes the command but not the file: no event says so, only the command fails.
 #[test]
 fn a_refused_load_is_told() {
-    let mut h = Harness::new();
+    // Streamed: with a copy on this machine there is another way.
+    let mut h = Harness::with(MachineSettings { mode: DeliveryMode::Stream, ..settings() });
     start(&mut h, vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))]);
     let load = |effects: &[Effect]| {
         let mut cmds = player_cmds(effects).into_iter();
@@ -509,8 +510,7 @@ fn a_refused_load_is_told() {
     };
     let first = load(&found(&mut h, 1, Purpose::Current, cached()));
     h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
-    let other = Located { cached: Some("/cache/y".into()), ..Located::default() };
-    let second = load(&found(&mut h, 2, Purpose::Current, other));
+    let second = load(&found(&mut h, 2, Purpose::Current, Located::default()));
     h.input(refused(first));
     let effects = h.later(10_000).input(Input::Tick);
     assert_eq!(statuses(&effects), [], "that was the item before");
@@ -544,14 +544,14 @@ fn an_item_opened_after_all_did_not_fail() {
 /// that the next one failed.
 #[test]
 fn a_refused_load_stops_the_item_before() {
-    let mut h = Harness::new();
+    // Streamed: with a copy on this machine there is another way.
+    let mut h = Harness::with(MachineSettings { mode: DeliveryMode::Stream, ..settings() });
     start(&mut h, vec![file_item(1, Some(fp(1))), file_item(2, Some(fp(2)))]);
     found(&mut h, 1, Purpose::Current, cached());
     h.event(loaded());
     h.event(PlayerEvent::Pause(false));
     h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
-    let other = Located { cached: Some("/cache/y".into()), ..Located::default() };
-    let effects = found(&mut h, 2, Purpose::Current, other);
+    let effects = found(&mut h, 2, Purpose::Current, Located::default());
     let mut cmds = player_cmds(&effects).into_iter();
     let cmd = cmds.find(|c| matches!(c, PlayerCmd::Load { .. })).expect("a load");
     h.input(Input::Player(PlayerInput::CommandFailed {

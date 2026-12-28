@@ -116,6 +116,8 @@ pub struct SppyApp {
     pub handle: ClientHandle,
     /// The server last joined with a link; `None` for the one running here.
     joined: Option<ServerAddress>,
+    /// The address being joined, remembered for next time once the server lets one in.
+    to_remember: Option<String>,
     /// Shared with the client core: changing it affects the next player launch.
     pub launcher: AnyLauncher,
     /// What the launcher starts now; Save restarts the player when the settings differ.
@@ -229,6 +231,7 @@ impl SppyApp {
             start_check_done: false,
             updater,
             joined: None,
+            to_remember: None,
             install_download: None,
             install_confirmed: false,
             install_ready: None,
@@ -262,7 +265,8 @@ impl SppyApp {
     pub fn connect(&mut self) {
         let address = self.ui.address.trim().to_owned();
         self.joining(sppy_common::link::parse_address(&address).ok());
-        self.remember_server(&address);
+        self.to_remember = Some(address.clone());
+        self.save_nickname();
         let nickname = self.ui.nickname.trim().to_owned();
         self.send(UiCommand::Connect { address, nickname });
     }
@@ -271,14 +275,13 @@ impl SppyApp {
     /// wrong in the last one is not about it.
     fn joining(&mut self, server: Option<ServerAddress>) {
         self.joined = server;
+        self.to_remember = None;
         self.ui.last_error = None;
     }
 
-    /// Remember the nickname and server for next time.
+    /// Offer this server in the form next time.
     pub fn remember_server(&mut self, address: &str) {
-        let nickname = self.ui.nickname.clone();
         self.change_config(|c| {
-            c.nickname = nickname.clone();
             c.servers.retain(|s| s.address != address);
             c.servers.push(SavedServer { address: address.to_owned() });
         });
@@ -519,6 +522,7 @@ impl SppyApp {
             Ok(Ok(handle)) => {
                 self.host_starting = None;
                 self.joined = None;
+                self.to_remember = None;
                 self.send(UiCommand::BecomeHostConnect {
                     listen: handle.local_addr,
                     host_token: handle.host_token.clone(),
@@ -625,6 +629,12 @@ impl eframe::App for SppyApp {
         self.drain_events();
         self.take_links(ctx);
         self.poll_host();
+        if self.to_remember.is_some()
+            && self.handle.state.borrow().connected()
+            && let Some(address) = self.to_remember.take()
+        {
+            self.remember_server(&address);
+        }
         self.poll_update(ctx);
         self.refresh_local_ips();
         if self.host_starting.is_some() {
@@ -698,7 +708,7 @@ impl eframe::App for SppyApp {
                         }
                     });
                 ui.add_space(8.0);
-                ui::chat::show(self, ui);
+                ui::chat::show(self, ui, snap.connected());
             });
         let content = ui::theme::content_frame(ui);
         egui::CentralPanel::default().frame(content).show(ui, |ui| {

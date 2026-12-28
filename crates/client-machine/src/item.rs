@@ -148,6 +148,8 @@ pub(crate) struct Items {
     pub current: Option<Current>,
     /// Files chosen by hand for an item.
     overrides: HashMap<ItemId, PathBuf>,
+    /// Files on this machine that this player could not open for the item.
+    unplayable: HashSet<(ItemId, PathBuf)>,
     allowed_links: HashSet<ItemId>,
     /// Items whose download failed: streamed instead.
     pub stream_fallback: HashSet<ItemId>,
@@ -270,6 +272,8 @@ impl ClientMachine {
 
     pub(crate) fn on_player_opened(&mut self) {
         self.items.current = None;
+        // This one may be able to.
+        self.items.unplayable.clear();
         self.follow_on_player_opened();
         self.apply_playback();
     }
@@ -319,6 +323,20 @@ impl ClientMachine {
             self.resolve(id);
             return;
         }
+        // A copy on this machine is only one way to the item.
+        if let Some(PlayerCmd::Load { media: MediaSource::Path(path), .. }) = &c.load {
+            let (id, path) = (c.id, path.clone());
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            self.emit(UiEvent::Error(format!(
+                "The player could not open {name} ({message}). Trying another copy"
+            )));
+            if self.items.overrides.get(&id) == Some(&path) {
+                self.items.overrides.remove(&id);
+            }
+            self.items.unplayable.insert((id, path));
+            self.resolve(id);
+            return;
+        }
         c.broken = true;
         self.emit(UiEvent::Error(format!("The player could not open the media: {message}")));
         self.fail(message);
@@ -352,6 +370,7 @@ impl ClientMachine {
     pub(crate) fn items_on_playlist_changed(&mut self) {
         let ids: HashSet<ItemId> = self.conn.playlist.iter().map(|i| i.item_id).collect();
         self.items.overrides.retain(|id, _| ids.contains(id));
+        self.items.unplayable.retain(|(id, _)| ids.contains(id));
         self.items.subtitles_tried.retain(|id| ids.contains(id));
         self.recheck_local();
         // The current item may be known only now.
@@ -361,6 +380,8 @@ impl ClientMachine {
 
     pub(crate) fn on_local_scanned(&mut self, files: usize) {
         self.local.indexed_files = Some(files);
+        // The files may be others now.
+        self.items.unplayable.clear();
         self.recheck_local();
         self.maybe_prefetch();
     }
@@ -481,6 +502,8 @@ impl ClientMachine {
         let have_files = self.local.indexed_files != Some(0);
         let since_ms = match previous.map(|p| &p.phase) {
             Some(Phase::Preparing(Step::Identifying { since_ms })) => *since_ms,
+            // That was waited for before the download.
+            Some(Phase::Preparing(Step::Downloading { .. })) => return None,
             _ => self.now,
         };
         let waited = self.now.saturating_sub(since_ms);
@@ -501,11 +524,12 @@ impl ClientMachine {
         LocateRequest { fingerprint: item.fingerprint.clone(), file_id, subtitle_paths }
     }
 
-    pub(crate) fn on_located(&mut self, id: ItemId, purpose: Purpose, found: Located) {
+    pub(crate) fn on_located(&mut self, id: ItemId, purpose: Purpose, mut found: Located) {
         if purpose == Purpose::Next {
             self.on_next_located(id, found);
             return;
         }
+        found.local.take_if(|p| self.items.unplayable.contains(&(id, p.clone())));
         let Some(c) = &self.items.current else { return };
         if c.id != id {
             return;
@@ -565,11 +589,15 @@ impl ClientMachine {
         if let Some(path) = self.items.overrides.get(&c.id).cloned().or(found.local.clone()) {
             let subtitles = self.subtitle_sources(&found.subtitles_present, false);
             self.load(MediaSource::Path(path), subtitles, Delivery::Local);
-        } else if let Some(path) = found.cached.clone() {
+        } else if let Some(path) = found.cached.clone()
+            && !self.items.unplayable.contains(&(c.id, path.clone()))
+        {
             let subtitles = self.subtitle_sources(&found.subtitles_present, true);
             self.load(MediaSource::Path(path), subtitles, Delivery::Local);
         } else if self.settings.mode == DeliveryMode::Preload
             && !self.items.stream_fallback.contains(&c.id)
+            // Downloaded again, one that does not open would be the same.
+            && found.cached.is_none()
             && let Some(job) = self.download_job(c.id, &file_id, &c.subtitles)
         {
             self.start_download(job);
@@ -636,6 +664,18 @@ impl ClientMachine {
             hash: fingerprint.map(|f| f.hash),
             max_bytes: self.settings.cache_limit_bytes,
         })
+    }
+
+    /// The current item is not waited for any longer than its first bytes take.
+    pub(crate) fn stream_instead_of_downloading(&mut self) {
+        if let Some(c) = &self.items.current
+            && matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
+            && let Some(file_id) = c.file_id.clone()
+        {
+            let id = c.id;
+            self.out.push(Effect::CancelDownload(file_id));
+            self.resolve(id);
+        }
     }
 
     fn start_download(&mut self, job: DownloadJob) {
@@ -750,6 +790,7 @@ impl ClientMachine {
                 return;
             }
         }
+        self.items.unplayable.remove(&(item_id, path.clone()));
         self.items.overrides.insert(item_id, path);
         if self.current_is(item_id) {
             self.leave_current();

@@ -44,6 +44,16 @@ pub struct Library {
     places: SharedPlaces,
     /// What the scan could not see: it does not answer, or gives errors.
     skipped: HashSet<PathBuf>,
+    /// From [`Library::scan_root`]: there is nothing in the folder, not even hidden files.
+    pub is_empty_folder: bool,
+}
+
+/// What came of reading files.
+#[derive(Debug, Default)]
+pub struct FilesRead {
+    pub files: usize,
+    /// A drive gave errors for one of them, and may be well again later.
+    pub missed: bool,
 }
 
 /// First 16 hex chars of `blake3` keyed with `key` of `root_path + "\0" + relative_path`,
@@ -78,6 +88,11 @@ fn may_pass(error: &io::Error) -> bool {
 /// that fails or was pulled out. Nobody deletes a folder and goes on sharing it.
 pub fn is_out_of_reach(path: &Path) -> bool {
     fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound || may_pass(&e))
+}
+
+/// Whether the folder `path` could be read and has nothing in it.
+pub fn is_empty(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 impl Library {
@@ -127,6 +142,7 @@ impl Library {
         lib.skipped = skipped.into_inner();
         // Pulled out half way, a drive looks as if its files were deleted.
         lib.skipped.extend(is_out_of_reach(&root.path).then(|| root.path.clone()));
+        lib.is_empty_folder = lib.files.is_empty() && is_empty(&root.path);
         lib.index_files();
         lib
     }
@@ -208,14 +224,14 @@ impl Library {
         }
     }
 
-    /// Fill in fingerprints and durations, from the cache or by reading the files. Returns
-    /// how many files were read; `read` is told what each of them gave.
+    /// Fill in fingerprints and durations, from the cache or by reading the files. `read` is
+    /// told what each of them gave.
     pub fn fill_metadata(
         &mut self,
         cache: &mut FingerprintCache,
         read: &dyn Fn(FingerprintCache),
-    ) -> usize {
-        let mut count = 0;
+    ) -> FilesRead {
+        let mut done = FilesRead::default();
         for f in self.files.iter_mut().filter(|f| f.fingerprint.is_none()) {
             match cache.get(&f.abs_path, f.size, f.mtime) {
                 Some(fp) => f.fingerprint = Some(fp.clone()),
@@ -227,22 +243,29 @@ impl Library {
                     }
                     Err(e) => {
                         tracing::warn!("cannot fingerprint {}: {e}", f.abs_path.display());
+                        done.missed |= may_pass(&e);
                         continue;
                     }
                 },
             }
             f.duration_ms = match cache.duration(&f.abs_path, f.size, f.mtime) {
                 Some(d) => d,
-                None => {
-                    let d = sppy_common::duration::duration_ms(&f.abs_path);
-                    cache.set_duration(&f.abs_path, d);
-                    read(cache.only(&f.abs_path));
-                    count += 1;
-                    d
-                }
+                None => match sppy_common::duration::duration_ms(&f.abs_path) {
+                    Ok(d) => {
+                        cache.set_duration(&f.abs_path, d);
+                        read(cache.only(&f.abs_path));
+                        done.files += 1;
+                        d
+                    }
+                    Err(e) => {
+                        tracing::warn!("cannot read the length of {}: {e}", f.abs_path.display());
+                        done.missed |= may_pass(&e);
+                        None
+                    }
+                },
             };
         }
-        count
+        done
     }
 
     /// Folder tree per root: directories first, then files, by name (case-insensitive).

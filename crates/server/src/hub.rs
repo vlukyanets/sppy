@@ -13,9 +13,10 @@ use sppy_proto::{
     MediaFolderProblem, ParticipantId, ServerMsg,
 };
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 
 use crate::clock::ServerClock;
-use crate::library::{FingerprintCache, LibraryKey, OutsideLinks};
+use crate::library::{FingerprintCache, LibraryKey, OutsideLinks, is_empty};
 use crate::looks::{Looks, Seen};
 use crate::media::SharedMedia;
 use crate::room::{Effect, FileInfo, JoinRequest, JoinRole, Joined, Room, RoomConfig};
@@ -83,6 +84,9 @@ pub enum HubInput {
     },
     /// A folder a scan had left out answers after all.
     FolderBack,
+    /// There is something in a shared folder that was empty, or there was a while ago and it
+    /// may still be being filled.
+    FolderFilled,
     /// The pause after a scan that missed something is over.
     RescanDue,
     /// The embedding app replaced the shared folders.
@@ -157,7 +161,7 @@ pub struct RoomSlot {
     pub dir: PathBuf,
     pub tokens: SharedTokens,
     /// The tokens file as last read ([`tokens::stamp`]): the command line may change it.
-    tokens_stamp: Option<(std::time::SystemTime, u64)>,
+    tokens_stamp: Option<Vec<u8>>,
     /// [`rooms::is_new`] would mean that the room was removed and added again.
     marked_if_new: bool,
     /// Removed from the command line while the server runs: nobody joins it any more and
@@ -360,6 +364,11 @@ pub struct Hub {
     rescan_waits: bool,
     /// The first pause.
     rescan_pause: Duration,
+    /// Looks now and then into the shared folders the last scan found empty.
+    empty_folders: JoinSet<()>,
+    /// A shared folder that was empty is being filled ([`Hub::scan_until_filled`]).
+    filling: bool,
+    filling_pause: JoinSet<()>,
     /// The shared folders are looked at apart from the rooms: one that does not answer must
     /// not stop them.
     looks: Looks,
@@ -440,6 +449,9 @@ impl Hub {
             rescans: 0,
             rescan_waits: false,
             rescan_pause: RESCAN_PAUSE,
+            empty_folders: JoinSet::new(),
+            filling: false,
+            filling_pause: JoinSet::new(),
             looks: Looks::default(),
             seen: HashMap::new(),
             looking: HashMap::new(),
@@ -499,6 +511,42 @@ impl Hub {
             tokio::spawn(async move {
                 tokio::time::sleep(pause).await;
                 let _ = tx.send(HubInput::RescanDue);
+            });
+        }
+    }
+
+    /// The place where a drive is mounted is an empty folder until it is: scan again once
+    /// there is something in one of `folders`. Only they are looked at, so it costs next to
+    /// nothing and the pause need not grow.
+    fn watch_empty(&mut self, folders: Vec<PathBuf>) {
+        // Ends the looks until now.
+        self.empty_folders = JoinSet::new();
+        for path in folders {
+            let (looks, pause) = (self.looks.clone(), self.rescan_pause);
+            let tx = self.self_tx.clone();
+            self.empty_folders.spawn(async move {
+                loop {
+                    tokio::time::sleep(pause).await;
+                    if !matches!(looks.at(&path, is_empty).await, Ok(true)) {
+                        break;
+                    }
+                }
+                let _ = tx.send(HubInput::FolderFilled);
+            });
+        }
+    }
+
+    /// Films may still be being copied into a folder that was empty: it is scanned until a
+    /// scan finds what the one before it did.
+    fn scan_until_filled(&mut self, changed: bool) {
+        // Ends a pause begun before.
+        self.filling_pause = JoinSet::new();
+        self.filling &= changed;
+        if self.filling {
+            let (tx, pause) = (self.self_tx.clone(), self.rescan_pause);
+            self.filling_pause.spawn(async move {
+                tokio::time::sleep(pause).await;
+                let _ = tx.send(HubInput::FolderFilled);
             });
         }
     }
@@ -808,6 +856,11 @@ impl Hub {
             HubInput::FolderChecked { wanted, among, found } => {
                 self.folder_checked(wanted, among, found);
             }
+            HubInput::FolderFilled => {
+                self.filling = true;
+                self.scan_again();
+                self.look_at_folders();
+            }
             HubInput::FolderBack => {
                 self.scan_again();
                 self.look_at_folders();
@@ -827,13 +880,21 @@ impl Hub {
                     self.start_scan();
                 }
                 let scanned = scanned.filter(|_| generation == self.scan_generation);
-                let Some(Scanned { library: mut lib, silent, complete }) = scanned else { return };
+                let Some(Scanned { library: mut lib, silent, empty, complete }) = scanned else {
+                    return;
+                };
                 self.rescan_later(!complete);
+                self.watch_empty(empty);
                 let mut library = self.media.library.write().expect("library lock");
                 lib.keep_files(&silent, &library);
                 let (infos, tree) = (lib.file_infos(), lib.tree());
+                let files = |lib: &crate::library::Library| -> HashMap<PathBuf, _> {
+                    lib.files().map(|f| (f.abs_path.clone(), (f.size, f.mtime))).collect()
+                };
+                let changed = files(&lib) != files(&library);
                 *library = lib;
                 drop(library);
+                self.scan_until_filled(changed);
                 self.publish_library(now, infos, tree);
             }
             HubInput::Shutdown { .. } => unreachable!("handled in run"),
@@ -944,10 +1005,17 @@ impl Hub {
         roots: Result<Vec<MediaRoot>, ErrorCode>,
     ) {
         let saved = roots.and_then(|roots| match &self.folders.config_file {
-            Some(file) => folders::save_media_to_file(file, &roots).map(|()| roots).map_err(|e| {
-                tracing::error!("cannot save {}: {e}", file.display());
-                ErrorCode::MediaFolder { problem: MediaFolderProblem::CannotSave }
-            }),
+            Some(file) => {
+                let changed = folders::change_media_in_file(file, &self.folders.roots, &roots);
+                changed.map(|()| roots).map_err(|e| {
+                    tracing::error!("cannot change the folders in {}: {e}", file.display());
+                    let problem = match e {
+                        folders::ChangeError::NameTaken => MediaFolderProblem::NameTaken,
+                        _ => MediaFolderProblem::CannotSave,
+                    };
+                    ErrorCode::MediaFolder { problem }
+                })
+            }
             None => Ok(roots),
         });
         match saved {
@@ -1130,6 +1198,22 @@ mod tests {
         let fresh = tokens::rotate_invite(&dir).unwrap();
         slot.watch_files(true);
         assert!(!slot.closed);
+        assert_eq!(slot.invite(), fresh.invite);
+    }
+
+    /// Two changes within one tick of the file system's clock have the same time, and the file
+    /// the same size.
+    #[test]
+    fn new_links_are_taken_up_whatever_the_time_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        tokens::load_or_create(dir.path()).unwrap();
+        let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
+        let path = dir.path().join(tokens::TOKENS_FILE);
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let fresh = tokens::rotate_invite(dir.path()).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        slot.watch_files(false);
         assert_eq!(slot.invite(), fresh.invite);
     }
 
@@ -1458,6 +1542,60 @@ mod tests {
         run_until(&mut hub, &mut rx, |hub| !hub.scanning && !hub.rescan_waits).await;
         let quiet = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await;
         assert!(quiet.is_err(), "scanned for no reason");
+    }
+
+    /// The place where a drive is mounted is an empty folder while it is not. It may be
+    /// mounted after the server has started, or be away for a while.
+    #[tokio::test]
+    async fn an_empty_folder_is_scanned_once_something_is_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let films = dir.path().join("films");
+        std::fs::create_dir(&films).unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[("A", &films)]);
+        hub.folders.hash_delay_ms = 0;
+        hub.data_dir = dir.path().join("data");
+        hub.rescan_pause = Duration::from_millis(50);
+        let count = |hub: &Hub| hub.media.library.read().unwrap().files().count();
+        hub.spawn_scan();
+        for _ in 0..2 {
+            scanned(&mut hub, &mut rx).await;
+            assert_eq!(count(&hub), 0);
+            let quiet = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await;
+            assert!(quiet.is_err(), "scanned though it is still empty");
+            std::fs::write(films.join("film.mkv"), "x").unwrap();
+            run_until(&mut hub, &mut rx, |hub| count(hub) == 1 && !hub.filling).await;
+            std::fs::remove_file(films.join("film.mkv")).unwrap();
+            hub.spawn_scan();
+        }
+    }
+
+    /// The first look may come in the middle of a copy: what is still being written, and
+    /// what comes after it, is read as well.
+    #[tokio::test]
+    async fn a_folder_being_filled_is_scanned_until_it_stays_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let films = dir.path().join("films");
+        std::fs::create_dir(&films).unwrap();
+        let (mut hub, mut rx) = hub_sharing(&[("A", &films)]);
+        hub.folders.hash_delay_ms = 0;
+        hub.data_dir = dir.path().join("data");
+        hub.rescan_pause = Duration::from_millis(50);
+        let sizes = |hub: &Hub| {
+            let library = hub.media.library.read().unwrap();
+            let mut sizes: Vec<u64> = library.files().map(|f| f.size).collect();
+            sizes.sort();
+            sizes
+        };
+        hub.spawn_scan();
+        scanned(&mut hub, &mut rx).await;
+        std::fs::write(films.join("film.mkv"), "half").unwrap();
+        run_until(&mut hub, &mut rx, |hub| sizes(hub) == [4]).await;
+        std::fs::write(films.join("film.mkv"), "half and half").unwrap();
+        std::fs::write(films.join("second.mkv"), "2").unwrap();
+        run_until(&mut hub, &mut rx, |hub| sizes(hub) == [1, 13]).await;
+        scanned(&mut hub, &mut rx).await;
+        let quiet = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await;
+        assert!(quiet.is_err(), "scanned though nothing changes any more");
     }
 
     #[test]

@@ -12,13 +12,16 @@ use sppy_sync::{
 };
 
 use crate::ClientMachine;
-use crate::api::{UiEvent, UndoSeek};
+use crate::api::{ConnState, UiEvent, UndoSeek};
 use crate::item::Media;
 use crate::notice::{NO_PERMISSION, nickname, waiting_line};
 
 const ECHO_TIMEOUT_MS: u64 = 1000;
 /// After a user action, leave the player alone until the server answers (or this long).
 const AWAIT_REPLY_MS: u64 = 2000;
+/// The same while the server says nothing at all: the connection may be dead, which is
+/// noticed after 10 s, and then the player is its user's.
+const AWAIT_SILENT_MS: u64 = 15_000;
 /// A jump we did not cause gets this long to land before the player is corrected.
 const FOREIGN_JUMP_GRACE_MS: u64 = 1500;
 /// The drift goes to the room at most this often.
@@ -43,12 +46,17 @@ const NO_LENGTH_MS: u64 = 5000;
 pub(crate) struct Follow {
     echo: EchoFilter,
     controller: DriftController,
-    /// A request of mine the room has not answered yet, and until when it is waited for.
+    /// A request of mine the room has not answered yet, and when it was made.
     awaiting: Option<(ReqId, u64)>,
+    /// When the server last said something.
+    heard_ms: u64,
     /// When the room was last asked to seek ([`SEEK_EVERY_MS`]).
     last_seek_ms: Option<u64>,
     /// A seek that came sooner than that: sent on a later tick, unless replaced.
     held_seek: Option<u64>,
+    /// The connection is lost and the user has taken the player: it follows the room again
+    /// once there is one.
+    on_its_own: bool,
     /// When I was last told that I do not control the room ([`SAY_WHY_EVERY_MS`]).
     said_why_ms: Option<u64>,
     pub undo: Option<UndoSeek>,
@@ -70,8 +78,10 @@ impl Follow {
             echo: EchoFilter::new(ECHO_TIMEOUT_MS),
             controller: DriftController::new(params.clone()),
             awaiting: None,
+            heard_ms: 0,
             last_seek_ms: None,
             held_seek: None,
+            on_its_own: false,
             said_why_ms: None,
             undo: None,
             undo_since: 0,
@@ -133,6 +143,8 @@ impl ClientMachine {
 
     pub(crate) fn follow_on_load_issued(&mut self) {
         self.follow.echo.issued(self.now, PendingOp::Load);
+        // Its user has not touched what is opened now.
+        self.follow.on_its_own = false;
     }
 
     pub(crate) fn follow_on_item_left(&mut self) {
@@ -284,6 +296,10 @@ impl ClientMachine {
             m.drift_ms = None;
             m.drift_at_ms = now;
         }
+        if matches!(self.conn.state, ConnState::Reconnecting { .. }) {
+            self.leave_to_its_user();
+            return;
+        }
         // The server would refuse it, a round trip later: back to where the room is now.
         if !self.controls_room() {
             self.say_why_not();
@@ -321,8 +337,35 @@ impl ClientMachine {
             UserAction::Seek { position_ms } => self.seek_room(room(position_ms)),
         };
         if let Some(req) = req {
-            self.follow.awaiting = Some((req, self.now + AWAIT_REPLY_MS));
+            self.follow.awaiting = Some((req, self.now));
         }
+    }
+
+    /// No server to ask, and what is known of the room gets old: taken after it, the player
+    /// would undo again and again what its user does.
+    fn leave_to_its_user(&mut self) {
+        self.follow.awaiting = None;
+        self.follow.held_seek = None;
+        self.follow.playing_on = false;
+        if !std::mem::replace(&mut self.follow.on_its_own, true) {
+            self.osd("No connection: this moves only your player, until the room is back");
+            // In the middle of catching up it would keep that speed.
+            let room_speed = self.conn.playback.as_ref().map_or(1.0, |p| p.speed);
+            if let Some(c) = self.follow.controller.leave_alone(room_speed) {
+                self.apply_correction(c);
+            }
+        }
+    }
+
+    /// An action of the user's still on its way to the room will not get there.
+    pub(crate) fn follow_on_connection_lost(&mut self) {
+        if self.follow.awaiting.is_some() || self.follow.held_seek.is_some() {
+            self.leave_to_its_user();
+        }
+    }
+
+    pub(crate) fn follow_on_server_heard(&mut self) {
+        self.follow.heard_ms = self.now;
     }
 
     fn controls_room(&self) -> bool {
@@ -407,6 +450,13 @@ impl ClientMachine {
     /// What was said while my connection was down is only in the Welcome. For a newcomer,
     /// participants may be numbered anew.
     pub(crate) fn follow_before_welcome(&mut self, room: &RoomState, resumed: bool) {
+        if std::mem::take(&mut self.follow.on_its_own) {
+            self.follow.controller.catch_up_now(self.now);
+            // Nor is an end its user went to one the room has come to.
+            if let Some(m) = self.media_mut() {
+                m.ended_before = true;
+            }
+        }
         if resumed {
             self.follow_on_room(room);
         } else {
@@ -531,9 +581,12 @@ impl ClientMachine {
         if let Some(position_ms) = self.follow.held_seek
             && let Some(req) = self.seek_room(position_ms)
         {
-            self.follow.awaiting = Some((req, now + AWAIT_REPLY_MS));
+            self.follow.awaiting = Some((req, now));
         }
-        if self.follow.awaiting.is_some_and(|(_, deadline)| now > deadline) {
+        let heard = self.follow.heard_ms;
+        if self.follow.awaiting.is_some_and(|(_, asked)| {
+            now > asked + if heard >= asked { AWAIT_REPLY_MS } else { AWAIT_SILENT_MS }
+        }) {
             self.follow.awaiting = None;
         }
         self.follow_room();
@@ -544,6 +597,7 @@ impl ClientMachine {
     pub(crate) fn follow_room(&mut self) {
         let now = self.now;
         if self.follow.awaiting.is_some()
+            || self.follow.on_its_own
             // The player is where the user took it, not yet where the room is.
             || self.follow.held_seek.is_some()
             || !self.player.is_open()
@@ -665,6 +719,7 @@ impl ClientMachine {
         self.forget_the_stop();
         self.follow.awaiting = None;
         self.follow.held_seek = None;
+        self.follow.on_its_own = false;
         self.follow.last_seek_ms = None;
     }
 }

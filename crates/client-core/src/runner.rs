@@ -171,9 +171,9 @@ impl<L: PlayerLauncher> Runner<L> {
                 tracing::info!("disconnected: {reason}");
                 ConnInput::Disconnected { reason }
             }
-            Some(ConnEvent::Reconnecting { attempt, reason }) => {
+            Some(ConnEvent::Reconnecting { attempt, reason, refused }) => {
                 tracing::debug!("reconnecting (attempt {attempt}): {reason}");
-                ConnInput::Reconnecting { attempt, reason }
+                ConnInput::Reconnecting { attempt, reason, refused }
             }
             Some(ConnEvent::Rejected { code, message }) => ConnInput::Rejected { code, message },
         };

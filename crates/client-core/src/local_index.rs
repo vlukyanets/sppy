@@ -77,6 +77,13 @@ impl LocalIndex {
     pub fn find(&mut self, fp: &Fingerprint) -> Option<PathBuf> {
         let candidates = self.by_size.get(&fp.size)?.clone();
         for (path, mtime) in candidates {
+            // Gone, or another file by now.
+            let as_scanned = |m: std::fs::Metadata| {
+                m.len() == fp.size && m.modified().unwrap_or(SystemTime::UNIX_EPOCH) == mtime
+            };
+            if !std::fs::metadata(&path).is_ok_and(as_scanned) {
+                continue;
+            }
             let key = (path.clone(), fp.size, mtime);
             let local = match self.fp_cache.0.get(&key) {
                 Some(f) => f.clone(),
@@ -122,6 +129,20 @@ mod tests {
         let copy = write(mine.path(), "deep/nested/whatever-name.bin.mkv", b"the movie bytes");
         let mut idx = LocalIndex::scan(&[mine.path().to_path_buf()]);
         assert_eq!(idx.find(&fingerprint(&original).unwrap()), Some(copy));
+    }
+
+    /// Its fingerprint is remembered, but it may have been deleted or replaced since.
+    #[test]
+    fn a_file_that_is_gone_or_another_one_now_is_not_found() {
+        let mine = tempfile::tempdir().unwrap();
+        let copy = write(mine.path(), "a.mkv", b"the movie bytes");
+        let wanted = fingerprint(&copy).unwrap();
+        let mut idx = LocalIndex::scan(&[mine.path().to_path_buf()]);
+        assert_eq!(idx.find(&wanted), Some(copy.clone()));
+        write(mine.path(), "a.mkv", b"other bytes");
+        assert_eq!(idx.find(&wanted), None);
+        fs::remove_file(&copy).unwrap();
+        assert_eq!(idx.find(&wanted), None);
     }
 
     #[test]

@@ -127,6 +127,9 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
     if let (Some(room), Some(wait)) = (&snap.room, snap.playback.as_ref().and_then(|p| p.wait())) {
         theme::callout(ui, YELLOW, |ui| {
+            if !snap.connected() {
+                ui.disable();
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(waiting_line(wait, room, &snap.progress, snap.me, &snap.laggards));
                 if let Some(ready) = ready_button(ui, room, wait, snap.me) {
@@ -168,7 +171,7 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             ));
             ui.push_id(hint.participant_id, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Don't wait").clicked() {
+                    if ui.add_enabled(snap.connected(), egui::Button::new("Don't wait")).clicked() {
                         app.send(UiCommand::SetWait(hint.participant_id, false));
                     }
                     if ui.button("Keep waiting").clicked() {

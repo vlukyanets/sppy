@@ -86,41 +86,102 @@ pub fn check_within(path: &Path, root: &Path) -> Result<(), MediaFolderProblem> 
     }
 }
 
-/// Replace the `[[media]]` tables of a `server.toml` text; everything else (other settings,
-/// comments, order) stays as it was.
-pub fn set_media_in_toml(text: &str, roots: &[MediaRoot]) -> Result<String, toml_edit::TomlError> {
+/// Make in the `[[media]]` tables of a `server.toml` text the change that leads from `before`
+/// to `after`. Folders written there meanwhile, and everything else (other settings, comments,
+/// order), stay as they are.
+pub fn change_media_in_toml(
+    text: &str,
+    before: &[MediaRoot],
+    after: &[MediaRoot],
+) -> Result<String, ChangeError> {
     let mut doc: toml_edit::DocumentMut = text.parse()?;
-    if roots.is_empty() {
-        doc.remove("media");
-    } else {
-        let mut tables = toml_edit::ArrayOfTables::new();
-        for r in roots {
-            let mut t = toml_edit::Table::new();
-            t.insert("name", toml_edit::value(r.name.as_str()));
-            t.insert("path", toml_edit::value(r.path.to_string_lossy().as_ref()));
-            tables.push(t);
+    let mut tables = match doc.remove("media") {
+        None => toml_edit::ArrayOfTables::new(),
+        Some(item) if item.as_array().is_some_and(|a| a.is_empty()) => {
+            toml_edit::ArrayOfTables::new()
         }
+        // Also from `media = [{ … }]`.
+        Some(item) => item.into_array_of_tables().map_err(|_| ChangeError::NotFolders)?,
+    };
+    let name = |t: &toml_edit::Table| t.get("name").and_then(|n| n.as_str()).map(str::to_owned);
+    // The table of a folder: with its name, or with one written there meanwhile, but not
+    // with that of another folder known at the same path.
+    let find = |tables: &toml_edit::ArrayOfTables, r: &MediaRoot| {
+        let at_path = |t: &toml_edit::Table| {
+            t.get("path").and_then(|p| p.as_str()).is_some_and(|p| Path::new(p) == r.path)
+        };
+        let known = |n: &str| before.iter().chain(after).any(|k| k.path == r.path && k.name == n);
+        tables.iter().position(|t| at_path(t) && name(t).as_ref() == Some(&r.name)).or_else(|| {
+            tables.iter().position(|t| at_path(t) && !name(t).is_some_and(|n| known(&n)))
+        })
+    };
+    let mut gone: Vec<&MediaRoot> = before.iter().filter(|r| !after.contains(r)).collect();
+    // One that goes while another name comes for its path is renamed.
+    let added: Vec<_> = after
+        .iter()
+        .filter(|r| !before.contains(r))
+        .map(|r| (gone.iter().position(|g| g.path == r.path).map(|i| gone.remove(i)), r))
+        .collect();
+    for r in gone {
+        if let Some(i) = find(&tables, r) {
+            tables.remove(i);
+        }
+    }
+    for (old, r) in added {
+        let there = find(&tables, old.unwrap_or(r));
+        let taken = |(i, t)| Some(i) != there && name(t).as_ref() == Some(&r.name);
+        if tables.iter().enumerate().any(taken) {
+            return Err(ChangeError::NameTaken);
+        }
+        match there.and_then(|i| tables.get_mut(i)) {
+            Some(t) => t["name"] = toml_edit::value(r.name.as_str()),
+            None => {
+                let mut t = toml_edit::Table::new();
+                t.insert("name", toml_edit::value(r.name.as_str()));
+                t.insert("path", toml_edit::value(r.path.to_string_lossy().as_ref()));
+                tables.push(t);
+            }
+        }
+    }
+    if !tables.is_empty() {
         doc.insert("media", toml_edit::Item::ArrayOfTables(tables));
     }
     Ok(doc.to_string())
 }
 
-/// Save the folder list into the config file at `path` (created if missing).
-pub fn save_media_to_file(path: &Path, roots: &[MediaRoot]) -> std::io::Result<()> {
+/// Why the folders in a config file could not be changed.
+#[derive(Debug, thiserror::Error)]
+pub enum ChangeError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Toml(#[from] toml_edit::TomlError),
+    #[error("`media` in it is not a list of folders")]
+    NotFolders,
+    #[error("another folder in it has this name")]
+    NameTaken,
+}
+
+/// [`change_media_in_toml`] for the config file at `path` (created if missing).
+pub fn change_media_in_file(
+    path: &Path,
+    before: &[MediaRoot],
+    after: &[MediaRoot],
+) -> Result<(), ChangeError> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
-    let new = set_media_in_toml(&text, roots)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let new = change_media_in_toml(&text, before, after)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     std::fs::write(&tmp, new)?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -240,28 +301,60 @@ mod tests {
     }
 
     #[test]
-    fn media_list_is_replaced_and_the_rest_kept() {
+    fn media_list_is_changed_and_the_rest_kept() {
         let text = "# my server\nlisten = \"0.0.0.0:9000\" # port for friends\n\n\
                     [[media]]\nname = \"Old\"\npath = \"/old\"\n";
+        let old = [root("Old", Path::new("/old"))];
         let roots =
             [root("Movies", Path::new("/srv/movies")), root("Series", Path::new("/srv/tv"))];
-        let new = set_media_in_toml(text, &roots).unwrap();
+        let new = change_media_in_toml(text, &old, &roots).unwrap();
         assert!(new.starts_with("# my server\nlisten = \"0.0.0.0:9000\" # port for friends\n"));
         assert!(!new.contains("Old"));
         let parsed = ServerConfig::from_toml(&new).unwrap();
         assert_eq!(parsed.listen.port(), 9000);
         assert_eq!(parsed.media, roots);
 
-        let emptied = set_media_in_toml(&new, &[]).unwrap();
+        let emptied = change_media_in_toml(&new, &roots, &[]).unwrap();
         assert!(!emptied.contains("media"));
         assert_eq!(ServerConfig::from_toml(&emptied).unwrap().listen.port(), 9000);
+
+        let renamed = [root("Films", Path::new("/srv/movies")), roots[1].clone()];
+        let new = change_media_in_toml(&new, &roots, &renamed).unwrap();
+        assert_eq!(ServerConfig::from_toml(&new).unwrap().media, renamed);
+
+        let inline = "media = [{ name = \"Old\", path = \"/old\" }]\n";
+        let new = change_media_in_toml(inline, &old, &[&old[..], &roots[..1]].concat()).unwrap();
+        assert_eq!(ServerConfig::from_toml(&new).unwrap().media, [&old[..], &roots[..1]].concat());
+    }
+
+    #[test]
+    fn a_folder_is_added_to_an_empty_list() {
+        let m = [root("M", Path::new("/m"))];
+        let new = change_media_in_toml("media = []\n", &[], &m).unwrap();
+        assert_eq!(ServerConfig::from_toml(&new).unwrap().media, m);
+    }
+
+    /// Of a folder shared under two names, the one that was removed goes.
+    #[test]
+    fn two_names_of_one_folder_are_told_apart() {
+        let (a, b) = (root("A", Path::new("/x")), root("B", Path::new("/x")));
+        let change = |text: &str, before: &[MediaRoot], after: &[MediaRoot]| {
+            let new = change_media_in_toml(text, before, after).unwrap();
+            assert_eq!(ServerConfig::from_toml(&new).unwrap().media, after, "{new}");
+            new
+        };
+        let both = [a.clone(), b.clone()];
+        let text = change("", &[], &both);
+        change(&text, &both, &both[1..]);
+        let text = change(&text, &both, &both[..1]);
+        change(&text, &both[..1], &both);
     }
 
     #[test]
     fn saving_creates_or_updates_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub/server.toml");
-        save_media_to_file(&path, &[root("M", Path::new("/m"))]).unwrap();
+        change_media_in_file(&path, &[], &[root("M", Path::new("/m"))]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(ServerConfig::from_toml(&text).unwrap().media, [root("M", Path::new("/m"))]);
         assert!(!dir.path().join("sub/server.toml.tmp").exists());

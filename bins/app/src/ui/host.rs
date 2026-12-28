@@ -36,7 +36,10 @@ fn lag_hint(p: LagPolicy) -> &'static str {
 
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let Some(room) = &snap.room else { return };
-    for cmd in host_controls(ui, room) {
+    let connected = snap.connected();
+    let asked = ui.add_enabled_ui(connected, |ui| host_controls(ui, room)).inner;
+    // A list still open from before the connection was lost can be clicked all the same.
+    for cmd in asked.into_iter().filter(|_| connected) {
         app.send(cmd);
     }
 }

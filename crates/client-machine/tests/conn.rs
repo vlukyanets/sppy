@@ -142,9 +142,22 @@ fn a_lost_connection_reconnects() {
     let mut h = Harness::new();
     h.connected(empty_welcome());
     h.conn(ConnInput::Disconnected { reason: "reset".into() });
-    assert_eq!(h.snap().connection, ConnState::Reconnecting { attempt: 0 });
-    h.conn(ConnInput::Reconnecting { attempt: 2, reason: "refused".into() });
-    assert_eq!(h.snap().connection, ConnState::Reconnecting { attempt: 2 });
+    assert_eq!(h.snap().connection, ConnState::Reconnecting { attempt: 0, refused: None });
+    h.conn(ConnInput::Reconnecting { attempt: 2, reason: "refused".into(), refused: None });
+    assert_eq!(h.snap().connection, ConnState::Reconnecting { attempt: 2, refused: None });
+}
+
+/// The server is there, it only does not let us in yet: not the same as not reaching it.
+#[test]
+fn a_refusal_tried_again_is_told_apart_from_an_unreachable_server() {
+    let mut h = Harness::new();
+    h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
+    let refused = Some(ErrorCode::NicknameTaken);
+    let reason = "taken".to_owned();
+    h.conn(ConnInput::Reconnecting { attempt: 1, reason, refused: refused.clone() });
+    assert_eq!(h.snap().connection, ConnState::Reconnecting { attempt: 1, refused });
+    h.conn(ConnInput::Reconnecting { attempt: 2, reason: "timed out".into(), refused: None });
+    assert_eq!(h.snap().connection, ConnState::Reconnecting { attempt: 2, refused: None });
 }
 
 #[test]
@@ -152,9 +165,10 @@ fn pin_mismatch_warns_once() {
     let mut h = Harness::new();
     h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
     let reason = format!("tls: {}", sppy_client_machine::PIN_MISMATCH);
-    let first = h.conn(ConnInput::Reconnecting { attempt: 1, reason: reason.clone() });
+    let first =
+        h.conn(ConnInput::Reconnecting { attempt: 1, reason: reason.clone(), refused: None });
     assert_eq!(emitted(&first).len(), 1, "{first:?}");
-    let second = h.conn(ConnInput::Reconnecting { attempt: 2, reason });
+    let second = h.conn(ConnInput::Reconnecting { attempt: 2, reason, refused: None });
     assert!(emitted(&second).is_empty());
 }
 

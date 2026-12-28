@@ -8,7 +8,8 @@ use crate::app::{LogKind, SppyApp};
 /// The least the chat needs: its heading, a few lines and the input line.
 pub const MIN_HEIGHT: f32 = 190.0;
 
-pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
+/// Without a connection (`connected`) what is typed stays in the field.
+pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, connected: bool) {
     ui.horizontal(|ui| {
         theme::section(ui, "Chat");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -70,11 +71,13 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
     );
     ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Message"));
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        let text = app.ui.chat.trim().to_owned();
-        if !text.is_empty() {
-            app.send(UiCommand::Chat(text));
+        if connected {
+            let text = app.ui.chat.trim().to_owned();
+            if !text.is_empty() {
+                app.send(UiCommand::Chat(text));
+            }
+            app.ui.chat.clear();
         }
-        app.ui.chat.clear();
         r.request_focus();
     }
 }
@@ -82,7 +85,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use egui_kittest::kittest::Queryable;
-    use sppy_client_core::api::{ConnState, Snapshot, UiEvent};
+    use sppy_client_core::api::{ConnState, Snapshot, UiCommand, UiEvent};
     use sppy_proto::*;
 
     use crate::testing;
@@ -182,6 +185,30 @@ mod tests {
         field.type_text(&"a".repeat(MAX_CHAT_CHARS + 100));
         app.harness.run();
         assert_eq!(app.harness.state().ui.chat.chars().count(), MAX_CHAT_CHARS);
+    }
+
+    /// The client drops what is sent without a connection: the text would be gone unseen.
+    #[test]
+    fn a_message_written_without_a_connection_waits_in_the_field() {
+        let mut app = testing::app(testing::config());
+        let online = testing::in_room(1, "bob");
+        let connection = ConnState::Reconnecting { attempt: 1, refused: None };
+        app.show(Snapshot { connection, ..online.clone() });
+        app.sent();
+        let role = egui::accesskit::Role::TextInput;
+        let field = app.harness.get_by_role_and_label(role, "Message");
+        field.focus();
+        field.type_text("wait for me");
+        app.harness.run();
+        app.harness.key_press(egui::Key::Enter);
+        app.harness.run();
+        assert_eq!(app.sent(), []);
+        assert_eq!(app.harness.state().ui.chat, "wait for me");
+        app.show(online);
+        app.harness.key_press(egui::Key::Enter);
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::Chat("wait for me".into())]);
+        assert_eq!(app.harness.state().ui.chat, "");
     }
 
     /// The host's side panel is the fullest; the narrowest window and the one it starts with.

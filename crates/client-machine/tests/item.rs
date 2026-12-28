@@ -746,3 +746,95 @@ fn results_for_the_previous_server_are_not_applied_on_the_next() {
     let effects = found(&mut h, 1, Located::default());
     assert!(!loads(&effects).iter().any(|(m, _)| *m == MediaSource::Path(path.clone())));
 }
+
+fn copies(local: Option<&str>, cached: Option<&str>) -> Located {
+    Located {
+        local: local.map(PathBuf::from),
+        cached: cached.map(PathBuf::from),
+        ..Located::default()
+    }
+}
+
+/// A damaged copy, or one on a drive pulled out: the server has the item all the same.
+#[test]
+fn a_copy_that_does_not_open_is_passed_over_for_the_next_way() {
+    let mut h = streaming();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    let all = copies(Some("/movies/a.mkv"), Some("/cache/x"));
+    let path = |p: &str| [(MediaSource::Path(p.into()), vec![])];
+    assert_eq!(loads(&found(&mut h, 1, all.clone())), path("/movies/a.mkv"));
+    let effects = h.event(failure());
+    let told = |e: &UiEvent| matches!(e, UiEvent::Error(text) if text.contains("a.mkv"));
+    assert!(emitted(&effects).iter().any(told), "{effects:?}");
+    assert_eq!(locates(&effects).len(), 1, "{effects:?}");
+    assert_eq!(loads(&found(&mut h, 1, all.clone())), path("/cache/x"));
+    h.event(failure());
+    let stream = MediaSource::Url(file_url(RELAY, &file_id(&item).0));
+    assert_eq!(loads(&found(&mut h, 1, all)), [(stream, vec![])]);
+    // There is no other way.
+    let effects = h.event(failure());
+    assert_eq!(locates(&effects), []);
+    assert!(matches!(statuses(&effects)[..], [PlayerReport::Failed { .. }]), "{effects:?}");
+}
+
+/// Downloaded again it would be the same file.
+#[test]
+fn a_cached_file_that_does_not_open_is_streamed_also_in_preload() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    found(&mut h, 1, copies(None, Some("/cache/x")));
+    h.event(failure());
+    let effects = found(&mut h, 1, copies(None, Some("/cache/x")));
+    assert_eq!(downloads(&effects), []);
+    assert!(matches!(loads(&effects)[..], [(MediaSource::Url(_), _)]), "{effects:?}");
+}
+
+/// The wrong file picked by hand is not the end of it, and a better one can be picked.
+#[test]
+fn a_chosen_file_that_does_not_open_gives_way() {
+    let mut h = streaming();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    found(&mut h, 1, Located::default());
+    let choose = |h: &mut Harness| {
+        h.input(Input::Fingerprinted {
+            item_id: ItemId(1),
+            path: "/x/wrong.txt".into(),
+            result: Ok(fp(2)),
+            epoch: h.m.epoch(),
+        });
+        loads(&found(h, 1, Located::default()))
+    };
+    let chosen = [(MediaSource::Path("/x/wrong.txt".into()), vec![])];
+    assert_eq!(choose(&mut h), chosen);
+    h.event(failure());
+    let stream = MediaSource::Url(file_url(RELAY, &file_id(&item).0));
+    assert_eq!(loads(&found(&mut h, 1, Located::default())), [(stream, vec![])]);
+    assert_eq!(choose(&mut h), chosen, "chosen again, it is tried again");
+}
+
+/// Whoever switches is tired of waiting for the download.
+#[test]
+fn switching_to_stream_ends_the_download_of_the_current_item() {
+    let mut h = preload();
+    let item = file_item(1, Some(fp(1)));
+    playing(&mut h, vec![item.clone()]);
+    assert_eq!(downloads(&found(&mut h, 1, Located::default())).len(), 1);
+    let effects = h.ui(UiCommand::SetMode(DeliveryMode::Stream));
+    assert_eq!(cancels(&effects), [file_id(&item)]);
+    let stream = MediaSource::Url(file_url(RELAY, &file_id(&item).0));
+    assert_eq!(loads(&found(&mut h, 1, Located::default())), [(stream, vec![])]);
+}
+
+/// Its fingerprint was waited for before the download already.
+#[test]
+fn switching_to_stream_does_not_wait_for_the_fingerprint_again() {
+    let mut h = preload();
+    playing(&mut h, vec![file_item(1, None)]);
+    let wait = settings().identify_wait_ms;
+    h.later(wait + 100).input(Input::Tick);
+    assert_eq!(downloads(&found(&mut h, 1, Located::default())).len(), 1);
+    let effects = h.ui(UiCommand::SetMode(DeliveryMode::Stream));
+    assert!(effects.iter().any(|e| matches!(e, Effect::Locate { .. })), "{effects:?}");
+}

@@ -31,14 +31,26 @@ pub struct ServerTls {
     pub pin: String,
 }
 
-/// The certificate in `data_dir`, made on the first call.
+/// The certificate in `data_dir`, made on the first call. Never in place of one that is there
+/// but cannot be used: every link given out pins it.
 pub fn load_or_create(data_dir: &Path) -> Result<ServerTls, ServerError> {
-    let (cert_path, key_path) = (data_dir.join(CERT_FILE), data_dir.join(KEY_FILE));
-    let (cert, key) = match (std::fs::read(&cert_path), std::fs::read(&key_path)) {
-        (Ok(cert), Ok(key)) => (cert, key),
-        _ => make(data_dir)?,
+    let cert = data_dir.join(CERT_FILE);
+    // The certificate is saved last: a key alone is from a first start that was cut short.
+    if std::fs::metadata(&cert).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        let (cert, key) = make(data_dir)?;
+        return server_tls(cert, key);
+    }
+    let read = |path: &Path| {
+        std::fs::read(path).map_err(|e| {
+            ServerError::State(format!(
+                "cannot read {}: {e}. The links given out need it: make it readable for the user \
+                 the server runs as, or delete {} for a new certificate and give out new links",
+                path.display(),
+                cert.display()
+            ))
+        })
     };
-    server_tls(cert, key)
+    server_tls(read(&cert)?, read(&data_dir.join(KEY_FILE))?)
 }
 
 /// A new certificate and key in place of those in `data_dir`, for when the key may have

@@ -215,7 +215,7 @@ mod tests {
         let roots = [sppy_common::config::MediaRoot { name: "M".into(), path: dir.path().into() }];
         let mut lib = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
         let mut cache = FingerprintCache::default();
-        assert_eq!(lib.fill_metadata(&mut cache, &|_| {}), 2);
+        assert_eq!(lib.fill_metadata(&mut cache, &|_| {}).files, 2);
         let duration = |lib: &crate::library::Library, name: &str| {
             lib.files().find(|f| f.title == name).unwrap().duration_ms
         };
@@ -230,8 +230,29 @@ mod tests {
         cache.save(data.path()).unwrap();
         let mut cache = FingerprintCache::load(data.path());
         let mut lib2 = crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
-        assert_eq!(lib2.fill_metadata(&mut cache, &|_| {}), 0, "nothing read again");
+        assert_eq!(lib2.fill_metadata(&mut cache, &|_| {}).files, 0, "nothing read again");
         assert_eq!(duration(&lib2, "a"), Some(1_500));
+    }
+
+    /// A drive may give an error once and be well again: that says nothing of the film.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_length_that_could_not_be_read_is_not_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        // Reading its first bytes is an I/O error.
+        std::os::unix::fs::symlink("/proc/self/mem", dir.path().join("a.mkv")).unwrap();
+        let roots = [sppy_common::config::MediaRoot { name: "M".into(), path: dir.path().into() }];
+        let mut lib = crate::library::Library::scan_links(
+            &crate::library::LibraryKey::fixed(),
+            &roots,
+            crate::library::OutsideLinks::Followed,
+        );
+        let file = lib.files().next().unwrap().clone();
+        let fp = Fingerprint { size: 0, hash: "ab".repeat(32) };
+        let mut cache = FingerprintCache::default();
+        cache.insert(&file.abs_path, file.size, file.mtime, fp);
+        lib.fill_metadata(&mut cache, &|_| {});
+        assert_eq!(cache.duration(&file.abs_path, file.size, file.mtime), None);
     }
 
     /// Files an older parser could not read (MPEG-TS before it learned that) are read once
@@ -259,7 +280,7 @@ mod tests {
             let mut cache = FingerprintCache::load(data.path());
             let mut lib =
                 crate::library::Library::scan(&crate::library::LibraryKey::fixed(), &roots);
-            let read = lib.fill_metadata(&mut cache, &|_| {});
+            let read = lib.fill_metadata(&mut cache, &|_| {}).files;
             let file = lib.files().next().unwrap();
             assert_eq!(file.fingerprint.as_ref(), Some(&fp), "from the cache");
             (read, file.duration_ms)
