@@ -113,11 +113,15 @@ struct Loading {
     first_entry: u64,
     /// The highest entry heard of.
     last_entry: u64,
+    /// The entry of this load that could not be opened. Those after it are the rest of a
+    /// list, which mpv goes on to by itself.
+    failed_entry: Option<u64>,
 }
 
 impl Loading {
+    /// Whether what mpv tells of `entry` is of no interest any more.
     fn is_past(&self, entry: Option<u64>) -> bool {
-        entry.is_some_and(|e| e < self.first_entry)
+        entry.is_some_and(|e| e < self.first_entry || self.failed_entry.is_some_and(|f| e > f))
     }
 }
 
@@ -128,6 +132,9 @@ pub struct MpvPlayer {
     ipc: Arc<MpvIpc>,
     events: mpsc::UnboundedReceiver<ItemEvent>,
     loading: Arc<Mutex<Loading>>,
+    /// Held while mpv is told to load or to stop: a stop meant for an item that failed must
+    /// not end the next one.
+    turn: Arc<tokio::sync::Mutex<()>>,
     kill: Option<oneshot::Sender<()>>,
     /// Temporary UTF-8 symlinks for non-UTF-8 paths of the current item.
     links: Vec<PathBuf>,
@@ -247,7 +254,8 @@ impl MpvPlayer {
 
         let (tx, events) = mpsc::unbounded_channel();
         let loading: Arc<Mutex<Loading>> = Arc::default();
-        tokio::spawn(pump(ipc.clone(), raw_events, tx.clone(), loading.clone()));
+        let turn: Arc<tokio::sync::Mutex<()>> = Arc::default();
+        tokio::spawn(pump(ipc.clone(), raw_events, tx.clone(), loading.clone(), turn.clone()));
 
         let path_for_player = ipc_path.clone();
         let (kill_tx, kill_rx) = oneshot::channel::<()>();
@@ -270,6 +278,7 @@ impl MpvPlayer {
             ipc,
             events,
             loading,
+            turn,
             kill: Some(kill_tx),
             links: Vec::new(),
             ipc_path: path_for_player,
@@ -354,12 +363,35 @@ async fn failure_reason(
     }
 }
 
+/// `entry` could not be opened. If it was the first of a list, mpv goes on to the next one,
+/// but what comes after an item is up to the room.
+async fn stop_after_failure(
+    ipc: &MpvIpc,
+    loading: &Mutex<Loading>,
+    turn: &tokio::sync::Mutex<()>,
+    entry: Option<u64>,
+) {
+    let _turn = turn.lock().await;
+    {
+        let mut loading = loading.lock().expect("loading");
+        // Another item was asked for meanwhile, and that has replaced the list.
+        if loading.is_past(entry) {
+            return;
+        }
+        loading.failed_entry = entry;
+    }
+    if let Err(e) = ipc.command(vec![json!("stop")]).await {
+        tracing::warn!("cannot stop mpv after a failed load: {e}");
+    }
+}
+
 /// Translate raw mpv events into `PlayerEvent`s.
 async fn pump(
     ipc: Arc<MpvIpc>,
     mut raw: mpsc::UnboundedReceiver<MpvIncoming>,
     tx: mpsc::UnboundedSender<ItemEvent>,
     loading: Arc<Mutex<Loading>>,
+    turn: Arc<tokio::sync::Mutex<()>>,
 ) {
     let is_past = |entry| loading.lock().expect("loading").is_past(entry);
     // The playlist entry mpv is opening or has open.
@@ -482,6 +514,7 @@ async fn pump(
                 None
             }
             "end-file" if reason.as_deref() == Some("error") && !is_past(entry) => {
+                stop_after_failure(&ipc, &loading, &turn, entry).await;
                 let message = failure_reason(&mut raw, &mut deferred, &mut ytdl_log).await;
                 Some(PlayerEvent::LoadFailed { message })
             }
@@ -514,10 +547,13 @@ impl Player for MpvPlayer {
             .collect::<PlayerResult<Vec<_>>>()?;
         let src = source_arg(&media, &mut links)?;
         self.links = links;
+        let turn = self.turn.clone();
+        let _turn = turn.lock().await;
         {
             let mut loading = self.loading.lock().expect("loading");
             loading.subs = subs;
             loading.first_entry = loading.last_entry + 1;
+            loading.failed_entry = None;
         }
         // mpv runs yt-dlp on every http URL; the server's own files need none, and a
         // file the server cannot give would fail behind yt-dlp's message.
