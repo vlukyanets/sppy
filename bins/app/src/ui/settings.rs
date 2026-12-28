@@ -14,7 +14,7 @@ use sppy_player::any::PlayerKind;
 use sppy_proto::{FolderAdding, MediaFolderProblem};
 
 use super::numbers::{self, Draft};
-use super::theme;
+use super::{args, theme};
 use crate::app::{SppyApp, UiState};
 
 /// A path that may be long: cut with "…" to the room left (full path on hover), so it
@@ -132,8 +132,12 @@ fn save_blocker(
     drafts: &HashMap<&'static str, Draft>,
     advanced: &SyncParams,
     ytdlp_options_text: &str,
+    extra_args_text: &str,
 ) -> Option<String> {
-    if drafts.values().any(|d| d.error.is_some()) || ytdlp_options(ytdlp_options_text).is_err() {
+    if drafts.values().any(|d| d.error.is_some())
+        || ytdlp_options(ytdlp_options_text).is_err()
+        || args::split(extra_args_text).is_err()
+    {
         return Some("Fix the values in red to save.".into());
     }
     let problem = advanced.problems().into_iter().next()?;
@@ -210,7 +214,7 @@ fn height_text(h: Option<u32>) -> String {
 
 /// The yt-dlp options typed in `text`, or why they cannot be used.
 fn ytdlp_options(text: &str) -> Result<Vec<String>, String> {
-    let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    let words = args::split(text)?;
     sppy_player::ytdl::raw_options(&words)?;
     Ok(words)
 }
@@ -286,7 +290,7 @@ fn player_card(
                 .labelled_by(label.id);
             if kind != p.kind() {
                 p.set_kind(kind);
-                *extra_args = p.program().extra_args.join(" ");
+                *extra_args = args::join(&p.program().extra_args);
             }
             ui.end_row();
         });
@@ -363,13 +367,19 @@ fn program_settings(ui: &mut egui::Ui, p: &mut PlayerConfig, extra_args: &mut St
                 ui.end_row();
                 let label = ui.label("Extra arguments");
                 let hint = match kind {
-                    PlayerKind::Mpv => "e.g. --volume=70",
+                    PlayerKind::Mpv => "e.g. --volume=70 --title=\"My films\"",
                     PlayerKind::Vlc => "e.g. --no-sub-autodetect-file",
                 };
-                if wide_edit(ui, extra_args, hint).labelled_by(label.id).changed() {
-                    p.program_mut().extra_args =
-                        extra_args.split_whitespace().map(str::to_owned).collect();
-                }
+                ui.vertical(|ui| {
+                    let edit = wide_edit(ui, extra_args, hint).labelled_by(label.id);
+                    match args::split(extra_args) {
+                        Ok(words) if edit.changed() => p.program_mut().extra_args = words,
+                        Ok(_) => {}
+                        Err(e) => {
+                            ui.colored_label(super::RED, e);
+                        }
+                    }
+                });
                 ui.end_row();
             });
             if kind == PlayerKind::Vlc {
@@ -448,8 +458,8 @@ impl Edited {
     fn new(config: &ClientConfig) -> Edited {
         let p = &config.player;
         Edited {
-            extra_args: p.program().extra_args.join(" "),
-            ytdlp_options: p.ytdlp.options.join(" "),
+            extra_args: args::join(&p.program().extra_args),
+            ytdlp_options: args::join(&p.ytdlp.options),
             audio_languages: p.audio_languages.join(", "),
             subtitle_languages: p.subtitle_languages.join(", "),
             numbers: HashMap::new(),
@@ -714,8 +724,12 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
             }
             super::about::card(ui, &mut app.ui.licenses);
 
-            let blocker =
-                save_blocker(&edited.numbers, &edited.config.advanced, &edited.ytdlp_options);
+            let blocker = save_blocker(
+                &edited.numbers,
+                &edited.config.advanced,
+                &edited.ytdlp_options,
+                &edited.extra_args,
+            );
             (save, reset) = footer(ui, blocker, &mut edited.confirm_reset);
         });
     app.ui.settings_open = open;
@@ -1004,7 +1018,9 @@ mod tests {
         h.run();
         assert!(h.state().config.options.is_empty(), "a short option is not taken");
         h.get_by_label("-f: use the long form of yt-dlp options (--format, not -f)");
-        assert!(save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text).is_some());
+        assert!(
+            save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text, "").is_some()
+        );
 
         let mut h = ytdlp();
         let options = h.get_by_role_and_label(Role::TextInput, "Options");
@@ -1012,7 +1028,9 @@ mod tests {
         options.type_text("--cookies-from-browser firefox");
         h.run();
         assert_eq!(h.state().config.options, ["--cookies-from-browser", "firefox"]);
-        assert!(save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text).is_none());
+        assert!(
+            save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text, "").is_none()
+        );
     }
 
     #[test]
@@ -1028,6 +1046,43 @@ mod tests {
         h.run();
         assert_eq!(h.state().config.path, PathBuf::from("/opt/yt-dlp"));
         assert_eq!(h.state().config.max_height, Some(720));
+    }
+
+    /// From client.toml, where they are a list; a change next to them leaves them whole.
+    #[test]
+    fn arguments_with_spaces_stay_whole() {
+        let mut config = crate::testing::config();
+        config.player.mpv.extra_args = vec!["--title=My films".into()];
+        config.player.ytdlp.options = vec!["--user-agent".into(), "A browser".into()];
+        let mut app = crate::testing::app(config);
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        for (label, text) in [("Extra arguments", " --mute"), ("Options", " --no-mtime")] {
+            app.harness.get_by_role_and_label(Role::TextInput, label).scroll_to_me();
+            app.harness.run();
+            let field = app.harness.get_by_role_and_label(Role::TextInput, label);
+            field.focus();
+            field.type_text(text);
+            app.harness.run();
+        }
+        click(&mut app, "Save");
+        let player = saved(&app).player;
+        assert_eq!(player.mpv.extra_args, ["--title=My films", "--mute"]);
+        assert_eq!(player.ytdlp.options, ["--user-agent", "A browser", "--no-mtime"]);
+    }
+
+    #[test]
+    fn a_quote_left_open_is_named_and_not_saved() {
+        let mut app = crate::testing::app(crate::testing::config());
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        let field = app.harness.get_by_role_and_label(Role::TextInput, "Extra arguments");
+        field.focus();
+        field.type_text("--title=\"My films");
+        app.harness.run();
+        app.harness.get_by_label("A quote (\") is not closed");
+        let save = app.harness.get_by_role_and_label(Role::Button, "Save");
+        assert!(save.accesskit_node().is_disabled());
     }
 
     fn field<'h>(h: &'h Harness<'static, Sync>, label: &'h str) -> egui_kittest::Node<'h> {
@@ -1046,7 +1101,7 @@ mod tests {
         h.get_by_label("From 31 to 5000");
         assert_eq!(h.state().params.dead_band_ms, 100);
         assert_eq!(
-            save_blocker(&h.state().drafts, &h.state().params, "").as_deref(),
+            save_blocker(&h.state().drafts, &h.state().params, "", "").as_deref(),
             Some("Fix the values in red to save.")
         );
         h.state_mut().drafts.get_mut("Dead band").expect("typed into").text.clear();
@@ -1055,7 +1110,7 @@ mod tests {
         h.run();
         assert_eq!(h.state().params.dead_band_ms, 2000, "past the seek and jump thresholds");
         assert!(h.query_by_label("From 31 to 5000").is_none());
-        assert_eq!(save_blocker(&h.state().drafts, &h.state().params, ""), None);
+        assert_eq!(save_blocker(&h.state().drafts, &h.state().params, "", ""), None);
     }
 
     fn offset() -> Harness<'static, (HashMap<&'static str, Draft>, i64)> {
@@ -1084,7 +1139,7 @@ mod tests {
         h.run();
         h.get_by_label("From -600000 to 600000");
         assert_eq!(h.state().1, -250, "keeps the last valid value");
-        assert!(save_blocker(&h.state().0, &SyncParams::default(), "").is_some());
+        assert!(save_blocker(&h.state().0, &SyncParams::default(), "", "").is_some());
     }
 
     fn type_offset(app: &mut crate::testing::TestApp, text: &str) {
