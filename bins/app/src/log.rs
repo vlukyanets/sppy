@@ -44,12 +44,14 @@ impl Entry {
 #[derive(Debug, Clone)]
 pub struct EventLog {
     entries: VecDeque<Entry>,
+    /// The last chat lines of this room, also those that notices pushed out of `entries`.
+    chat: VecDeque<Entry>,
     capacity: usize,
 }
 
 impl EventLog {
     pub fn new(capacity: usize) -> Self {
-        EventLog { entries: VecDeque::new(), capacity }
+        EventLog { entries: VecDeque::new(), chat: VecDeque::new(), capacity }
     }
 
     pub fn push(&mut self, kind: LogKind, text: String) {
@@ -65,7 +67,19 @@ impl EventLog {
     }
 
     pub fn push_chat(&mut self, line: ChatLine) {
-        self.add(line.into());
+        self.add_chat(line.into());
+    }
+
+    fn add_chat(&mut self, line: Entry) {
+        self.remember(line.clone());
+        self.add(line);
+    }
+
+    fn remember(&mut self, line: Entry) {
+        self.chat.push_back(line);
+        while self.chat.len() > self.capacity {
+            self.chat.pop_front();
+        }
     }
 
     fn add(&mut self, entry: Entry) {
@@ -76,31 +90,32 @@ impl EventLog {
     }
 
     /// The chat so far, received on joining. It goes before everything else; what the log
-    /// already has of it (joined the same room again) is not added twice.
+    /// already had of it (joined the same room again) is not added twice.
     pub fn add_history(&mut self, history: Vec<ChatLine>) {
         let history: Vec<Entry> = history.into_iter().map(Entry::from).collect();
-        let shown: Vec<&Entry> = self.entries.iter().filter(|e| e.kind == LogKind::Chat).collect();
-        if shown.is_empty() {
+        let heard: Vec<&Entry> = self.chat.iter().collect();
+        if heard.is_empty() {
+            history.iter().for_each(|line| self.remember(line.clone()));
             let room = self.capacity.saturating_sub(self.entries.len());
             for line in history.into_iter().rev().take(room) {
                 self.entries.push_front(line);
             }
             return;
         }
-        // The last lines shown are somewhere in the history, and what follows them was said
+        // The last lines heard are somewhere in the history, and what follows them was said
         // meanwhile. The history may also begin before the log, which forgets its oldest
         // lines. Of several such places the one with the most lines in common.
         let mut known = 0;
         let mut most = 0;
         for end in 1..=history.len() {
-            let common = end.min(shown.len());
-            let last = shown[shown.len() - common..].iter().copied();
+            let common = end.min(heard.len());
+            let last = heard[heard.len() - common..].iter().copied();
             if common > most && last.eq(&history[end - common..end]) {
                 (known, most) = (end, common);
             }
         }
         for line in history.into_iter().skip(known) {
-            self.add(line);
+            self.add_chat(line);
         }
     }
 
@@ -108,6 +123,7 @@ impl EventLog {
     /// they may tell why.
     pub fn leave_room(&mut self) {
         self.entries.retain(|e| e.kind == LogKind::Error);
+        self.chat.clear();
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Entry> {
@@ -186,6 +202,36 @@ mod tests {
             let lines: Vec<_> = log.iter().map(|e| e.text.as_str()).collect();
             assert_eq!(lines, after, "{shown:?} + {told:?}");
         }
+    }
+
+    /// What was said is remembered also when notices have pushed it out of the log.
+    #[test]
+    fn history_after_chat_was_pushed_out_adds_only_what_is_new() {
+        let history = |lines: &[&str]| lines.iter().map(|l| said(l)).collect::<Vec<_>>();
+        for notices in [5, 6] {
+            let mut log = EventLog::new(6);
+            log.add_history(history(&["ok", "a", "b", "ok"]));
+            for i in 0..notices {
+                log.push(LogKind::Notice, format!("n{i}"));
+            }
+            let before = log.iter().last().cloned();
+            log.add_history(history(&["ok", "a", "b", "ok"]));
+            assert_eq!(log.iter().last(), before.as_ref(), "{notices} notices: nothing new");
+            log.add_history(history(&["ok", "a", "b", "ok", "new"]));
+            let lines: Vec<_> = log.iter().map(|e| e.text.as_str()).collect();
+            assert_eq!(lines[4..], [&*format!("n{}", notices - 1), "new"], "{notices} notices");
+        }
+    }
+
+    /// The next room's chat is not compared with this one's.
+    #[test]
+    fn history_of_the_next_room_is_added_whole() {
+        let mut log = EventLog::new(5);
+        log.push_chat(said("hi"));
+        log.leave_room();
+        log.add_history(vec![said("hi"), said("there")]);
+        let lines: Vec<_> = log.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(lines, ["hi", "there"]);
     }
 
     #[test]
