@@ -305,19 +305,22 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         });
     });
     ui.add_space(4.0);
+    // Whether Enter was pressed in it.
     let field = |ui: &mut egui::Ui, label: &str, edit: egui::TextEdit| {
         let label = ui.label(egui::RichText::new(label).small().color(theme::MUTED));
-        ui.add(edit.margin(egui::Margin::symmetric(8, 6)).desired_width(f32::INFINITY))
+        let edit = ui
+            .add(edit.margin(egui::Margin::symmetric(8, 6)).desired_width(f32::INFINITY))
             .labelled_by(label.id);
         ui.add_space(4.0);
+        edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
     let address =
         egui::TextEdit::singleline(&mut app.ui.address).hint_text("sppys://host:8740/token#…");
-    field(ui, "Invite link", address);
+    let mut enter = field(ui, "Invite link", address);
     let nickname = egui::TextEdit::singleline(&mut app.ui.nickname)
         .hint_text("How others see you")
         .char_limit(sppy_proto::MAX_NICKNAME_CHARS);
-    field(ui, "Nickname", nickname);
+    enter |= field(ui, "Nickname", nickname);
     let problem = nickname_problem(&app.ui.nickname);
     let nick_ok = !app.ui.nickname.trim().is_empty() && problem.is_none();
     if let Some(problem) = problem {
@@ -330,7 +333,7 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         let hosting = app.host.is_some();
         let connect =
             if hosting { egui::Button::new("Connect") } else { theme::primary("Connect") };
-        if ui.add_enabled(can_join, connect).clicked() {
+        if ui.add_enabled(can_join, connect).clicked() || (enter && can_join) {
             app.connect();
         }
         if hosting {
@@ -496,6 +499,24 @@ mod tests {
         assert_eq!(nickname_problem("Анна"), None);
         let problem = nickname_problem("host\u{200B}").unwrap();
         assert!(problem.contains("invisible"), "{problem}");
+    }
+
+    #[test]
+    fn enter_joins_from_either_field_of_the_form() {
+        for field in ["Invite link", "Nickname"] {
+            let mut app = testing::app(testing::config());
+            type_into(&mut app, "Invite link", "sppys://example.org/x");
+            app.harness.key_press(egui::Key::Enter);
+            app.harness.run();
+            assert_eq!(app.sent(), [], "no nickname yet");
+            type_into(&mut app, "Nickname", "Jack");
+            app.harness.get_by_role_and_label(Role::TextInput, field).focus();
+            app.harness.run();
+            app.harness.key_press(egui::Key::Enter);
+            app.harness.run();
+            let sent = app.sent();
+            assert!(matches!(sent[..], [UiCommand::Connect { .. }]), "{field}: {sent:?}");
+        }
     }
 
     /// The form offers the last server next time: not a mistyped address or a dead link
