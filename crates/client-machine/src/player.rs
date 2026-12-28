@@ -190,6 +190,7 @@ impl ClientMachine {
     /// The one that was starting has the settings of before: another one instead.
     fn launch_again(&mut self) {
         self.player.restart_once_up = false;
+        self.player.last_crash_ms = None;
         self.player.state = PlayerState::None;
         self.ensure_player();
     }

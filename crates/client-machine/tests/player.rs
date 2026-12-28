@@ -194,6 +194,20 @@ fn a_restart_asked_for_while_the_player_starts_is_made_once_it_is_up() {
     }
 }
 
+/// As a restart of an open player does.
+#[test]
+fn a_restart_asked_for_while_the_player_starts_clears_the_crash_window() {
+    let mut h = Harness::new();
+    h.joined_with_player(empty_welcome());
+    h.player(PlayerInput::Gone { code: None });
+    h.later(10).ui(UiCommand::RestartPlayer);
+    for _ in 0..2 {
+        h.later(10).player(PlayerInput::Launched { capabilities: caps() });
+    }
+    assert!(h.snap().player_open);
+    assert_eq!(launches(&h.later(10).player(PlayerInput::Gone { code: None })), 1);
+}
+
 #[test]
 fn chat_and_notices_show_only_in_an_open_player() {
     let mut h = Harness::new();
