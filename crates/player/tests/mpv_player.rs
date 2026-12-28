@@ -306,3 +306,21 @@ async fn slow_subtitles_do_not_reach_the_next_item() {
     let count = p.get_property("track-list/count").await.unwrap();
     assert_eq!(count, 2, "video and its own subtitle");
 }
+
+/// A link may turn out to be a list of videos. mpv would go on to the next one by itself,
+/// while the room is still at this one, or has ended it.
+#[tokio::test]
+async fn a_list_behind_a_link_does_not_go_on_by_itself() {
+    let Some(mut p) = launch().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = make_clip(dir.path(), 2) else { return };
+    std::fs::copy(&clip, dir.path().join("second.mkv")).unwrap();
+    let list = dir.path().join("list.m3u");
+    std::fs::write(&list, "#EXTM3U\nclip.mkv\nsecond.mkv\n").unwrap();
+    p.load(MediaSource::Path(list), vec![]).await.unwrap();
+    wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
+    p.play().await.unwrap();
+    let after = |e: &PlayerEvent| matches!(e, PlayerEvent::Eof | PlayerEvent::FileLoaded { .. });
+    assert_eq!(wait_for(&mut p, 10, after).await, PlayerEvent::Eof);
+    assert_eq!(p.get_property("filename").await.unwrap(), "clip.mkv");
+}

@@ -408,6 +408,11 @@ async fn pump(
             }
             "file-loaded" if is_past(current) => None,
             "file-loaded" => {
+                // What was opened may be a list, of which this is the first item: what comes
+                // after it is up to the room. Clearing leaves the item that is open.
+                if let Err(e) = ipc.command(vec![json!("playlist-clear")]).await {
+                    tracing::warn!("cannot clear mpv's playlist: {e}");
+                }
                 let duration = ipc.command(vec![json!("get_property"), json!("duration")]).await;
                 let title = ipc.command(vec![json!("get_property"), json!("media-title")]).await;
                 let subs = {
