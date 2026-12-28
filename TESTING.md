@@ -83,8 +83,9 @@ Run each instance with its own home so they do not share config and cache:
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
    …"; B sees it too. A clicks it → both players return there, and A is offered no undo
    of the undo (B is: "A jumped to …"). After 30 s, or on another item, the line is gone.
-   Then A picks **1.5×** at the right of *Now playing* → both players play faster and stay in
-   sync, and B sees the speed too. Back to **1×**.
+   Then A drags the speed at the right of *Now playing* to **1.5×** → once it is let go, both
+   players play faster and stay in sync, and B sees the speed too. The same at the ends,
+   **0.25×** and **4×**. A click on the number → **1×** again.
 8. A: Host → *Only the host*; B pauses in mpv, then seeks → both are taken back at once
    with "Only those who control the room can do that"; A's player does not flinch.
    Switch to *Selected participants*, tick `ctrl` for B → B can pause again.

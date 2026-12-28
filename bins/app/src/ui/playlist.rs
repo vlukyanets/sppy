@@ -125,27 +125,33 @@ fn position(app: &mut SppyApp, ui: &mut egui::Ui, told_ms: u64, duration: Option
     });
 }
 
-const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// What the server takes.
+const SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+const SPEED_STEP: f64 = 0.05;
 
-/// The speed the room plays at, and the one picked instead.
+/// The speed the room plays at, and the one set instead: a slider with the normal speed in
+/// the middle, and beside it the number, which brings the normal one back. For a layout from
+/// right to left.
 fn speed_choice(ui: &mut egui::Ui, speed: f64, can: bool) -> Option<f64> {
-    let mut picked = speed;
-    ui.add_enabled_ui(can, |ui| {
-        let r = egui::ComboBox::from_id_salt("speed")
-            .width(64.0)
-            // All of them in view, without scrolling.
-            .height(300.0)
-            .selected_text(format!("{speed}×"))
-            .show_ui(ui, |ui| {
-                for s in SPEEDS {
-                    ui.selectable_value(&mut picked, s, format!("{s}×"));
-                }
-            })
-            .response
-            .on_hover_text("Speed, for everyone in the room");
-        ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Speed"));
-    });
-    (picked != speed).then_some(picked)
+    let mut v = speed;
+    ui.spacing_mut().slider_width = 120.0;
+    let mut slider = egui::Slider::new(&mut v, SPEEDS).logarithmic(true).show_value(false);
+    // With steps it would move a speed between two of them by itself, for the whole room.
+    if ((speed / SPEED_STEP).round() * SPEED_STEP - speed).abs() < 1e-6 {
+        slider = slider.step_by(SPEED_STEP);
+    }
+    let r = ui.add_enabled(can, slider).on_hover_text("Speed, for everyone in the room");
+    ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Speed"));
+    // The steps are added up from the lowest one, which leaves 1.2000000000000002.
+    let v = (v * 100.0).round() / 100.0;
+    let normal = ui
+        .add_enabled(can && v != 1.0, egui::Button::new(format!("{v}×")))
+        .on_hover_text("Back to normal speed");
+    if normal.clicked() {
+        return Some(1.0);
+    }
+    let set = r.drag_stopped() || (r.changed() && !r.dragged());
+    (set && v != speed).then_some(v)
 }
 
 /// After a jump in the room, for a while: who jumped where, and a button back to where the
@@ -495,15 +501,34 @@ mod tests {
     }
 
     #[test]
-    fn the_speed_of_the_room_is_picked_from_a_list() {
+    fn the_speed_of_the_room_is_set_with_a_slider() {
         let mut app = at_speed(1.0, ControlMode::Everyone);
         app.sent();
-        app.harness.get_by_role_and_label(Role::ComboBox, "Speed").click();
+        let slider = app.harness.get_by_role_and_label(Role::Slider, "Speed").rect();
+        assert!(slider.right() <= 640.0, "{slider}");
+        // Normal speed is in the middle, half and double as far from it.
+        let at = |part: f32| slider.lerp_inside(egui::vec2(part, 0.5));
+        app.harness.drag_at(at(0.5));
         app.harness.run();
-        // The last one: the whole list is in view, nothing to scroll.
-        app.harness.get_by_label("2×").click();
+        for (part, shown) in [(0.0, "0.25×"), (1.0, "4×")] {
+            app.harness.hover_at(at(part));
+            app.harness.run();
+            app.harness.get_by_label(shown);
+        }
+        assert_eq!(app.sent(), [], "nothing is sent while it is dragged");
+        app.harness.drop_at(at(1.0));
         app.harness.run();
-        assert_eq!(app.sent(), [UiCommand::SetSpeed(2.0)]);
+        assert_eq!(app.sent(), [UiCommand::SetSpeed(4.0)]);
+    }
+
+    /// Exactly: hitting it with the slider would take a steady hand.
+    #[test]
+    fn a_click_on_the_speed_brings_the_normal_one_back() {
+        let mut app = at_speed(1.35, ControlMode::Everyone);
+        app.sent();
+        app.harness.get_by_role_and_label(Role::Button, "1.35×").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::SetSpeed(1.0)]);
     }
 
     /// Whatever only asks the server for something is off while there is no connection: it
@@ -558,7 +583,7 @@ mod tests {
                 node(Role::Button, button);
             }
             node(Role::Slider, "Position");
-            node(Role::ComboBox, "Speed");
+            node(Role::Slider, "Speed");
             node(Role::CheckBox, "on Ready");
             node(Role::CheckBox, "I'm ready");
             let lists = app.harness.get_all_by_role(Role::ComboBox);
@@ -572,14 +597,18 @@ mod tests {
         assert_eq!(app.harness.state().ui.url, "https://example.org/new");
     }
 
-    /// Also one that is not in the list; those who may not change it see it all the same.
+    /// Also one between the steps of the slider; those who may not change it see it all the same.
     #[test]
     fn the_speed_of_the_room_is_shown_to_everyone() {
         for (control, may) in [(ControlMode::Everyone, true), (ControlMode::HostOnly, false)] {
-            let app = at_speed(1.1, control);
-            let speed = app.harness.get_by_role_and_label(Role::ComboBox, "Speed");
-            assert_eq!(speed.value().as_deref(), Some("1.1×"));
+            let mut app = at_speed(1.13, control);
+            let speed = app.harness.get_by_role_and_label(Role::Slider, "Speed");
+            assert_eq!(speed.accesskit_node().numeric_value(), Some(1.13));
+            app.harness.get_by_label("1.13×");
             assert_eq!(speed.accesskit_node().is_disabled(), !may);
+            let sent = app.sent();
+            let set = sent.iter().any(|c| matches!(c, UiCommand::SetSpeed(_)));
+            assert!(!set, "shown, not changed: {sent:?}");
         }
     }
 }

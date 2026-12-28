@@ -105,7 +105,7 @@ cargo build --profile dist -p sppy-app -p sppy-server-cli   # into target/dist
    joins by itself.
 4. Add files from **Library**, or a link, and press **Play**. Pause and seek in the window or
    in the player: everyone follows. For 30 s after a jump, **Back to …** undoes it. The speed
-   (**1×**) is picked in the window.
+   (0.25× to 4×) is set in the window; a click on the number brings **1×** back.
 5. To remove someone: ⋯ next to their name → **Remove from the room…**. Tick *Also change the
    invite link*, or they can come back with the one they have.
 6. **Stop hosting** leaves the room and stops the server.
