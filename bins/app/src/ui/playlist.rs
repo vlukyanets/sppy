@@ -219,6 +219,68 @@ fn playlist_controls(ui: &mut egui::Ui, room: &RoomState, items: usize) -> Optio
     out
 }
 
+/// A row of the playlist on its way to another place.
+struct DraggedItem(ItemId);
+
+/// The item being dragged. Without the right to move it any longer, or without a
+/// connection, it is let go.
+fn dragged_item(ui: &egui::Ui, can: bool) -> Option<ItemId> {
+    let item = egui::DragAndDrop::payload::<DraggedItem>(ui.ctx())?;
+    if !can {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        return None;
+    }
+    Some(item.0)
+}
+
+/// Shows where the dragged item would go. Once it is dropped: the item it is to come after
+/// (`None`: it becomes the first), if that is another place than the one it has.
+fn drop_place(
+    ui: &egui::Ui,
+    ids: &[ItemId],
+    rows: &[egui::Rect],
+    dragged: ItemId,
+) -> Option<Option<ItemId>> {
+    // Someone else may have removed it meanwhile.
+    let from = ids.iter().position(|i| *i == dragged)?;
+    let pointer = ui.input(|i| i.pointer.interact_pos())?;
+    // Beside the list it is given up.
+    if !ui.clip_rect().x_range().contains(pointer.x) {
+        return None;
+    }
+    let gap = rows.iter().filter(|r| r.center().y < pointer.y).count();
+    let released = ui.input(|i| i.pointer.primary_released());
+    if !released {
+        scroll_at_the_edge(ui, pointer.y);
+    }
+    if gap == from || gap == from + 1 {
+        return None;
+    }
+    let y = match gap {
+        0 => rows[0].top() - 0.5 * ui.spacing().item_spacing.y,
+        _ => rows[gap - 1].bottom() + 0.5 * ui.spacing().item_spacing.y,
+    };
+    ui.painter().hline(rows[from].x_range(), y, egui::Stroke::new(2.0, theme::ACCENT));
+    released.then(|| gap.checked_sub(1).map(|before| ids[before]))
+}
+
+/// Scroll a list longer than the window while an item is held near its edge, the faster
+/// the nearer.
+fn scroll_at_the_edge(ui: &egui::Ui, y: f32) {
+    const EDGE: f32 = 40.0;
+    const FASTEST: f32 = 700.0; // points a second
+    let view = ui.clip_rect().y_range();
+    let up = (view.min + EDGE - y).clamp(0.0, EDGE);
+    let down = (y - (view.max - EDGE)).clamp(0.0, EDGE);
+    if up == down {
+        return;
+    }
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    let by = (up - down) / EDGE * FASTEST * dt;
+    ui.scroll_with_delta_animation(egui::vec2(0.0, by), egui::style::ScrollAnimation::none());
+    ui.ctx().request_repaint();
+}
+
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let (Some(room), Some(pb)) = (&snap.room, &snap.playback) else { return };
     let can = snap.can_control();
@@ -233,10 +295,14 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     {
         app.send(cmd);
     }
+    let dragged = dragged_item(ui, can_now);
+    let mut rows = Vec::with_capacity(ids.len());
     for (idx, item) in snap.playlist.iter().enumerate() {
         let is_current = Some(item.item_id) == pb.item_id;
         let id = ui.scope_id().with(("playlist-row", item.item_id));
-        theme::row(ui, id, is_current, |ui, hovered| {
+        let add = |ui: &mut egui::Ui, hovered: bool| {
+            // The rows the item is dragged over offer nothing meanwhile.
+            let hovered = hovered && dragged.is_none();
             ui.label(
                 egui::RichText::new(format!("{:>2}", idx + 1)).monospace().color(theme::MUTED),
             );
@@ -288,7 +354,27 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     theme::pill(ui, "link", theme::MUTED);
                 }
             });
+        };
+        // Under what is in the row, so that its buttons and the double click still work.
+        let sense = if can_now { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
+        let row = egui::UiBuilder::new().id_salt(("drag", item.item_id)).sense(sense);
+        let row = ui.scope_builder(row, |ui| {
+            // Dragging over a title would select its text.
+            ui.style_mut().interaction.selectable_labels &= !can_now;
+            if dragged == Some(item.item_id) {
+                ui.multiply_opacity(0.5);
+            }
+            theme::row(ui, id, is_current, add);
         });
+        if can_now && row.response.drag_started_by(egui::PointerButton::Primary) {
+            egui::DragAndDrop::set_payload(ui.ctx(), DraggedItem(item.item_id));
+        }
+        rows.push(row.response.rect);
+    }
+    if let Some(item_id) = dragged
+        && let Some(after) = drop_place(ui, &ids, &rows, item_id)
+    {
+        app.send(UiCommand::PlaylistMove { item_id, after });
     }
     if snap.playlist.is_empty() {
         ui.add_space(8.0);
@@ -610,5 +696,146 @@ mod tests {
             let set = sent.iter().any(|c| matches!(c, UiCommand::SetSpeed(_)));
             assert!(!set, "shown, not changed: {sent:?}");
         }
+    }
+
+    /// `n` films ("Film 1" is playing) in a room where I am not the host.
+    fn films(n: u64, control: ControlMode) -> (crate::testing::TestApp, Snapshot) {
+        let mut app = at_speed(1.0, control);
+        app.harness.set_size(egui::vec2(980.0, 640.0));
+        let mut snap = app.harness.state().snapshot();
+        let first = snap.playlist[0].clone();
+        snap.playlist = (1..=n)
+            .map(|id| Item { item_id: ItemId(id), title: format!("Film {id}"), ..first.clone() })
+            .collect();
+        app.show(snap.clone());
+        app.sent();
+        (app, snap)
+    }
+
+    /// Where the title of the film stands in the list ("Film 1" is also in *Now playing*).
+    fn row(app: &crate::testing::TestApp, id: u64) -> egui::Rect {
+        let title = format!("Film {id}");
+        let rows = app.harness.get_all_by_label(&title).map(|n| n.rect());
+        rows.max_by(|a, b| a.top().total_cmp(&b.top())).expect("in the list")
+    }
+
+    /// Press on the film, move the pointer to `to` and stay there.
+    fn drag(app: &mut crate::testing::TestApp, id: u64, to: egui::Pos2) {
+        let from = row(app, id).center();
+        app.harness.drag_at(from);
+        app.harness.run();
+        app.harness.hover_at(from.lerp(to, 0.5));
+        app.harness.run();
+        app.harness.hover_at(to);
+        app.harness.run();
+    }
+
+    fn moved(item: u64, after: Option<u64>) -> UiCommand {
+        UiCommand::PlaylistMove { item_id: ItemId(item), after: after.map(ItemId) }
+    }
+
+    #[test]
+    fn an_item_is_dragged_to_another_place() {
+        let (mut app, _) = films(4, ControlMode::Everyone);
+        // (what, onto which row, its lower half, what is asked for)
+        for (id, onto, lower, asked) in [
+            (1, 3, true, Some(moved(1, Some(3)))),
+            (1, 3, false, Some(moved(1, Some(2)))),
+            (4, 1, false, Some(moved(4, None))),
+            (4, 1, true, Some(moved(4, Some(1)))),
+            (2, 4, true, Some(moved(2, Some(4)))),
+            // Where it is already.
+            (2, 1, true, None),
+            (2, 2, true, None),
+            (2, 3, false, None),
+        ] {
+            let r = row(&app, onto);
+            let to = egui::pos2(r.left() + 20.0, if lower { r.bottom() } else { r.top() });
+            drag(&mut app, id, to);
+            assert_eq!(app.sent(), [], "{id} onto {onto}: nothing before it is dropped");
+            app.harness.drop_at(to);
+            app.harness.run();
+            assert_eq!(app.sent(), asked.into_iter().collect::<Vec<_>>(), "{id} onto {onto}");
+        }
+    }
+
+    /// Those who may not edit the playlist, and anyone while there is no connection; also
+    /// when that comes in the middle of it.
+    #[test]
+    fn an_item_is_not_dragged_without_the_right_to() {
+        use sppy_client_core::api::ConnState;
+        let (_, may) = films(3, ControlMode::Everyone);
+        let (_, may_not) = films(3, ControlMode::HostOnly);
+        let connection = ConnState::Reconnecting { attempt: 1, refused: None };
+        let offline = Snapshot { connection, ..may.clone() };
+        for (before, during) in [(&may_not, &may_not), (&offline, &offline), (&may, &may_not)] {
+            let (mut app, _) = films(3, ControlMode::Everyone);
+            app.show(before.clone());
+            let to = row(&app, 3).left_bottom() + egui::vec2(20.0, 0.0);
+            drag(&mut app, 1, to);
+            app.show(during.clone());
+            app.harness.drop_at(to);
+            app.harness.run();
+            assert_eq!(app.sent(), []);
+        }
+    }
+
+    #[test]
+    fn a_drag_is_given_up_with_escape_or_beside_the_list() {
+        let (mut app, _) = films(3, ControlMode::Everyone);
+        let to = row(&app, 3).left_bottom() + egui::vec2(20.0, 0.0);
+        drag(&mut app, 1, to);
+        app.harness.key_press(egui::Key::Escape);
+        app.harness.run();
+        app.harness.drop_at(to);
+        app.harness.run();
+        assert_eq!(app.sent(), []);
+        let beside = egui::pos2(20.0, to.y);
+        drag(&mut app, 1, beside);
+        app.harness.drop_at(beside);
+        app.harness.run();
+        assert_eq!(app.sent(), []);
+    }
+
+    #[test]
+    fn a_double_click_still_plays_an_item() {
+        let (mut app, _) = films(3, ControlMode::Everyone);
+        let pos = row(&app, 2).center();
+        app.harness.hover_at(pos);
+        app.harness.run();
+        // All in one frame: those of a test are too far apart for a double click.
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let clicks = [true, false, true, false].map(button);
+        app.harness.input_mut().events.extend(clicks);
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::PlaylistSelect(ItemId(2))]);
+    }
+
+    /// A place out of view is reached by holding the item at the edge.
+    #[test]
+    fn a_long_list_scrolls_under_a_dragged_item() {
+        let (mut app, _) = films(60, ControlMode::Everyone);
+        let top = row(&app, 60).top();
+        assert!(top > 640.0, "out of view: {top}");
+        let from = row(&app, 2).center();
+        app.harness.drag_at(from);
+        app.harness.step();
+        let edge = egui::pos2(from.x, 600.0);
+        app.harness.hover_at(edge);
+        for _ in 0..600 {
+            app.harness.step();
+        }
+        assert!(row(&app, 60).bottom() < 640.0, "{:?}", row(&app, 60));
+        app.harness.drop_at(edge);
+        app.harness.run();
+        assert!(matches!(
+            app.sent()[..],
+            [UiCommand::PlaylistMove { item_id: ItemId(2), after: Some(ItemId(40..)) }]
+        ));
     }
 }

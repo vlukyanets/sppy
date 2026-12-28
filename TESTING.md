@@ -65,7 +65,8 @@ Run each instance with its own home so they do not share config and cache:
 2. B: paste the link, nickname, **Connect**. Both list two participants.
 3. A: Library → `+` a file; Playlist shows it; both mpv windows load it; **Play**.
 4. Subtitles appear in both players.
-5. Reorder (▲▼), add a second file, double-click it → both switch; remove an item.
+5. Reorder (▲▼, or drag a row with the mouse: a line shows where it goes, Esc gives it up;
+   without control of the room a row does not move), add a second file, double-click it → both switch; remove an item.
    While it plays, remove every item → both players pause, their windows stay open. Add
    the files again and **Play**; B: **Disconnect** → B's player pauses, A's plays on.
    Connect B again.

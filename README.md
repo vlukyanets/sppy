@@ -103,9 +103,10 @@ cargo build --profile dist -p sppy-app -p sppy-server-cli   # into target/dist
    or **Disconnect** after a few seconds, gives up while the address does not answer).
    ⚙ Settings → *Invite links* can make sppy open such links when they are clicked; it never
    joins by itself.
-4. Add files from **Library**, or a link, and press **Play**. Pause and seek in the window or
-   in the player: everyone follows. For 30 s after a jump, **Back to …** undoes it. The speed
-   (0.25× to 4×) is set in the window; a click on the number brings **1×** back.
+4. Add files from **Library**, or a link, and press **Play**. Drag items of the playlist to put
+   them in another order. Pause and seek in the window or in the player: everyone follows. For
+   30 s after a jump, **Back to …** undoes it. The speed (0.25× to 4×) is set in the window; a
+   click on the number brings **1×** back.
 5. To remove someone: ⋯ next to their name → **Remove from the room…**. Tick *Also change the
    invite link*, or they can come back with the one they have.
 6. **Stop hosting** leaves the room and stops the server.
