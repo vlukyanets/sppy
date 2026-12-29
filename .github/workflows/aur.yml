@@ -96,7 +96,10 @@ jobs:
   publish:
     needs: [update, build]
     runs-on: ubuntu-22.04
-    environment: aur
+    # For the key. It is no deployment: the repository's page would show one per release.
+    environment:
+      name: aur
+      deployment: false
     steps:
       - name: Push
         env:
