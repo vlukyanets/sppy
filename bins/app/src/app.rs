@@ -14,9 +14,12 @@ use tokio::sync::broadcast;
 
 use crate::log::EventLog;
 pub use crate::log::{ChatLine, LogKind};
+use crate::picker::{Pick, Picker};
 use crate::ui;
 
 const LOG_LINES: usize = 300;
+/// How many servers the join form remembers.
+const SAVED_SERVERS: usize = 10;
 const LOCAL_IPS_REFRESH: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,8 @@ pub struct UiState {
     pub confirm_stop_hosting: bool,
     /// The player could not start (shown as a banner with a Settings button).
     pub player_problem: Option<String>,
+    /// [`Snapshot::broken`] as last shown.
+    broken: Option<String>,
     /// This machine's addresses, refreshed while hosting or in the settings.
     pub local_ips: Vec<LocalIp>,
     local_ips_at: Option<Instant>,
@@ -131,6 +136,9 @@ pub struct SppyApp {
     /// The embedded server while hosting.
     pub host: Option<ServerHandle>,
     host_starting: Option<std::sync::mpsc::Receiver<Result<ServerHandle, String>>>,
+    /// The server that was stopped last: it takes a moment.
+    host_stopping: Option<tokio::task::JoinHandle<()>>,
+    pub picker: Picker,
     /// Invite links handed over by later starts of the app.
     links: std::sync::mpsc::Receiver<String>,
     /// Where the update check asks (GitHub; tests put a local server here).
@@ -197,6 +205,7 @@ impl SppyApp {
             kick_new_link: false,
             confirm_stop_hosting: false,
             player_problem: None,
+            broken: None,
             local_ips: Vec::new(),
             local_ips_at: None,
             custom_host: None,
@@ -228,6 +237,8 @@ impl SppyApp {
             events,
             host: None,
             host_starting: None,
+            host_stopping: None,
+            picker: Picker::default(),
             links,
             update_url: sppy_client_core::update::LATEST_RELEASE_URL.into(),
             update_check: None,
@@ -264,6 +275,14 @@ impl SppyApp {
         self.send(UiCommand::RestartPlayer);
     }
 
+    /// The player opened, or is no longer needed: neither the banner nor the status line
+    /// tells of it any more.
+    fn player_problem_over(&mut self) {
+        if let Some(problem) = self.ui.player_problem.take() {
+            self.ui.last_error.take_if(|e| *e == problem);
+        }
+    }
+
     /// Join the server the form names.
     pub fn connect(&mut self) {
         let address = self.ui.address.trim().to_owned();
@@ -287,6 +306,8 @@ impl SppyApp {
         self.change_config(|c| {
             c.servers.retain(|s| s.address != address);
             c.servers.push(SavedServer { address: address.to_owned() });
+            let old = c.servers.len().saturating_sub(SAVED_SERVERS);
+            c.servers.drain(..old);
         });
     }
 
@@ -341,7 +362,12 @@ impl SppyApp {
         self.save_nickname();
         let (tx, rx) = std::sync::mpsc::channel();
         let (cfg, dir) = (self.config.host.clone(), self.paths.host_data_dir.clone());
+        let before = self.host_stopping.take();
         self.rt.spawn(async move {
+            // It has the port and the room's files until it has stopped.
+            if let Some(before) = before {
+                let _ = before.await;
+            }
             let _ = tx.send(crate::host::become_host(cfg, dir).await.map_err(|e| e.to_string()));
         });
         self.host_starting = Some(rx);
@@ -364,6 +390,26 @@ impl SppyApp {
         }
     }
 
+    /// Let the user pick a file or a folder; the answer is taken up once it is there.
+    pub fn pick(&mut self, ctx: &egui::Context, pick: Pick) {
+        self.picker.ask(self.rt.handle(), ctx, pick);
+    }
+
+    fn take_picked(&mut self) {
+        match self.picker.take() {
+            Some((Pick::Copy(item_id), path)) => {
+                self.send(UiCommand::ChooseLocalFile { item_id, path });
+            }
+            Some((Pick::Folder, path)) => {
+                // Without the Settings window there is nothing to add it to.
+                if let Some(edited) = &mut self.ui.settings {
+                    edited.share(&path);
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Join the room of the server running here again (after Disconnect).
     pub fn rejoin_own_room(&mut self) {
         self.joining(None);
@@ -382,7 +428,7 @@ impl SppyApp {
     pub fn stop_hosting(&mut self) {
         self.send(UiCommand::Disconnect);
         if let Some(host) = self.host.take() {
-            self.rt.spawn(host.shutdown());
+            self.host_stopping = Some(self.rt.spawn(host.shutdown()));
         }
     }
 
@@ -631,6 +677,7 @@ impl eframe::App for SppyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
         self.take_links(ctx);
+        self.take_picked();
         self.poll_host();
         if self.to_remember.is_some()
             && self.handle.state.borrow().connected()
@@ -661,12 +708,26 @@ impl eframe::App for SppyApp {
         let ctx = ui.ctx().clone();
         if std::mem::replace(&mut self.ui.was_in_room, snap.me.is_some()) && snap.me.is_none() {
             self.ui.log.leave_room();
+            self.picker.leave_room();
+            // The next room starts the player anew.
+            self.player_problem_over();
+        }
+        if snap.player_open {
+            self.player_problem_over();
+        }
+        let broken_before = std::mem::replace(&mut self.ui.broken, snap.broken.clone());
+        if let Some(why) = broken_before.filter(|_| snap.broken.is_none()) {
+            self.ui.last_error.take_if(|e| e.ends_with(&why));
         }
         let online = matches!(
             snap.connection,
             sppy_client_core::api::ConnState::Connected
                 | sppy_client_core::api::ConnState::Reconnecting { .. }
         );
+        if !online {
+            // There is no room to leave: the join form has the link.
+            self.ui.invite_received = None;
+        }
         if online {
             let top = ui::theme::panel_frame(ui, egui::Margin::symmetric(14, 8));
             egui::Panel::top("connect")
@@ -677,7 +738,7 @@ impl eframe::App for SppyApp {
         egui::Panel::bottom("status").frame(bottom).show(ui, |ui| ui::status_line(self, ui, &snap));
         ui::settings::show(self, &ctx, &snap);
         ui::participants::kick_dialog(self, &ctx, &snap);
-        ui::connect::stop_hosting_dialog(self, &ctx);
+        ui::connect::stop_hosting_dialog(self, &ctx, &snap);
         ui::updates::confirm_dialog(self, &ctx);
         ui::about::licenses_window(self, &ctx);
         if snap.room.is_none() {

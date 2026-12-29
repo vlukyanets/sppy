@@ -342,6 +342,25 @@ impl ClientMachine {
         self.fail(message);
     }
 
+    /// Why the player does not have the current item, if it could not open it.
+    pub(crate) fn broken(&self) -> Option<String> {
+        match self.items.current.as_ref().filter(|c| c.broken).map(|c| &c.phase) {
+            Some(Phase::Unable { message }) => Some(message.clone()),
+            _ => None,
+        }
+    }
+
+    /// Open the item that broke once more, as if it were new here: whatever was wrong with a
+    /// copy or a download may be over, too.
+    pub(crate) fn retry_item(&mut self) {
+        let Some(id) = self.items.current.as_ref().filter(|c| c.broken).map(|c| c.id) else {
+            return;
+        };
+        self.items.unplayable.retain(|(item, _)| *item != id);
+        self.items.stream_fallback.remove(&id);
+        self.resolve(id);
+    }
+
     /// No event tells of a command to open that failed. One that was only answered too late
     /// may still have worked: the player gets [`REFUSED_GRACE_MS`] to show it.
     pub(crate) fn load_refused(&mut self, cmd: &PlayerCmd, message: String) {

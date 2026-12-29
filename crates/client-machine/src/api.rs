@@ -78,6 +78,8 @@ pub enum UiCommand {
     SetWait(ParticipantId, bool),
     /// Go on waiting for the one in [`Snapshot::delay_hint`].
     DismissDelayHint,
+    /// Open the current item once more after the player could not (see [`Snapshot::broken`]).
+    RetryItem,
     SetMode(DeliveryMode),
     /// Host: share a folder of the server's machine.
     AddServerFolder {
@@ -195,6 +197,8 @@ pub struct Snapshot {
     /// `server_time − local_time` relative to [`ClientHandle::epoch`].
     pub server_offset_ms: Option<i64>,
     pub link_question: Option<LinkQuestion>,
+    /// The player could not open the current item, or lost it: why.
+    pub broken: Option<String>,
     pub undo_seek: Option<UndoSeek>,
     pub delay_hint: Option<DelayHint>,
     /// For whom the room has stopped until they have caught up; also in the waiting line.

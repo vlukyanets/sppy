@@ -1,8 +1,9 @@
 //! Connection: a form when disconnected, one compact line when connected.
 
 use sppy_client_core::api::{ConnState, Snapshot, UiCommand};
-use sppy_client_core::config::DeliveryMode;
+use sppy_client_core::config::{DeliveryMode, SavedServer};
 use sppy_client_core::netaddr;
+use sppy_common::link::ServerAddress;
 use sppy_proto::ErrorCode;
 
 use super::theme;
@@ -34,6 +35,34 @@ fn nickname_problem(nickname: &str) -> Option<String> {
     }
     (len > 0 && sppy_common::text::nickname(nickname).is_none())
         .then(|| "A nickname cannot have line breaks or invisible characters.".to_owned())
+}
+
+/// The servers joined before, the last one first: what the list calls each, and its link.
+/// Another room of a server, or a changed invite link, has the same address: such are told
+/// apart by the end of the link's token.
+fn earlier_servers(servers: &[SavedServer]) -> Vec<(String, &str)> {
+    let server = |s: &SavedServer| sppy_common::link::parse_address(&s.address).ok();
+    let name = |s: &SavedServer| match server(s) {
+        Some(a) => {
+            let link = ServerAddress { token: None, pin: None, ..a }.to_link();
+            link.trim_start_matches("sppys://").to_owned()
+        }
+        None => s.address.clone(),
+    };
+    let names: Vec<String> = servers.iter().map(name).collect();
+    let named = servers.iter().zip(&names).map(|(s, name)| {
+        let alone = names.iter().filter(|n| *n == name).count() == 1;
+        let token = server(s).and_then(|a| a.token).filter(|_| !alone);
+        let label = match token {
+            Some(token) => {
+                let skip = token.chars().count().saturating_sub(4);
+                format!("{name} (…{})", token.chars().skip(skip).collect::<String>())
+            }
+            None => name.clone(),
+        };
+        (label, s.address.as_str())
+    });
+    named.rev().collect()
 }
 
 /// How library files reach me. Not shown while I host: my library is my own folders, so
@@ -150,6 +179,13 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
 }
 
+fn others_here(snap: &Snapshot) -> bool {
+    let here = |room: &sppy_proto::RoomState| {
+        room.participants.iter().any(|p| p.connected && Some(p.id) != snap.me)
+    };
+    snap.room.as_ref().is_some_and(here)
+}
+
 /// On the right: Settings, and out of the room.
 fn room_buttons(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     if ui.button("⚙").on_hover_text("Settings").clicked() {
@@ -157,13 +193,10 @@ fn room_buttons(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
     // No room yet: an attempt that is not answered. Giving it up leaves the own server to
     // those who are in it.
-    if app.in_own_room()
-        && let Some(room) = &snap.room
-    {
-        let others = room.participants.iter().any(|p| p.connected && Some(p.id) != snap.me);
+    if app.in_own_room() && snap.room.is_some() {
         if ui.button("Stop hosting").on_hover_text("Leave the room and stop your server").clicked()
         {
-            if others {
+            if others_here(snap) {
                 app.ui.confirm_stop_hosting = true;
             } else {
                 app.stop_hosting();
@@ -294,6 +327,21 @@ pub fn join_card(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     });
 }
 
+/// A list to pick another server from than the last one, which the form offers by itself.
+fn earlier_servers_list(ui: &mut egui::Ui, servers: &[SavedServer]) -> Option<String> {
+    if servers.len() < 2 {
+        return None;
+    }
+    let text = egui::RichText::new("Earlier servers").small().color(theme::ACCENT);
+    let button = egui::containers::menu::MenuButton::from_button(egui::Button::new(text).small());
+    let (_, list) = button.ui(ui, |ui| {
+        let named = earlier_servers(servers);
+        let clicked = named.into_iter().find(|(name, _)| ui.button(name).clicked());
+        clicked.map(|(_, address)| address.to_owned())
+    });
+    list.and_then(|list| list.inner)
+}
+
 fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     ui.set_width(ui.available_width());
     ui.horizontal(|ui| {
@@ -305,9 +353,22 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         });
     });
     ui.add_space(4.0);
+    let mut picked = None;
     // Whether Enter was pressed in it.
-    let field = |ui: &mut egui::Ui, label: &str, edit: egui::TextEdit| {
-        let label = ui.label(egui::RichText::new(label).small().color(theme::MUTED));
+    let mut field = |ui: &mut egui::Ui, label: &str, edit: egui::TextEdit, servers| {
+        let label = ui.scope(|ui| {
+            // No higher than its text: a small window has no room to spare.
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.spacing_mut().button_padding.y = 0.0;
+            ui.horizontal(|ui| {
+                let label = ui.label(egui::RichText::new(label).small().color(theme::MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    picked = picked.take().or(earlier_servers_list(ui, servers));
+                });
+                label
+            })
+        });
+        let label = label.inner.inner;
         let edit = ui
             .add(edit.margin(egui::Margin::symmetric(8, 6)).desired_width(f32::INFINITY))
             .labelled_by(label.id);
@@ -316,11 +377,14 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     };
     let address =
         egui::TextEdit::singleline(&mut app.ui.address).hint_text("sppys://host:8740/token#…");
-    let mut enter = field(ui, "Invite link", address);
+    let mut enter = field(ui, "Invite link", address, &app.config.servers);
     let nickname = egui::TextEdit::singleline(&mut app.ui.nickname)
         .hint_text("How others see you")
         .char_limit(sppy_proto::MAX_NICKNAME_CHARS);
-    enter |= field(ui, "Nickname", nickname);
+    enter |= field(ui, "Nickname", nickname, &[]);
+    if let Some(address) = picked {
+        app.ui.address = address;
+    }
     let problem = nickname_problem(&app.ui.nickname);
     let nick_ok = !app.ui.nickname.trim().is_empty() && problem.is_none();
     if let Some(problem) = problem {
@@ -376,7 +440,9 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
 }
 
 /// Confirmation before stopping the server while others are watching.
-pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context) {
+pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
+    // The others may have left by themselves, or I another way.
+    app.ui.confirm_stop_hosting &= app.in_own_room() && others_here(snap);
     if !app.ui.confirm_stop_hosting {
         return;
     }
@@ -552,6 +618,103 @@ mod tests {
         try_join(&mut app, "sppys://new.example/x");
         app.show(testing::in_room(1, "bob"));
         assert_eq!(remembered(&app), [good, "sppys://new.example/x"]);
+    }
+
+    /// The last one is in the field from the start; the others are picked from a list.
+    #[test]
+    fn an_earlier_server_is_picked_from_a_list() {
+        let saved =
+            |address: &str| sppy_client_core::config::SavedServer { address: address.into() };
+        let mut config = testing::config();
+        config.servers = vec![saved("sppys://last.example/x")];
+        let connect = |app: &testing::TestApp| {
+            app.harness.get_by_role_and_label(Role::Button, "Connect").rect()
+        };
+        let mut app = testing::app(config.clone());
+        app.harness.set_size(egui::vec2(640.0, 420.0));
+        app.harness.run();
+        assert!(app.harness.query_by_label("Earlier servers").is_none(), "nothing to pick");
+        let without = connect(&app);
+
+        config.servers.insert(0, saved("sppys://first.example:9000/x"));
+        let mut app = testing::app(config);
+        app.harness.set_size(egui::vec2(640.0, 420.0));
+        app.harness.run();
+        assert_eq!(app.harness.state().ui.address, "sppys://last.example/x");
+        assert_eq!(connect(&app), without, "a small window has no room for a higher form");
+        let bar = app.harness.get_by_label_contains("protocol v").rect();
+        assert!(without.bottom() < bar.top() - 10.0, "cut off: {without:?} {bar:?}");
+        app.harness.get_by_label("Earlier servers").click();
+        app.harness.run();
+        app.harness.get_by_label("first.example:9000").click();
+        app.harness.run();
+        assert_eq!(app.harness.state().ui.address, "sppys://first.example:9000/x");
+        assert!(app.harness.query_by_label("first.example:9000").is_none(), "the list is closed");
+        assert_eq!(app.sent(), [], "joined only when asked to");
+    }
+
+    #[test]
+    fn earlier_servers_with_the_same_address_are_told_apart() {
+        let saved =
+            ["sppys://a.example/first", "sppys://b.example:9000/T#pin", "sppys://a.example/second"];
+        let saved = saved.map(|address| SavedServer { address: address.into() });
+        let names: Vec<String> = earlier_servers(&saved).into_iter().map(|(n, _)| n).collect();
+        let a = names[0].strip_suffix(" (…cond)").expect(&names[0]);
+        assert!(a.starts_with("a.example"), "{names:?}");
+        assert_eq!(names, [&format!("{a} (…cond)"), "b.example:9000", &format!("{a} (…irst)")]);
+    }
+
+    #[test]
+    fn the_last_ten_servers_are_kept() {
+        let mut app = testing::app(testing::config());
+        for i in 0..12 {
+            app.harness.state_mut().remember_server(&format!("sppys://{i}.example/T"));
+        }
+        let saved = &app.harness.state().config.servers;
+        assert_eq!(saved.len(), 10);
+        assert_eq!(saved[0].address, "sppys://2.example/T");
+        assert_eq!(saved[9].address, "sppys://11.example/T");
+    }
+
+    /// The port is not free until the server before has stopped.
+    #[test]
+    fn become_host_works_right_after_stop_hosting() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut config = testing::config();
+        config.nickname = "Jack".into();
+        config.host.listen.set_port(port);
+        let mut app = testing::app(config);
+        let hosting =
+            |c: &UiCommand| matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(());
+        app.harness.state_mut().become_host();
+        app.wait_for("the host to join", hosting);
+        app.harness.state_mut().stop_hosting();
+        app.harness.state_mut().become_host();
+        app.wait_for("the host to join again", hosting);
+        assert_eq!(app.harness.state().ui.last_error, None);
+    }
+
+    /// It asks because others are there.
+    #[test]
+    fn the_question_about_stopping_goes_once_nobody_else_is_there() {
+        let mut config = testing::config();
+        config.nickname = "Jack".into();
+        let mut app = testing::app(config);
+        app.harness.state_mut().become_host();
+        app.wait_for("the host to join", |c| {
+            matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
+        });
+        let question = "Others are in your room. Stopping the server disconnects everyone.";
+        app.show(as_host("INVITE"));
+        app.harness.get_by_label("Stop hosting").click();
+        app.harness.run();
+        app.harness.get_by_label(question);
+        let mut alone = as_host("INVITE");
+        alone.room.as_mut().unwrap().participants[1].connected = false;
+        app.show(alone);
+        assert!(app.harness.query_by_label(question).is_none());
+        app.show(as_host("INVITE"));
+        assert!(app.harness.query_by_label(question).is_none(), "asked only when clicked");
     }
 
     /// An address that does not answer: the attempt goes on until it is given up.

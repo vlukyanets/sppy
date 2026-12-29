@@ -90,6 +90,22 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             });
         });
     }
+    if let Some(why) = &snap.broken {
+        theme::callout(ui, RED, |ui| {
+            // Before the reason: that may be long, and the banners scroll in a small window.
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(RED, "Your player could not open this video.");
+                if ui
+                    .add_enabled(snap.connected(), egui::Button::new("Try again"))
+                    .on_hover_text("Open it once more, only for you")
+                    .clicked()
+                {
+                    app.send(UiCommand::RetryItem);
+                }
+            });
+            ui.colored_label(RED, why);
+        });
+    }
     if let Some(link) = app.ui.invite_received.clone() {
         let host = sppy_common::link::parse_address(&link).map(|a| a.host).unwrap_or_default();
         theme::callout(ui, theme::ACCENT, |ui| {
@@ -349,6 +365,104 @@ mod status_tests {
         app.harness.get_by_label("✕").click();
         app.harness.run();
         assert!(app.harness.query_by_label(&error).is_none());
+    }
+
+    #[test]
+    fn a_player_that_opened_after_all_is_no_longer_said_to_be_missing() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob"));
+        app.ends.events.send(UiEvent::PlayerUnavailable("mpv not found".into())).unwrap();
+        app.harness.run();
+        app.harness.get_by_label("Try again");
+        app.show(sppy_client_core::api::Snapshot {
+            player_open: true,
+            ..testing::in_room(1, "bob")
+        });
+        assert!(app.harness.query_by_label("Try again").is_none());
+    }
+
+    #[test]
+    fn a_video_that_did_not_open_can_be_tried_again() {
+        use sppy_client_core::api::{Snapshot, UiCommand};
+        let mut app = testing::app(testing::config());
+        let broken = Some("yt-dlp: Video unavailable".to_owned());
+        app.show(Snapshot { broken, player_open: true, ..testing::in_room(1, "bob") });
+        app.harness.get_by_label_contains("Video unavailable");
+        app.sent();
+        app.harness.get_by_label("Try again").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::RetryItem]);
+        app.show(Snapshot { player_open: true, ..testing::in_room(1, "bob") });
+        assert!(app.harness.query_by_label("Try again").is_none());
+    }
+
+    /// The banners scroll in a small window: the button must not be below what is shown.
+    #[test]
+    fn a_video_can_be_tried_again_in_a_small_window_however_long_the_reason() {
+        use sppy_client_core::api::{Snapshot, UiCommand};
+        let mut app = testing::app(testing::config());
+        app.harness.set_size(egui::vec2(640.0, 420.0));
+        let why = "yt-dlp: [youtube] dQw4w9WgXcQ: Sign in to confirm you're not a bot. Use \
+                   --cookies-from-browser or --cookies for the authentication. See \
+                   https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for…";
+        let broken = Some(why.to_owned());
+        app.show(Snapshot { broken, player_open: true, ..testing::in_room(1, "bob") });
+        app.sent();
+        app.harness.get_by_label("Try again").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::RetryItem]);
+    }
+
+    /// The status line says the same as the banner, and goes with it.
+    #[test]
+    fn the_error_of_a_video_or_player_goes_once_it_opened() {
+        use sppy_client_core::api::Snapshot;
+        let opened = || Snapshot { player_open: true, ..testing::in_room(1, "bob") };
+        let mut app = testing::app(testing::config());
+        let text = "The player could not open the media: gone";
+        app.ends.events.send(UiEvent::Error(text.into())).unwrap();
+        app.show(Snapshot { broken: Some("gone".into()), ..opened() });
+        assert_eq!(app.harness.state().ui.last_error.as_deref(), Some(text));
+        app.show(opened());
+        assert_eq!(app.harness.state().ui.last_error, None);
+
+        app.ends.events.send(UiEvent::PlayerUnavailable("mpv not found".into())).unwrap();
+        app.show(testing::in_room(1, "bob"));
+        assert!(app.harness.state().ui.last_error.is_some());
+        app.show(opened());
+        assert_eq!(app.harness.state().ui.last_error, None);
+
+        // Another error is not theirs to take away.
+        app.show(Snapshot { broken: Some("gone".into()), ..opened() });
+        app.ends.events.send(UiEvent::Error("Not allowed".into())).unwrap();
+        app.show(opened());
+        assert_eq!(app.harness.state().ui.last_error.as_deref(), Some("Not allowed"));
+    }
+
+    /// The first try to join does not get through and is given up: there is no room to leave.
+    #[test]
+    fn the_waiting_invite_link_is_not_told_of_after_a_try_given_up() {
+        use sppy_client_core::api::{ConnState, Snapshot};
+        let mut app = testing::app(testing::config());
+        let connection = ConnState::Reconnecting { attempt: 1, refused: None };
+        app.show(Snapshot { connection, ..Snapshot::default() });
+        app.harness.state_mut().ui.invite_received = Some("sppys://example.org/x".into());
+        app.harness.run();
+        app.show(Snapshot::default());
+        assert!(app.harness.query_by_label_contains("An invite link to").is_none());
+    }
+
+    /// It said to leave the room: the link is in the join form.
+    #[test]
+    fn the_waiting_invite_link_is_not_told_of_in_the_next_room() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob"));
+        app.harness.state_mut().ui.invite_received = Some("sppys://example.org/x".into());
+        app.harness.run();
+        app.harness.get_by_label_contains("An invite link to example.org");
+        app.show(sppy_client_core::api::Snapshot::default());
+        app.show(testing::in_room(1, "ann"));
+        assert!(app.harness.query_by_label_contains("An invite link to").is_none());
     }
 
     /// It is about this try: the nickname and the server are not remembered.

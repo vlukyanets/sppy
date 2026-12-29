@@ -6,6 +6,7 @@ use sppy_proto::{ItemId, Repeat, RoomState, Source};
 
 use super::theme;
 use crate::app::SppyApp;
+use crate::picker::Pick;
 
 /// What [`now_playing`] takes at most: in a small window, where the position has a row of
 /// its own.
@@ -122,6 +123,16 @@ fn position(app: &mut SppyApp, ui: &mut egui::Ui, told_ms: u64, duration: Option
             let slider = egui::Slider::new(&mut v, 0.0..=d as f64).show_value(false);
             let r = ui.add_enabled(can, slider);
             ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Position"));
+            if r.dragged() {
+                let time = egui::Tooltip::always_open(
+                    ui.ctx().clone(),
+                    ui.layer_id(),
+                    r.id.with("time"),
+                    egui::PopupAnchor::Pointer,
+                );
+                let text = egui::RichText::new(fmt_time(v as u64)).monospace();
+                time.show(|ui| ui.add(egui::Label::new(text).extend()));
+            }
             if r.drag_stopped() || (r.changed() && !r.dragged()) {
                 app.send(UiCommand::Seek(v as u64));
             }
@@ -348,9 +359,8 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                     }
                     if matches!(item.source, Source::File { .. })
                         && theme::icon(ui, "My file…", "Play my own copy of this file")
-                        && let Some(path) = rfd::FileDialog::new().pick_file()
                     {
-                        app.send(UiCommand::ChooseLocalFile { item_id: item.item_id, path });
+                        app.pick(ui.ctx(), Pick::Copy(item.item_id));
                     }
                 } else if let Some(d) = item.duration_ms {
                     ui.label(egui::RichText::new(fmt_time(d)).monospace().color(theme::MUTED));
@@ -595,6 +605,66 @@ mod tests {
         // And there is a slider to drag.
         let slider = app.harness.get_by_role_and_label(Role::Slider, "Position").rect();
         assert!(slider.width() >= 60.0 && slider.right() <= 640.0, "{slider}");
+    }
+
+    /// Where the room would go is told before the slider is let go.
+    #[test]
+    fn the_time_is_shown_while_the_position_is_dragged() {
+        let mut app = at_speed(1.0, ControlMode::Everyone);
+        app.sent();
+        let duration = app.harness.state().snapshot().playlist[0].duration_ms.unwrap();
+        let slider = app.harness.get_by_role_and_label(Role::Slider, "Position").rect();
+        let (start, half) = (slider.left_center(), slider.center());
+        let time = fmt_time(duration / 2);
+        app.harness.drag_at(start);
+        app.harness.run();
+        assert!(app.harness.query_by_label(&time).is_none());
+        app.harness.hover_at(half);
+        app.harness.run();
+        let shown = app.harness.get_by_label(&time).rect();
+        assert!(shown.height() < 20.0, "on one line: {shown:?}");
+        assert_eq!(app.sent(), [], "nothing is sent while it is dragged");
+        app.harness.drop_at(half);
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::Seek(duration / 2)]);
+        assert!(app.harness.query_by_label(&time).is_none());
+    }
+
+    /// The window goes on while the system's one to pick a file is open.
+    #[test]
+    fn my_own_file_is_picked_while_the_room_goes_on() {
+        let (mut app, mut snap) = films(2, ControlMode::Everyone);
+        snap.playlist[1].source = Source::File { file_id: FileId("f".into()) };
+        let ask = |app: &mut crate::testing::TestApp, snap: &Snapshot| {
+            app.show(snap.clone());
+            let at = row(app, 2).center();
+            app.harness.hover_at(at);
+            app.harness.run();
+            app.harness.get_by_label("My file…").click();
+            app.harness.run();
+        };
+        let mut answers = app.answer_picks();
+        ask(&mut app, &snap);
+        let (pick, answer) = answers.try_recv().expect("asked for a file");
+        assert_eq!(pick, Pick::Copy(ItemId(2)));
+        app.harness.get_by_label("Next").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::PlaylistSelect(ItemId(2))]);
+        ask(&mut app, &snap);
+        assert!(answers.try_recv().is_err(), "one at a time");
+        answer.send(Some("/films/mine.mkv".into())).unwrap();
+        let chosen = app.wait_for("the file", |c| match c {
+            UiCommand::ChooseLocalFile { item_id, path } => Some((*item_id, path.clone())),
+            _ => None,
+        });
+        assert_eq!(chosen, (ItemId(2), "/films/mine.mkv".into()));
+
+        // In the next room the same number is another item.
+        ask(&mut app, &snap);
+        let _late = answers.try_recv().expect("asked again");
+        assert!(!app.harness.state().picker.is_free());
+        app.show(Snapshot::default());
+        assert!(app.harness.state().picker.is_free(), "the answer is of no interest");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use sppy_player::any::AnyLauncher;
 use sppy_proto::*;
 
 use crate::app::SppyApp;
+use crate::picker::Pick;
 
 pub struct TestApp {
     pub harness: Harness<'static, SppyApp>,
@@ -110,7 +111,21 @@ pub fn in_room(me: u64, other: &str) -> Snapshot {
     }
 }
 
+/// How a test answers one window to pick a file or a folder: `None` closes it.
+pub type Answer = tokio::sync::oneshot::Sender<Option<PathBuf>>;
+
 impl TestApp {
+    /// No window to pick a file is opened: the test gets what was to be picked, and answers.
+    pub fn answer_picks(&mut self) -> tokio::sync::mpsc::UnboundedReceiver<(Pick, Answer)> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.harness.state_mut().picker.open = Box::new(move |pick| {
+            let (answer, picked) = tokio::sync::oneshot::channel();
+            let _ = tx.send((pick, answer));
+            Box::pin(async move { picked.await.ok().flatten() })
+        });
+        rx
+    }
+
     /// Show `snap`, as when the client core publishes it.
     pub fn show(&mut self, snap: Snapshot) {
         self.ends.state.send(snap).expect("the app watches it");

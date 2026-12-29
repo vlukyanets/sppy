@@ -648,6 +648,39 @@ fn a_stream_that_breaks_right_after_the_connection_is_back_is_opened_again_once(
     assert_eq!(statuses(&effects), [PlayerReport::Failed { message: FAILED.into() }]);
 }
 
+/// Nothing else would open it again: not the room, nor a click on it in the playlist.
+#[test]
+fn an_item_that_broke_is_opened_again_when_asked() {
+    let mut h = streaming();
+    playing(&mut h, vec![file_item(1, Some(fp(1)))]);
+    let copy = || Located { local: Some("/films/a.mkv".into()), ..Located::default() };
+    assert_eq!(loads(&found(&mut h, 1, copy())).len(), 1);
+    assert_eq!(h.ui(UiCommand::RetryItem), [], "nothing is wrong with it");
+    // My copy, then the server's file.
+    h.event(failure());
+    assert_eq!(loads(&found(&mut h, 1, copy())).len(), 1);
+    assert_eq!(h.snap().broken, None);
+    h.event(failure());
+    assert_eq!(h.snap().broken.as_deref(), Some(FAILED));
+
+    let effects = h.ui(UiCommand::RetryItem);
+    assert_eq!(locates(&effects).len(), 1);
+    assert_eq!(statuses(&effects), [PlayerReport::Loading]);
+    assert_eq!(h.snap().broken, None);
+    // From the start: my copy may be fine by now, too.
+    let opened = loads(&found(&mut h, 1, copy()));
+    assert_eq!(opened, [(MediaSource::Path("/films/a.mkv".into()), vec![])]);
+}
+
+/// That was my own choice, not something to try again.
+#[test]
+fn a_skipped_link_is_not_broken() {
+    let mut h = preload();
+    playing(&mut h, vec![url_item(1, "https://video.test/1", OTHER)]);
+    h.ui(UiCommand::SkipLink(ItemId(1)));
+    assert_eq!(h.snap().broken, None);
+}
+
 #[test]
 fn a_link_i_skipped_stays_skipped_when_the_connection_is_back() {
     let mut h = preload();

@@ -66,6 +66,7 @@ Keep it updated: sites change often. For YouTube it also needs a JavaScript runt
 - *mpv / VLC / yt-dlp not found*: install it, or set its path in ⚙ Settings.
 - *The player could not open the media: yt-dlp: …*: yt-dlp's own reason follows; most often
   it is too old. `yt-dlp <the link>` in a terminal shows more.
+- *Your player could not open this video*: **Try again** opens it once more, only for you.
 - *VLC could not open the media in 30 s*: the link's or the host's server does not answer.
 - The player crashed or stopped answering: sppy starts it again. If that happens twice within
   a minute it stays closed until you click **Open player**.
@@ -100,7 +101,8 @@ cargo build --profile dist -p sppy-app -p sppy-server-cli   # into target/dist
 2. Pick the address others can reach you at (LAN, a VPN such as Tailscale, or your *Public
    address*) and send them the link from **Copy invite link**.
 3. Friends paste it into **Invite link**, enter a nickname and click **Connect** (**Cancel**,
-   or **Disconnect** after a few seconds, gives up while the address does not answer).
+   or **Disconnect** after a few seconds, gives up while the address does not answer). Next
+   time the last server is filled in; the others are in **Earlier servers**.
    ⚙ Settings → *Invite links* can make sppy open such links when they are clicked; it never
    joins by itself.
 4. Add files from **Library**, or a link, and press **Play**. Drag items of the playlist to put
@@ -411,7 +413,7 @@ stateDiagram-v2
     Opening --> Preparing: another item, my own file, or a local copy did not open
     Following --> Preparing: another item, my own file, or the local copy broke
     Following --> Unable: the player lost it
-    Unable --> Preparing: another item, my own file or connected again
+    Unable --> Preparing: another item, my own file, Try again or connected again
 ```
 
 Without an item, or once the player is gone, it is `Idle` again from any state.

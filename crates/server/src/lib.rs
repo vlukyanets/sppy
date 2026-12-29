@@ -83,6 +83,8 @@ impl ServerHandle {
         if tokio::time::timeout(HTTP_SHUTDOWN_GRACE, &mut http_task).await.is_err() {
             tracing::info!("open connections did not finish; stopping the HTTP server");
             http_task.abort();
+            // Only then is the port free.
+            let _ = http_task.await;
         }
     }
 }
