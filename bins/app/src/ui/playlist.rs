@@ -7,6 +7,10 @@ use sppy_proto::{ItemId, Repeat, RoomState, Source};
 use super::theme;
 use crate::app::SppyApp;
 
+/// What [`now_playing`] takes at most: in a small window, where the position has a row of
+/// its own.
+pub const NOW_PLAYING_HEIGHT: f32 = 185.0;
+
 /// The current item's title and the transport: previous, play/pause, next, the position.
 pub fn now_playing(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let (Some(_), Some(pb)) = (&snap.room, &snap.playback) else { return };
@@ -389,16 +393,23 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     if can {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.add(
+            let edit = ui.add(
                 egui::TextEdit::singleline(&mut app.ui.url)
                     .hint_text("Paste a link (YouTube, …)")
                     .desired_width((ui.available_width() - 110.0).max(160.0)),
             );
+            ui.ctx().accesskit_node_builder(edit.id, |node| node.set_label("Link to add"));
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if enter {
+                edit.request_focus();
+            }
             let typed = app.ui.url.trim().to_owned();
             let link =
                 sppy_common::weblink::web_link(&sppy_client_core::media::normalize_url(&typed));
-            if ui.add_enabled(can_now && link.is_some(), egui::Button::new("Add link")).clicked()
-                && let Some(url) = link.clone()
+            let ok = can_now && link.is_some();
+            let clicked = ui.add_enabled(ok, egui::Button::new("Add link")).clicked();
+            if (clicked || (enter && ok))
+                && let Some(url) = link
             {
                 app.send(UiCommand::PlaylistAdd(vec![Source::Url { url }]));
                 app.ui.url.clear();
@@ -795,6 +806,27 @@ mod tests {
         app.harness.drop_at(beside);
         app.harness.run();
         assert_eq!(app.sent(), []);
+    }
+
+    #[test]
+    fn enter_adds_the_link() {
+        let (mut app, _) = films(1, ControlMode::Everyone);
+        for (typed, added) in [("not a link", false), ("https://example.org/v", true)] {
+            app.harness.state_mut().ui.url.clear();
+            app.harness.run();
+            app.harness.get_by_role_and_label(Role::TextInput, "Link to add").focus();
+            app.harness.run();
+            app.harness.event(egui::Event::Text(typed.into()));
+            app.harness.key_press(egui::Key::Enter);
+            app.harness.run();
+            let link = Source::Url { url: typed.into() };
+            let asked = added.then(|| UiCommand::PlaylistAdd(vec![link]));
+            assert_eq!(app.sent(), asked.into_iter().collect::<Vec<_>>(), "{typed}");
+        }
+        // Ready for the next one.
+        app.harness.event(egui::Event::Text("https".into()));
+        app.harness.run();
+        assert_eq!(app.harness.state().ui.url, "https");
     }
 
     #[test]

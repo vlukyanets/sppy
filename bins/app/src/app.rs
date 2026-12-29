@@ -58,6 +58,8 @@ pub struct UiState {
     pub server_folder_name: String,
     /// The invite address being typed ("Other address…").
     pub custom_host: Option<String>,
+    /// That field has just been opened: it gets the keyboard.
+    pub focus_custom_host: bool,
     /// Folders the core searches for local copies, as last sent to it.
     pub media_folders: Vec<std::path::PathBuf>,
     /// An invite link that arrived while in a room (it is also in `address`).
@@ -198,6 +200,7 @@ impl SppyApp {
             local_ips: Vec::new(),
             local_ips_at: None,
             custom_host: None,
+            focus_custom_host: false,
             confirm_unshare: None,
             server_folder_path: String::new(),
             server_folder_name: String::new(),
@@ -712,7 +715,13 @@ impl eframe::App for SppyApp {
             });
         let content = ui::theme::content_frame(ui);
         egui::CentralPanel::default().frame(content).show(ui, |ui| {
-            ui::banners(self, ui, &snap);
+            // However much there is to tell, the player's buttons stay in view below it.
+            let room = (ui.available_height() - ui::playlist::NOW_PLAYING_HEIGHT).max(60.0);
+            egui::ScrollArea::vertical()
+                .id_salt("banners")
+                .max_height(room)
+                .auto_shrink([false, true])
+                .show(ui, |ui| ui::banners(self, ui, &snap));
             ui::playlist::now_playing(self, ui, &snap);
             ui.add_space(10.0);
             ui::theme::segmented(

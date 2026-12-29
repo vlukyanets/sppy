@@ -14,7 +14,7 @@ use sppy_player::any::PlayerKind;
 use sppy_proto::{FolderAdding, MediaFolderProblem};
 
 use super::numbers::{self, Draft};
-use super::theme;
+use super::{args, theme};
 use crate::app::{SppyApp, UiState};
 
 /// A path that may be long: cut with "…" to the room left (full path on hover), so it
@@ -132,30 +132,32 @@ fn save_blocker(
     drafts: &HashMap<&'static str, Draft>,
     advanced: &SyncParams,
     ytdlp_options_text: &str,
+    extra_args_text: &str,
 ) -> Option<String> {
-    if drafts.values().any(|d| d.error.is_some()) || ytdlp_options(ytdlp_options_text).is_err() {
+    if drafts.values().any(|d| d.error.is_some())
+        || ytdlp_options(ytdlp_options_text).is_err()
+        || args::split(extra_args_text).is_err()
+    {
         return Some("Fix the values in red to save.".into());
     }
     let problem = advanced.problems().into_iter().next()?;
     Some(format!("Sync settings: {}", problem.message))
 }
 
-/// The end of the window, in line with the cards above: Save, "Reset to defaults", and
+/// Below the settings, which scroll, in line with their cards: Save, "Reset to defaults", and
 /// what Save does or why it cannot. Whether to save, and to reset.
 fn footer(ui: &mut egui::Ui, blocker: Option<String>, confirming: &mut bool) -> (bool, bool) {
     let mut save = false;
-    let mut asked = false;
     let margin = egui::Margin { left: 16, right: 16, top: 4, bottom: 12 };
     let reset = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.separator();
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             save = ui.add_enabled(blocker.is_none(), theme::primary("Save")).clicked();
-            asked = ui
+            *confirming |= ui
                 .add_enabled(!*confirming, egui::Button::new("Reset to defaults"))
                 .on_hover_text("Player, yt-dlp, sync, downloads and the hosting address")
                 .clicked();
-            *confirming |= asked;
         });
         ui.add_space(2.0);
         match blocker {
@@ -168,12 +170,7 @@ fn footer(ui: &mut egui::Ui, blocker: Option<String>, confirming: &mut bool) -> 
                  rest on Save.",
             ),
         }
-        let confirmed = *confirming && reset_question(ui, confirming);
-        if asked {
-            // The question opens below what is in view.
-            ui.scroll_to_cursor(None);
-        }
-        confirmed
+        *confirming && reset_question(ui, confirming)
     });
     (save, reset.inner)
 }
@@ -210,7 +207,7 @@ fn height_text(h: Option<u32>) -> String {
 
 /// The yt-dlp options typed in `text`, or why they cannot be used.
 fn ytdlp_options(text: &str) -> Result<Vec<String>, String> {
-    let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    let words = args::split(text)?;
     sppy_player::ytdl::raw_options(&words)?;
     Ok(words)
 }
@@ -286,7 +283,7 @@ fn player_card(
                 .labelled_by(label.id);
             if kind != p.kind() {
                 p.set_kind(kind);
-                *extra_args = p.program().extra_args.join(" ");
+                *extra_args = args::join(&p.program().extra_args);
             }
             ui.end_row();
         });
@@ -363,13 +360,19 @@ fn program_settings(ui: &mut egui::Ui, p: &mut PlayerConfig, extra_args: &mut St
                 ui.end_row();
                 let label = ui.label("Extra arguments");
                 let hint = match kind {
-                    PlayerKind::Mpv => "e.g. --volume=70",
+                    PlayerKind::Mpv => "e.g. --volume=70 --title=\"My films\"",
                     PlayerKind::Vlc => "e.g. --no-sub-autodetect-file",
                 };
-                if wide_edit(ui, extra_args, hint).labelled_by(label.id).changed() {
-                    p.program_mut().extra_args =
-                        extra_args.split_whitespace().map(str::to_owned).collect();
-                }
+                ui.vertical(|ui| {
+                    let edit = wide_edit(ui, extra_args, hint).labelled_by(label.id);
+                    match args::split(extra_args) {
+                        Ok(words) if edit.changed() => p.program_mut().extra_args = words,
+                        Ok(_) => {}
+                        Err(e) => {
+                            ui.colored_label(super::RED, e);
+                        }
+                    }
+                });
                 ui.end_row();
             });
             if kind == PlayerKind::Vlc {
@@ -448,8 +451,8 @@ impl Edited {
     fn new(config: &ClientConfig) -> Edited {
         let p = &config.player;
         Edited {
-            extra_args: p.program().extra_args.join(" "),
-            ytdlp_options: p.ytdlp.options.join(" "),
+            extra_args: args::join(&p.program().extra_args),
+            ytdlp_options: args::join(&p.ytdlp.options),
             audio_languages: p.audio_languages.join(", "),
             subtitle_languages: p.subtitle_languages.join(", "),
             numbers: HashMap::new(),
@@ -484,239 +487,271 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     egui::Window::new("Settings")
         .open(&mut open)
         .collapsible(false)
-        .vscroll(true)
         .default_size([680.0, (screen.height() - 120.0).clamp(360.0, 760.0)])
         .default_pos(screen.center())
         .pivot(egui::Align2::CENTER_CENTER)
         .show(ctx, |ui| {
-            let c = &mut edited.config;
-            restart |= player_card(
-                ui,
-                &mut c.player,
-                &mut c.trusted_sites,
-                &mut edited.audio_languages,
-                &mut edited.subtitle_languages,
-                &mut edited.extra_args,
+            let blocker = save_blocker(
+                &edited.numbers,
+                &edited.config.advanced,
+                &edited.ytdlp_options,
+                &edited.extra_args,
             );
-            ytdlp_card(ui, &mut c.player.ytdlp, &mut edited.ytdlp_options);
+            let footer_height =
+                |ui: &egui::Ui, id| egui::PanelState::load(ui.ctx(), id).map(|p| p.size().y);
+            let footer_id = ui.scope_id().with_salt(egui::IdSalt::new("settings-footer"));
+            let before = footer_height(ui, footer_id);
+            egui::Panel::bottom("settings-footer")
+                .frame(egui::Frame::NONE)
+                .show_separator_line(false)
+                .show(ui, |ui| (save, reset) = footer(ui, blocker, &mut edited.confirm_reset));
+            if before.is_some() && before != footer_height(ui, footer_id) {
+                // It was placed by its height of before: too low, or with a gap below it. The
+                // window must not shrink by that gap.
+                ui.expand_to_include_rect(ui.max_rect());
+                ui.ctx().request_discard("the height below the settings changed");
+            }
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let c = &mut edited.config;
+                restart |= player_card(
+                    ui,
+                    &mut c.player,
+                    &mut c.trusted_sites,
+                    &mut edited.audio_languages,
+                    &mut edited.subtitle_languages,
+                    &mut edited.extra_args,
+                );
+                ytdlp_card(ui, &mut c.player.ytdlp, &mut edited.ytdlp_options);
 
-            let about = "Videos here play from your disk instead of being downloaded. When you \
+                let about = "Videos here play from your disk instead of being downloaded. When you \
                          host, everyone sees them in the Library under the name on the left.";
-            theme::card(ui, "My media folders", Some(about), |ui| {
-                let mut remove = None;
-                if !c.host.media.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [180.0, 14.0],
-                            egui::Label::new(
-                                egui::RichText::new("NAME IN LIBRARY").small().color(theme::MUTED),
-                            ),
-                        );
-                        ui.label(egui::RichText::new("FOLDER").small().color(theme::MUTED));
-                    });
-                }
-                for (i, r) in c.host.media.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut r.name)
-                                .margin(egui::Margin::symmetric(8, 4))
-                                .desired_width(172.0),
-                        )
-                        .on_hover_text("How this folder is called in the Library while you host");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("✕").on_hover_text("Remove from the list").clicked() {
-                                remove = Some(i);
-                            }
+                theme::card(ui, "My media folders", Some(about), |ui| {
+                    let mut remove = None;
+                    if !c.host.media.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [180.0, 14.0],
+                                egui::Label::new(
+                                    egui::RichText::new("NAME IN LIBRARY")
+                                        .small()
+                                        .color(theme::MUTED),
+                                ),
+                            );
+                            ui.label(egui::RichText::new("FOLDER").small().color(theme::MUTED));
+                        });
+                    }
+                    for (i, r) in c.host.media.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut r.name)
+                                    .margin(egui::Margin::symmetric(8, 4))
+                                    .desired_width(172.0),
+                            )
+                            .on_hover_text(
+                                "How this folder is called in the Library while you host",
+                            );
                             ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
+                                egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    path_label(ui, &r.path.display().to_string());
+                                    if ui
+                                        .button("✕")
+                                        .on_hover_text("Remove from the list")
+                                        .clicked()
+                                    {
+                                        remove = Some(i);
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            path_label(ui, &r.path.display().to_string());
+                                        },
+                                    );
                                 },
                             );
                         });
-                    });
-                }
-                if let Some(i) = remove {
-                    c.host.media.remove(i);
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Add folder…").clicked()
-                        && let Some(path) = pick_folder()
-                    {
-                        match folder_to_share(&c.host.media, &path) {
-                            Ok(root) => {
-                                c.host.media.push(root);
-                                edited.folder_error = None;
+                    }
+                    if let Some(i) = remove {
+                        c.host.media.remove(i);
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Add folder…").clicked()
+                            && let Some(path) = pick_folder()
+                        {
+                            match folder_to_share(&c.host.media, &path) {
+                                Ok(root) => {
+                                    c.host.media.push(root);
+                                    edited.folder_error = None;
+                                }
+                                Err(e) => edited.folder_error = Some(e),
                             }
-                            Err(e) => edited.folder_error = Some(e),
                         }
-                    }
-                    if ui
-                        .button("Rescan")
-                        .on_hover_text("Look through the folders again, e.g. after adding files")
-                        .clicked()
-                    {
-                        rescan = true;
-                    }
-                    match snap.local.indexed_files {
-                        None => theme::muted(ui, "Looking for video files…"),
-                        Some(n) => theme::muted(ui, &format!("{n} video files found")),
-                    }
-                });
-                if let Some(e) = &edited.folder_error {
-                    ui.colored_label(super::RED, e);
-                }
-            });
-
-            if snap.is_host
-                && app.host.is_none()
-                && let Some(server) = &snap.server_folders
-            {
-                server_folders(&mut app.ui, &app.handle, ui, server, snap.connected());
-            }
-
-            if let Some(Some(registered)) = app.ui.link_handler {
-                theme::card(ui, "Invite links", None, |ui| {
-                    let (text, button) = if registered {
-                        (
-                            "Clicking an sppys:// link opens this app with the link filled in.",
-                            "Unregister this app for sppys:// links",
-                        )
-                    } else {
-                        (
-                            "Clicking an sppys:// link in a browser or messenger can open this \
-                             app with the link filled in.",
-                            "Register this app for sppys:// links",
-                        )
-                    };
-                    theme::muted(ui, text);
-                    if ui.button(button).clicked() {
-                        let result = if registered {
-                            crate::links::unregister()
-                        } else {
-                            crate::links::register()
-                        };
-                        app.ui.link_handler_error = result.err();
-                        app.ui.link_handler = None;
-                    }
-                    if let Some(e) = &app.ui.link_handler_error {
+                        if ui
+                            .button("Rescan")
+                            .on_hover_text(
+                                "Look through the folders again, e.g. after adding files",
+                            )
+                            .clicked()
+                        {
+                            rescan = true;
+                        }
+                        match snap.local.indexed_files {
+                            None => theme::muted(ui, "Looking for video files…"),
+                            Some(n) => theme::muted(ui, &format!("{n} video files found")),
+                        }
+                    });
+                    if let Some(e) = &edited.folder_error {
                         ui.colored_label(super::RED, e);
                     }
                 });
-            }
 
-            theme::card(ui, "Downloads", None, |ui| {
-                ui.checkbox(&mut c.prefetch_next, "Download the next playlist item in advance");
-                form(ui, "downloads", |ui| {
-                    number_field(
-                        ui,
-                        "Cache limit",
-                        &mut edited.numbers,
-                        &mut c.cache_limit_gb,
-                        |v| v.to_string(),
-                        |t| numbers::whole(t, "GB", 1, Some(MAX_CACHE_GB)),
-                        "GB",
-                    );
-                    ui.end_row();
-                    ui.label("In use");
-                    ui.horizontal(|ui| {
-                        ui.label(format!(
-                            "{:.1} GB",
-                            snap.local.cache_used_bytes as f64 / (1u64 << 30) as f64
-                        ));
-                        if ui.button("Clear cache").clicked() {
-                            let _ = app.handle.commands.send(UiCommand::ClearCache);
+                if snap.is_host
+                    && app.host.is_none()
+                    && let Some(server) = &snap.server_folders
+                {
+                    server_folders(&mut app.ui, &app.handle, ui, server, snap.connected());
+                }
+
+                if let Some(Some(registered)) = app.ui.link_handler {
+                    theme::card(ui, "Invite links", None, |ui| {
+                        let (text, button) = if registered {
+                            (
+                                "Clicking an sppys:// link opens this app with the link filled in.",
+                                "Unregister this app for sppys:// links",
+                            )
+                        } else {
+                            (
+                                "Clicking an sppys:// link in a browser or messenger can open this \
+                             app with the link filled in.",
+                                "Register this app for sppys:// links",
+                            )
+                        };
+                        theme::muted(ui, text);
+                        if ui.button(button).clicked() {
+                            let result = if registered {
+                                crate::links::unregister()
+                            } else {
+                                crate::links::register()
+                            };
+                            app.ui.link_handler_error = result.err();
+                            app.ui.link_handler = None;
+                        }
+                        if let Some(e) = &app.ui.link_handler_error {
+                            ui.colored_label(super::RED, e);
                         }
                     });
-                    ui.end_row();
-                });
-            });
-
-            theme::card(ui, "Hosting", Some("Used when you click Become host."), |ui| {
-                form(ui, "host", |ui| {
-                    let h = &mut c.host;
-                    ui.label("Listen on");
-                    let options = netaddr::listen_options(&app.ui.local_ips, h.listen.ip());
-                    let mut ip = h.listen.ip();
-                    let current = options.iter().find(|(o, _)| *o == ip).map(|(_, l)| l.clone());
-                    egui::ComboBox::from_id_salt("listen-ip")
-                        .selected_text(current.unwrap_or_default())
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            for (o, label) in &options {
-                                ui.selectable_value(&mut ip, *o, label);
-                            }
-                        })
-                        .response
-                        .on_hover_text(
-                            "Where the server accepts connections; all addresses by default",
-                        );
-                    h.listen.set_ip(ip);
-                    ui.end_row();
-                    let mut port = h.listen.port();
-                    number_field(
-                        ui,
-                        "Port",
-                        &mut edited.numbers,
-                        &mut port,
-                        |v| v.to_string(),
-                        |t| numbers::whole(t, "", 1, Some(65_535)).map(|p| p as u16),
-                        "",
-                    );
-                    h.listen.set_port(port);
-                    ui.end_row();
-                    ui.label("Public address");
-                    let mut public = h.public_address.clone().unwrap_or_default();
-                    if wide_edit(ui, &mut public, "e.g. mybox.tailnet.ts.net").changed() {
-                        h.public_address = Some(public.trim().to_owned()).filter(|s| !s.is_empty());
-                    }
-                    ui.end_row();
-                });
-            });
-
-            theme::card(ui, "Sync", None, |ui| {
-                for p in &app.ui.config_problems {
-                    ui.colored_label(super::YELLOW, p);
                 }
-                form(ui, "offset", |ui| {
-                    offset_field(ui, &mut edited.numbers, &mut c.player.offset_ms);
-                    ui.end_row();
+
+                theme::card(ui, "Downloads", None, |ui| {
+                    ui.checkbox(&mut c.prefetch_next, "Download the next playlist item in advance");
+                    form(ui, "downloads", |ui| {
+                        number_field(
+                            ui,
+                            "Cache limit",
+                            &mut edited.numbers,
+                            &mut c.cache_limit_gb,
+                            |v| v.to_string(),
+                            |t| numbers::whole(t, "GB", 1, Some(MAX_CACHE_GB)),
+                            "GB",
+                        );
+                        ui.end_row();
+                        ui.label("In use");
+                        ui.horizontal(|ui| {
+                            ui.label(format!(
+                                "{:.1} GB",
+                                snap.local.cache_used_bytes as f64 / (1u64 << 30) as f64
+                            ));
+                            if ui.button("Clear cache").clicked() {
+                                let _ = app.handle.commands.send(UiCommand::ClearCache);
+                            }
+                        });
+                        ui.end_row();
+                    });
                 });
-                theme::muted(
-                    ui,
-                    "My player runs this far ahead of the room (behind if negative): e.g. \
+
+                theme::card(ui, "Hosting", Some("Used when you click Become host."), |ui| {
+                    form(ui, "host", |ui| {
+                        let h = &mut c.host;
+                        ui.label("Listen on");
+                        let options = netaddr::listen_options(&app.ui.local_ips, h.listen.ip());
+                        let mut ip = h.listen.ip();
+                        let current =
+                            options.iter().find(|(o, _)| *o == ip).map(|(_, l)| l.clone());
+                        egui::ComboBox::from_id_salt("listen-ip")
+                            .selected_text(current.unwrap_or_default())
+                            .width(260.0)
+                            .show_ui(ui, |ui| {
+                                for (o, label) in &options {
+                                    ui.selectable_value(&mut ip, *o, label);
+                                }
+                            })
+                            .response
+                            .on_hover_text(
+                                "Where the server accepts connections; all addresses by default",
+                            );
+                        h.listen.set_ip(ip);
+                        ui.end_row();
+                        let mut port = h.listen.port();
+                        number_field(
+                            ui,
+                            "Port",
+                            &mut edited.numbers,
+                            &mut port,
+                            |v| v.to_string(),
+                            |t| numbers::whole(t, "", 1, Some(65_535)).map(|p| p as u16),
+                            "",
+                        );
+                        h.listen.set_port(port);
+                        ui.end_row();
+                        ui.label("Public address");
+                        let mut public = h.public_address.clone().unwrap_or_default();
+                        if wide_edit(ui, &mut public, "e.g. mybox.tailnet.ts.net").changed() {
+                            h.public_address =
+                                Some(public.trim().to_owned()).filter(|s| !s.is_empty());
+                        }
+                        ui.end_row();
+                    });
+                });
+
+                theme::card(ui, "Sync", None, |ui| {
+                    for p in &app.ui.config_problems {
+                        ui.colored_label(super::YELLOW, p);
+                    }
+                    form(ui, "offset", |ui| {
+                        offset_field(ui, &mut edited.numbers, &mut c.player.offset_ms);
+                        ui.end_row();
+                    });
+                    theme::muted(
+                        ui,
+                        "My player runs this far ahead of the room (behind if negative): e.g. \
                      -5000 for a copy whose intro is 5 s shorter, or a few hundred for a \
                      screen that shows everything late. Nobody else is shifted.",
-                );
-                ui.add_space(4.0);
-                form(ui, "sync", |ui| {
-                    dead_band_field(ui, &mut edited.numbers, &mut c.advanced);
-                    ui.end_row();
-                });
-                theme::muted(
-                    ui,
-                    "Drifts below the dead band are left alone. With Bluetooth headphones \
+                    );
+                    ui.add_space(4.0);
+                    form(ui, "sync", |ui| {
+                        dead_band_field(ui, &mut edited.numbers, &mut c.advanced);
+                        ui.end_row();
+                    });
+                    theme::muted(
+                        ui,
+                        "Drifts below the dead band are left alone. With Bluetooth headphones \
                      300-400 ms keeps the player from speeding up after every start.",
-                );
+                    );
+                });
+
+                if app.updater.is_some() {
+                    let action = super::updates::card(
+                        ui,
+                        &mut c.check_updates,
+                        checking,
+                        app.ui.update.as_ref(),
+                        app.ui.install.as_ref(),
+                    );
+                    check_now = action.check_now;
+                    install = action.install;
+                }
+                super::about::card(ui, &mut app.ui.licenses);
             });
-
-            if app.updater.is_some() {
-                let action = super::updates::card(
-                    ui,
-                    &mut c.check_updates,
-                    checking,
-                    app.ui.update.as_ref(),
-                    app.ui.install.as_ref(),
-                );
-                check_now = action.check_now;
-                install = action.install;
-            }
-            super::about::card(ui, &mut app.ui.licenses);
-
-            let blocker =
-                save_blocker(&edited.numbers, &edited.config.advanced, &edited.ytdlp_options);
-            (save, reset) = footer(ui, blocker, &mut edited.confirm_reset);
         });
     app.ui.settings_open = open;
     if check_now {
@@ -1004,7 +1039,9 @@ mod tests {
         h.run();
         assert!(h.state().config.options.is_empty(), "a short option is not taken");
         h.get_by_label("-f: use the long form of yt-dlp options (--format, not -f)");
-        assert!(save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text).is_some());
+        assert!(
+            save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text, "").is_some()
+        );
 
         let mut h = ytdlp();
         let options = h.get_by_role_and_label(Role::TextInput, "Options");
@@ -1012,7 +1049,9 @@ mod tests {
         options.type_text("--cookies-from-browser firefox");
         h.run();
         assert_eq!(h.state().config.options, ["--cookies-from-browser", "firefox"]);
-        assert!(save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text).is_none());
+        assert!(
+            save_blocker(&HashMap::new(), &SyncParams::default(), &h.state().text, "").is_none()
+        );
     }
 
     #[test]
@@ -1028,6 +1067,93 @@ mod tests {
         h.run();
         assert_eq!(h.state().config.path, PathBuf::from("/opt/yt-dlp"));
         assert_eq!(h.state().config.max_height, Some(720));
+    }
+
+    /// From client.toml, where they are a list; a change next to them leaves them whole.
+    #[test]
+    fn arguments_with_spaces_stay_whole() {
+        let mut config = crate::testing::config();
+        config.player.mpv.extra_args = vec!["--title=My films".into()];
+        config.player.ytdlp.options = vec!["--user-agent".into(), "A browser".into()];
+        let mut app = crate::testing::app(config);
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        for (label, text) in [("Extra arguments", " --mute"), ("Options", " --no-mtime")] {
+            app.harness.get_by_role_and_label(Role::TextInput, label).scroll_to_me();
+            app.harness.run();
+            let field = app.harness.get_by_role_and_label(Role::TextInput, label);
+            field.focus();
+            field.type_text(text);
+            app.harness.run();
+        }
+        click(&mut app, "Save");
+        let player = saved(&app).player;
+        assert_eq!(player.mpv.extra_args, ["--title=My films", "--mute"]);
+        assert_eq!(player.ytdlp.options, ["--user-agent", "A browser", "--no-mtime"]);
+    }
+
+    #[test]
+    fn a_quote_left_open_is_named_and_not_saved() {
+        let mut app = crate::testing::app(crate::testing::config());
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        let field = app.harness.get_by_role_and_label(Role::TextInput, "Extra arguments");
+        field.focus();
+        field.type_text("--title=\"My films");
+        app.harness.run();
+        app.harness.get_by_label("A quote (\") is not closed");
+        let save = app.harness.get_by_role_and_label(Role::Button, "Save");
+        assert!(save.accesskit_node().is_disabled());
+    }
+
+    /// The settings are longer than any window: Save and why it is off stay in view.
+    #[test]
+    fn save_is_in_view_wherever_the_settings_are_scrolled_to() {
+        for size in [egui::vec2(640.0, 420.0), egui::vec2(980.0, 640.0)] {
+            let mut app = crate::testing::app(crate::testing::config());
+            app.harness.set_size(size);
+            app.harness.state_mut().ui.settings_open = true;
+            app.harness.run();
+            for setting in ["mpv path", "Third-party licenses", "Port"] {
+                app.harness.get_by_label(setting).scroll_to_me();
+                app.harness.run();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let rect = |label: &str| app.harness.get_by_label(label).rect();
+                let (save, reset) = (rect("Save"), rect("Reset to defaults"));
+                assert!(screen.contains_rect(save.union(reset)), "{size}, {setting}: {save:?}");
+                let shown = rect(setting);
+                assert!(shown.bottom() <= save.top(), "{size}, {setting}: {shown:?}, {save:?}");
+            }
+        }
+    }
+
+    /// The question changes the height of what is below the settings.
+    #[test]
+    fn save_and_the_reset_question_stay_in_the_window() {
+        for size in [egui::vec2(640.0, 420.0), egui::vec2(980.0, 640.0)] {
+            let mut app = crate::testing::app(crate::testing::config());
+            app.harness.set_size(size);
+            app.harness.state_mut().ui.settings_open = true;
+            app.harness.run();
+            for (button, shown) in
+                [("Reset to defaults", &["Save", "Reset", "Cancel"][..]), ("Cancel", &["Save"])]
+            {
+                app.harness.get_by_role_and_label(Role::Button, button).click();
+                app.harness.step();
+                // The click is seen by now. Every frame from here on is a whole one.
+                for frame in 0..4 {
+                    app.harness.step();
+                    let window = app.harness.get_by_role_and_label(Role::Window, "Settings").rect();
+                    for label in shown {
+                        let rect = app.harness.get_by_role_and_label(Role::Button, label).rect();
+                        assert!(
+                            window.contains_rect(rect),
+                            "{size}, {frame} after {button}: {label} at {rect:?} in {window:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn field<'h>(h: &'h Harness<'static, Sync>, label: &'h str) -> egui_kittest::Node<'h> {
@@ -1046,7 +1172,7 @@ mod tests {
         h.get_by_label("From 31 to 5000");
         assert_eq!(h.state().params.dead_band_ms, 100);
         assert_eq!(
-            save_blocker(&h.state().drafts, &h.state().params, "").as_deref(),
+            save_blocker(&h.state().drafts, &h.state().params, "", "").as_deref(),
             Some("Fix the values in red to save.")
         );
         h.state_mut().drafts.get_mut("Dead band").expect("typed into").text.clear();
@@ -1055,7 +1181,7 @@ mod tests {
         h.run();
         assert_eq!(h.state().params.dead_band_ms, 2000, "past the seek and jump thresholds");
         assert!(h.query_by_label("From 31 to 5000").is_none());
-        assert_eq!(save_blocker(&h.state().drafts, &h.state().params, ""), None);
+        assert_eq!(save_blocker(&h.state().drafts, &h.state().params, "", ""), None);
     }
 
     fn offset() -> Harness<'static, (HashMap<&'static str, Draft>, i64)> {
@@ -1084,7 +1210,7 @@ mod tests {
         h.run();
         h.get_by_label("From -600000 to 600000");
         assert_eq!(h.state().1, -250, "keeps the last valid value");
-        assert!(save_blocker(&h.state().0, &SyncParams::default(), "").is_some());
+        assert!(save_blocker(&h.state().0, &SyncParams::default(), "", "").is_some());
     }
 
     fn type_offset(app: &mut crate::testing::TestApp, text: &str) {

@@ -80,6 +80,7 @@ fn invite_host_choice(app: &mut SppyApp, ui: &mut egui::Ui) {
         .on_hover_text("Address put into the invite link: pick the one others can reach");
     if picked == other {
         app.ui.custom_host = Some(app.config.host.public_address.clone().unwrap_or_default());
+        app.ui.focus_custom_host = true;
     } else if picked != chosen {
         let key = options[picked].key();
         app.change_config(|c| c.invite_host = Some(key.clone()));
@@ -91,13 +92,18 @@ fn custom_host_edit(app: &mut SppyApp, ui: &mut egui::Ui) {
     let Some(text) = app.ui.custom_host.as_mut() else { return };
     let edit = ui
         .add(egui::TextEdit::singleline(text).hint_text("host or host:port").desired_width(200.0));
-    if !edit.has_focus() && !edit.lost_focus() {
+    // Once: after that the keyboard is where the user clicked, in the chat for one.
+    if std::mem::take(&mut app.ui.focus_custom_host) {
         edit.request_focus();
     }
     let parsed = netaddr::parse_custom_host(text);
-    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let left_with = |key| edit.lost_focus() && ui.input(|i| i.key_pressed(key));
+    let (enter, escape) = (left_with(egui::Key::Enter), left_with(egui::Key::Escape));
+    if enter && parsed.is_err() {
+        edit.request_focus();
+    }
     let ok = ui.add_enabled(parsed.is_ok(), egui::Button::new("OK")).clicked();
-    let cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let cancel = ui.button("Cancel").clicked() || escape;
     if let Err(e) = &parsed
         && !text.trim().is_empty()
     {
@@ -299,19 +305,22 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         });
     });
     ui.add_space(4.0);
+    // Whether Enter was pressed in it.
     let field = |ui: &mut egui::Ui, label: &str, edit: egui::TextEdit| {
         let label = ui.label(egui::RichText::new(label).small().color(theme::MUTED));
-        ui.add(edit.margin(egui::Margin::symmetric(8, 6)).desired_width(f32::INFINITY))
+        let edit = ui
+            .add(edit.margin(egui::Margin::symmetric(8, 6)).desired_width(f32::INFINITY))
             .labelled_by(label.id);
         ui.add_space(4.0);
+        edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
     let address =
         egui::TextEdit::singleline(&mut app.ui.address).hint_text("sppys://host:8740/token#…");
-    field(ui, "Invite link", address);
+    let mut enter = field(ui, "Invite link", address);
     let nickname = egui::TextEdit::singleline(&mut app.ui.nickname)
         .hint_text("How others see you")
         .char_limit(sppy_proto::MAX_NICKNAME_CHARS);
-    field(ui, "Nickname", nickname);
+    enter |= field(ui, "Nickname", nickname);
     let problem = nickname_problem(&app.ui.nickname);
     let nick_ok = !app.ui.nickname.trim().is_empty() && problem.is_none();
     if let Some(problem) = problem {
@@ -324,7 +333,7 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         let hosting = app.host.is_some();
         let connect =
             if hosting { egui::Button::new("Connect") } else { theme::primary("Connect") };
-        if ui.add_enabled(can_join, connect).clicked() {
+        if ui.add_enabled(can_join, connect).clicked() || (enter && can_join) {
             app.connect();
         }
         if hosting {
@@ -492,6 +501,24 @@ mod tests {
         assert!(problem.contains("invisible"), "{problem}");
     }
 
+    #[test]
+    fn enter_joins_from_either_field_of_the_form() {
+        for field in ["Invite link", "Nickname"] {
+            let mut app = testing::app(testing::config());
+            type_into(&mut app, "Invite link", "sppys://example.org/x");
+            app.harness.key_press(egui::Key::Enter);
+            app.harness.run();
+            assert_eq!(app.sent(), [], "no nickname yet");
+            type_into(&mut app, "Nickname", "Jack");
+            app.harness.get_by_role_and_label(Role::TextInput, field).focus();
+            app.harness.run();
+            app.harness.key_press(egui::Key::Enter);
+            app.harness.run();
+            let sent = app.sent();
+            assert!(matches!(sent[..], [UiCommand::Connect { .. }]), "{field}: {sent:?}");
+        }
+    }
+
     /// The form offers the last server next time: not a mistyped address or a dead link
     /// instead of the one that worked.
     #[test]
@@ -607,6 +634,34 @@ mod tests {
         let mut app = testing::app(testing::config());
         app.show(testing::in_room(1, "bob"));
         assert!(app.harness.query_by_role_and_label(Role::Button, "Copy invite link").is_none());
+    }
+
+    /// It is ready to be typed into when it opens; then the keyboard goes where one clicks.
+    #[test]
+    fn the_field_for_another_address_does_not_keep_the_keyboard() {
+        let mut config = testing::config();
+        config.nickname = "Jack".into();
+        let mut app = hosting(config);
+        app.show(as_host("INVITE"));
+        let lists = app.harness.get_all_by_role(Role::ComboBox);
+        let top = lists.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        top.expect("the addresses").click();
+        app.harness.run();
+        app.harness.get_by_label("Other address…").click();
+        app.harness.run();
+        app.harness.event(egui::Event::Text("box.example".into()));
+        app.harness.run();
+        let typed = |app: &testing::TestApp| app.harness.state().ui.custom_host.clone();
+        assert_eq!(typed(&app).as_deref(), Some("box.example"));
+        app.harness.get_by_role_and_label(Role::TextInput, "Message").click();
+        app.harness.run();
+        app.harness.event(egui::Event::Text("hello".into()));
+        app.harness.run();
+        assert_eq!(app.harness.state().ui.chat, "hello");
+        assert_eq!(typed(&app).as_deref(), Some("box.example"), "still open");
+        app.harness.get_by_role_and_label(Role::Button, "OK").click();
+        app.harness.run();
+        assert_eq!(app.harness.state().config.invite_host.as_deref(), Some("box.example"));
     }
 
     /// In line with my name when there is room for it, else in a row of its own.

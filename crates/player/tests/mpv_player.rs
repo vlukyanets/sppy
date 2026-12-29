@@ -306,3 +306,62 @@ async fn slow_subtitles_do_not_reach_the_next_item() {
     let count = p.get_property("track-list/count").await.unwrap();
     assert_eq!(count, 2, "video and its own subtitle");
 }
+
+/// A link may turn out to be a list of videos. mpv would go on to the next one by itself,
+/// while the room is still at this one, or has ended it.
+#[tokio::test]
+async fn a_list_behind_a_link_does_not_go_on_by_itself() {
+    let Some(mut p) = launch().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = make_clip(dir.path(), 2) else { return };
+    std::fs::copy(&clip, dir.path().join("second.mkv")).unwrap();
+    let list = dir.path().join("list.m3u");
+    std::fs::write(&list, "#EXTM3U\nclip.mkv\nsecond.mkv\n").unwrap();
+    p.load(MediaSource::Path(list), vec![]).await.unwrap();
+    wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
+    p.play().await.unwrap();
+    let after = |e: &PlayerEvent| matches!(e, PlayerEvent::Eof | PlayerEvent::FileLoaded { .. });
+    assert_eq!(wait_for(&mut p, 10, after).await, PlayerEvent::Eof);
+    assert_eq!(p.get_property("filename").await.unwrap(), "clip.mkv");
+}
+
+/// mpv closes at once over an argument it does not know. It says which one.
+#[tokio::test]
+async fn an_argument_mpv_does_not_know_is_named_at_once() {
+    if !mpv_available() {
+        eprintln!("mpv not found, skipping");
+        return;
+    }
+    let extra_args = vec!["--volum=70".into()];
+    let cfg = MpvConfig { headless: true, extra_args, ..MpvConfig::default() };
+    let launcher = MpvLauncher::new(cfg);
+    let launched = tokio::time::timeout(Duration::from_secs(8), launcher.launch()).await;
+    let launched = launched.expect("at once");
+    let error = launched.err().expect("it cannot start").to_string();
+    assert!(error.contains("volum") && error.contains("Extra arguments"), "{error}");
+}
+
+/// The room is told that the item cannot be opened: another video must not open instead.
+#[tokio::test]
+async fn a_list_whose_first_video_fails_does_not_go_on_to_the_second() {
+    let Some(mut p) = launch().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = make_clip(dir.path(), 2) else { return };
+    let list = dir.path().join("list.m3u");
+    std::fs::write(&list, "#EXTM3U\nmissing.mkv\nclip.mkv\n").unwrap();
+    p.load(MediaSource::Path(list), vec![]).await.unwrap();
+    let opened = |e: &PlayerEvent| {
+        matches!(e, PlayerEvent::LoadFailed { .. } | PlayerEvent::FileLoaded { .. })
+    };
+    let first = wait_for(&mut p, 10, opened).await;
+    assert!(matches!(first, PlayerEvent::LoadFailed { .. }), "{first:?}");
+    let next = tokio::time::timeout(Duration::from_secs(2), async {
+        while !opened(&p.next_event().await.expect("player alive")) {}
+    });
+    assert!(next.await.is_err(), "the second video was opened");
+    assert_eq!(p.get_property("idle-active").await.unwrap(), true);
+    // The next item of the room opens as ever.
+    p.load(MediaSource::Path(clip), vec![]).await.unwrap();
+    let next = wait_for(&mut p, 10, opened).await;
+    assert!(matches!(next, PlayerEvent::FileLoaded { .. }), "{next:?}");
+}
