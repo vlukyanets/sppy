@@ -351,6 +351,33 @@ mod status_tests {
         assert!(app.harness.query_by_label(&error).is_none());
     }
 
+    #[test]
+    fn a_player_that_opened_after_all_is_no_longer_said_to_be_missing() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob"));
+        app.ends.events.send(UiEvent::PlayerUnavailable("mpv not found".into())).unwrap();
+        app.harness.run();
+        app.harness.get_by_label("Try again");
+        app.show(sppy_client_core::api::Snapshot {
+            player_open: true,
+            ..testing::in_room(1, "bob")
+        });
+        assert!(app.harness.query_by_label("Try again").is_none());
+    }
+
+    /// It said to leave the room: the link is in the join form.
+    #[test]
+    fn the_waiting_invite_link_is_not_told_of_in_the_next_room() {
+        let mut app = testing::app(testing::config());
+        app.show(testing::in_room(1, "bob"));
+        app.harness.state_mut().ui.invite_received = Some("sppys://example.org/x".into());
+        app.harness.run();
+        app.harness.get_by_label_contains("An invite link to example.org");
+        app.show(sppy_client_core::api::Snapshot::default());
+        app.show(testing::in_room(1, "ann"));
+        assert!(app.harness.query_by_label_contains("An invite link to").is_none());
+    }
+
     /// It is about this try: the nickname and the server are not remembered.
     #[test]
     fn a_config_that_cannot_be_saved_is_told_when_joining_and_when_hosting() {

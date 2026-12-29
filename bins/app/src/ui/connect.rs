@@ -150,6 +150,13 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
 }
 
+fn others_here(snap: &Snapshot) -> bool {
+    let here = |room: &sppy_proto::RoomState| {
+        room.participants.iter().any(|p| p.connected && Some(p.id) != snap.me)
+    };
+    snap.room.as_ref().is_some_and(here)
+}
+
 /// On the right: Settings, and out of the room.
 fn room_buttons(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     if ui.button("⚙").on_hover_text("Settings").clicked() {
@@ -157,13 +164,10 @@ fn room_buttons(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
     // No room yet: an attempt that is not answered. Giving it up leaves the own server to
     // those who are in it.
-    if app.in_own_room()
-        && let Some(room) = &snap.room
-    {
-        let others = room.participants.iter().any(|p| p.connected && Some(p.id) != snap.me);
+    if app.in_own_room() && snap.room.is_some() {
         if ui.button("Stop hosting").on_hover_text("Leave the room and stop your server").clicked()
         {
-            if others {
+            if others_here(snap) {
                 app.ui.confirm_stop_hosting = true;
             } else {
                 app.stop_hosting();
@@ -376,7 +380,9 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
 }
 
 /// Confirmation before stopping the server while others are watching.
-pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context) {
+pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
+    // The others may have left by themselves, or I another way.
+    app.ui.confirm_stop_hosting &= app.in_own_room() && others_here(snap);
     if !app.ui.confirm_stop_hosting {
         return;
     }
@@ -572,6 +578,29 @@ mod tests {
         app.harness.state_mut().become_host();
         app.wait_for("the host to join again", hosting);
         assert_eq!(app.harness.state().ui.last_error, None);
+    }
+
+    /// It asks because others are there.
+    #[test]
+    fn the_question_about_stopping_goes_once_nobody_else_is_there() {
+        let mut config = testing::config();
+        config.nickname = "Jack".into();
+        let mut app = testing::app(config);
+        app.harness.state_mut().become_host();
+        app.wait_for("the host to join", |c| {
+            matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
+        });
+        let question = "Others are in your room. Stopping the server disconnects everyone.";
+        app.show(as_host("INVITE"));
+        app.harness.get_by_label("Stop hosting").click();
+        app.harness.run();
+        app.harness.get_by_label(question);
+        let mut alone = as_host("INVITE");
+        alone.room.as_mut().unwrap().participants[1].connected = false;
+        app.show(alone);
+        assert!(app.harness.query_by_label(question).is_none());
+        app.show(as_host("INVITE"));
+        assert!(app.harness.query_by_label(question).is_none(), "asked only when clicked");
     }
 
     /// An address that does not answer: the attempt goes on until it is given up.

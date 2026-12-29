@@ -669,6 +669,12 @@ impl eframe::App for SppyApp {
         let ctx = ui.ctx().clone();
         if std::mem::replace(&mut self.ui.was_in_room, snap.me.is_some()) && snap.me.is_none() {
             self.ui.log.leave_room();
+            // The join form has the link; the next room starts the player anew.
+            self.ui.invite_received = None;
+            self.ui.player_problem = None;
+        }
+        if snap.player_open {
+            self.ui.player_problem = None;
         }
         let online = matches!(
             snap.connection,
@@ -685,7 +691,7 @@ impl eframe::App for SppyApp {
         egui::Panel::bottom("status").frame(bottom).show(ui, |ui| ui::status_line(self, ui, &snap));
         ui::settings::show(self, &ctx, &snap);
         ui::participants::kick_dialog(self, &ctx, &snap);
-        ui::connect::stop_hosting_dialog(self, &ctx);
+        ui::connect::stop_hosting_dialog(self, &ctx, &snap);
         ui::updates::confirm_dialog(self, &ctx);
         ui::about::licenses_window(self, &ctx);
         if snap.room.is_none() {
