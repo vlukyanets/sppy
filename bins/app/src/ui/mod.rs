@@ -90,6 +90,18 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             });
         });
     }
+    if let Some(why) = &snap.broken {
+        theme::callout(ui, RED, |ui| {
+            ui.colored_label(RED, format!("Your player could not open this video: {why}"));
+            if ui
+                .add_enabled(snap.connected(), egui::Button::new("Try again"))
+                .on_hover_text("Open it once more, only for you")
+                .clicked()
+            {
+                app.send(UiCommand::RetryItem);
+            }
+        });
+    }
     if let Some(link) = app.ui.invite_received.clone() {
         let host = sppy_common::link::parse_address(&link).map(|a| a.host).unwrap_or_default();
         theme::callout(ui, theme::ACCENT, |ui| {
@@ -362,6 +374,21 @@ mod status_tests {
             player_open: true,
             ..testing::in_room(1, "bob")
         });
+        assert!(app.harness.query_by_label("Try again").is_none());
+    }
+
+    #[test]
+    fn a_video_that_did_not_open_can_be_tried_again() {
+        use sppy_client_core::api::{Snapshot, UiCommand};
+        let mut app = testing::app(testing::config());
+        let broken = Some("yt-dlp: Video unavailable".to_owned());
+        app.show(Snapshot { broken, player_open: true, ..testing::in_room(1, "bob") });
+        app.harness.get_by_label_contains("Video unavailable");
+        app.sent();
+        app.harness.get_by_label("Try again").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::RetryItem]);
+        app.show(Snapshot { player_open: true, ..testing::in_room(1, "bob") });
         assert!(app.harness.query_by_label("Try again").is_none());
     }
 

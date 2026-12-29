@@ -411,7 +411,7 @@ stateDiagram-v2
     Opening --> Preparing: another item, my own file, or a local copy did not open
     Following --> Preparing: another item, my own file, or the local copy broke
     Following --> Unable: the player lost it
-    Unable --> Preparing: another item, my own file or connected again
+    Unable --> Preparing: another item, my own file, Try again or connected again
 ```
 
 Without an item, or once the player is gone, it is `Idle` again from any state.
