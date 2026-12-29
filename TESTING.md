@@ -76,19 +76,23 @@ Run each instance with its own home so they do not share config and cache:
    joins another room → its chat has nothing of the first one. B connects to an address
    that does not answer (`sppys://192.0.2.1:8740/x`) → "Connecting…" with **Cancel**;
    after 10 s "Server unavailable" with **Disconnect**, also while B hosts a room. Restart
-   sppy → the form offers the last server B was let into, not this address. Joining with
+   sppy → the form offers the last server B was let into, not this address; with two or more,
+   **Earlier servers** above the field has them all, the last one first. Joining with
    the nickname A has → "This nickname is taken, trying again", not "Server unavailable".
    B: add a link to an unknown site (e.g. a direct `.mp4` on some server) → B plays it,
    A sees "B added a link to …" with Play / Always allow / Skip; mpv shows a hint. Skip →
    the room plays on without A. Typing `https://youtube.com\@example.org/v` into the link
    field → a red note and **Add link** is off. Always allow → it plays and the site is listed in
    Settings; ✕ there and Save → asked again next time. A YouTube link plays at once.
+   Cut B's network and add a link → B: "Your player could not open this video". Network
+   back, **Try again** → it plays, and the note is gone.
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
    …"; B sees it too. A clicks it → both players return there, and A is offered no undo
    of the undo (B is: "A jumped to …"). After 30 s, or on another item, the line is gone.
    Then A drags the speed at the right of *Now playing* to **1.5×** → once it is let go, both
    players play faster and stay in sync, and B sees the speed too. The same at the ends,
-   **0.25×** and **4×**. A click on the number → **1×** again.
+   **0.25×** and **4×**. A click on the number → **1×** again. While the position is dragged,
+   its time is shown at the pointer.
 8. A: Host → *Only the host*; B pauses in mpv, then seeks → both are taken back at once
    with "Only those who control the room can do that"; A's player does not flinch.
    Switch to *Selected participants*, tick `ctrl` for B → B can pause again.
@@ -99,7 +103,8 @@ Run each instance with its own home so they do not share config and cache:
    files of about 600 MB, only the current item and the next one stay once another is
    downloaded. Cut B's network during a download for a minute → it goes on where it was, and
    the item plays from the cache.
-10. A: while hosting, add a folder in Settings → My media folders and Save → it appears
+10. A: while hosting, add a folder in Settings → My media folders (while the system's window
+   to pick it is open, sppy's own goes on: the position moves) and Save → it appears
    in B's Library without restarting. Rename that folder (same path) and Save → B's Library
    shows the new name at once, and an item from it already in the playlist still plays.
 11. B: Settings → My media folders → add a folder containing a renamed copy of a library
@@ -124,7 +129,8 @@ Run each instance with its own home so they do not share config and cache:
     sends the message.
 16. A: **Stop hosting** with B in the room → a confirmation; confirm → B shows "Server
     unavailable", A sees the join card with **Become host** again, and port 8740 is free
-    (`ss -ltn | grep 8740` prints nothing). Become host again works.
+    (`ss -ltn | grep 8740` prints nothing). Become host again works, also at once. With the
+    question still open, B leaves → it closes.
 17. Languages: a file with two audio tracks (e.g. `rus` and `jpn`) and an `eng` subtitle track
     inside. Settings → *Audio languages* `ja`, *Subtitle languages* `en`, Save, select the
     file → Japanese audio with English subtitles, without pressing `#` or `j`.
