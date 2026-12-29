@@ -10,6 +10,7 @@ mod instance;
 mod links;
 mod log;
 mod logging;
+mod picker;
 mod search;
 mod ui;
 mod updater;

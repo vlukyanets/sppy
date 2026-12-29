@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 
 use crate::log::EventLog;
 pub use crate::log::{ChatLine, LogKind};
+use crate::picker::{Pick, Picker};
 use crate::ui;
 
 const LOG_LINES: usize = 300;
@@ -135,6 +136,7 @@ pub struct SppyApp {
     host_starting: Option<std::sync::mpsc::Receiver<Result<ServerHandle, String>>>,
     /// The server that was stopped last: it takes a moment.
     host_stopping: Option<tokio::task::JoinHandle<()>>,
+    pub picker: Picker,
     /// Invite links handed over by later starts of the app.
     links: std::sync::mpsc::Receiver<String>,
     /// Where the update check asks (GitHub; tests put a local server here).
@@ -233,6 +235,7 @@ impl SppyApp {
             host: None,
             host_starting: None,
             host_stopping: None,
+            picker: Picker::default(),
             links,
             update_url: sppy_client_core::update::LATEST_RELEASE_URL.into(),
             update_check: None,
@@ -373,6 +376,26 @@ impl SppyApp {
             self.ui.address = link.clone();
             self.ui.invite_received = online.then_some(link);
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// Let the user pick a file or a folder; the answer is taken up once it is there.
+    pub fn pick(&mut self, ctx: &egui::Context, pick: Pick) {
+        self.picker.ask(self.rt.handle(), ctx, pick);
+    }
+
+    fn take_picked(&mut self) {
+        match self.picker.take() {
+            Some((Pick::Copy(item_id), path)) => {
+                self.send(UiCommand::ChooseLocalFile { item_id, path });
+            }
+            Some((Pick::Folder, path)) => {
+                // Without the Settings window there is nothing to add it to.
+                if let Some(edited) = &mut self.ui.settings {
+                    edited.share(&path);
+                }
+            }
+            None => {}
         }
     }
 
@@ -643,6 +666,7 @@ impl eframe::App for SppyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
         self.take_links(ctx);
+        self.take_picked();
         self.poll_host();
         if self.to_remember.is_some()
             && self.handle.state.borrow().connected()
@@ -673,6 +697,7 @@ impl eframe::App for SppyApp {
         let ctx = ui.ctx().clone();
         if std::mem::replace(&mut self.ui.was_in_room, snap.me.is_some()) && snap.me.is_none() {
             self.ui.log.leave_room();
+            self.picker.leave_room();
             // The join form has the link; the next room starts the player anew.
             self.ui.invite_received = None;
             self.ui.player_problem = None;

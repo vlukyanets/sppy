@@ -16,6 +16,7 @@ use sppy_proto::{FolderAdding, MediaFolderProblem};
 use super::numbers::{self, Draft};
 use super::{args, theme};
 use crate::app::{SppyApp, UiState};
+use crate::picker::Pick;
 
 /// A path that may be long: cut with "…" to the room left (full path on hover), so it
 /// does not widen the window and push the hints out of sight.
@@ -427,10 +428,6 @@ fn folder_to_share(shared: &[MediaRoot], path: &Path) -> Result<MediaRoot, Strin
     })
 }
 
-fn pick_folder() -> Option<PathBuf> {
-    rfd::FileDialog::new().pick_folder()
-}
-
 /// The Settings window's own copy of the config, and what is typed into its fields: Save
 /// makes it the config, closing the window drops it.
 pub struct Edited {
@@ -448,6 +445,18 @@ pub struct Edited {
 }
 
 impl Edited {
+    /// Add a folder to "My media folders", or say why not.
+    pub fn share(&mut self, path: &Path) {
+        let shared = &mut self.config.host.media;
+        self.folder_error = match folder_to_share(shared, path) {
+            Ok(root) => {
+                shared.push(root);
+                None
+            }
+            Err(e) => Some(e),
+        };
+    }
+
     fn new(config: &ClientConfig) -> Edited {
         let p = &config.player;
         Edited {
@@ -480,6 +489,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     let mut reset = false;
     let mut restart = false;
     let mut rescan = false;
+    let mut pick_folder = false;
     let mut check_now = false;
     let mut install = false;
     let checking = app.checking_for_updates();
@@ -575,17 +585,9 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     }
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Add folder…").clicked()
-                            && let Some(path) = pick_folder()
-                        {
-                            match folder_to_share(&c.host.media, &path) {
-                                Ok(root) => {
-                                    c.host.media.push(root);
-                                    edited.folder_error = None;
-                                }
-                                Err(e) => edited.folder_error = Some(e),
-                            }
-                        }
+                        pick_folder = ui
+                            .add_enabled(app.picker.is_free(), egui::Button::new("Add folder…"))
+                            .clicked();
                         if ui
                             .button("Rescan")
                             .on_hover_text(
@@ -754,6 +756,9 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
             });
         });
     app.ui.settings_open = open;
+    if pick_folder {
+        app.pick(ctx, Pick::Folder);
+    }
     if check_now {
         app.check_for_updates(ctx);
     }
@@ -1234,6 +1239,35 @@ mod tests {
     fn saved(app: &crate::testing::TestApp) -> sppy_client_core::config::ClientConfig {
         let path = &app.harness.state().paths.config_file;
         sppy_client_core::config::ClientConfig::load_or_default(path).unwrap()
+    }
+
+    /// The window goes on while the system's one to pick a folder is open.
+    #[test]
+    fn a_folder_is_picked_while_settings_go_on() {
+        let films = tempfile::tempdir().unwrap();
+        let mut app = crate::testing::app(crate::testing::config());
+        let mut answers = app.answer_picks();
+        app.harness.state_mut().ui.settings_open = true;
+        app.harness.run();
+        click(&mut app, "Add folder…");
+        let (pick, answer) = answers.try_recv().expect("asked for a folder");
+        assert_eq!(pick, Pick::Folder);
+        let add = app.harness.get_by_role_and_label(Role::Button, "Add folder…");
+        assert!(add.accesskit_node().is_disabled(), "one at a time");
+        answer.send(Some(films.path().into())).unwrap();
+        app.wait_for_label(films.path().to_str().unwrap());
+        click(&mut app, "Save");
+        assert_eq!(saved(&app).host.media[0].path, films.path());
+
+        // Closed without picking one: it can be opened again.
+        click(&mut app, "Add folder…");
+        answers.try_recv().unwrap().1.send(None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.harness.state().picker.is_free() {
+            assert!(std::time::Instant::now() < deadline);
+            app.harness.step();
+        }
+        assert_eq!(app.harness.state().ui.settings.as_ref().unwrap().config.host.media.len(), 1);
     }
 
     /// Whatever saves the config next must not save them after all.
