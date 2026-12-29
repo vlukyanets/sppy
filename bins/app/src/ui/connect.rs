@@ -554,6 +554,26 @@ mod tests {
         assert_eq!(remembered(&app), [good, "sppys://new.example/x"]);
     }
 
+    /// The port is not free until the server before has stopped.
+    #[test]
+    fn become_host_works_right_after_stop_hosting() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut config = testing::config();
+        config.nickname = "Jack".into();
+        config.host.listen.set_port(port);
+        let mut app = testing::app(config);
+        let hosting =
+            |c: &UiCommand| matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(());
+        app.harness.state_mut().become_host();
+        app.wait_for("the host to join", hosting);
+        // Someone still reading holds up the end of the server.
+        let _open = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        app.harness.state_mut().stop_hosting();
+        app.harness.state_mut().become_host();
+        app.wait_for("the host to join again", hosting);
+        assert_eq!(app.harness.state().ui.last_error, None);
+    }
+
     /// An address that does not answer: the attempt goes on until it is given up.
     #[test]
     fn a_connection_attempt_can_be_given_up() {

@@ -131,6 +131,8 @@ pub struct SppyApp {
     /// The embedded server while hosting.
     pub host: Option<ServerHandle>,
     host_starting: Option<std::sync::mpsc::Receiver<Result<ServerHandle, String>>>,
+    /// The server that was stopped last: it takes a moment.
+    host_stopping: Option<tokio::task::JoinHandle<()>>,
     /// Invite links handed over by later starts of the app.
     links: std::sync::mpsc::Receiver<String>,
     /// Where the update check asks (GitHub; tests put a local server here).
@@ -228,6 +230,7 @@ impl SppyApp {
             events,
             host: None,
             host_starting: None,
+            host_stopping: None,
             links,
             update_url: sppy_client_core::update::LATEST_RELEASE_URL.into(),
             update_check: None,
@@ -341,7 +344,12 @@ impl SppyApp {
         self.save_nickname();
         let (tx, rx) = std::sync::mpsc::channel();
         let (cfg, dir) = (self.config.host.clone(), self.paths.host_data_dir.clone());
+        let before = self.host_stopping.take();
         self.rt.spawn(async move {
+            // It has the port and the room's files until it has stopped.
+            if let Some(before) = before {
+                let _ = before.await;
+            }
             let _ = tx.send(crate::host::become_host(cfg, dir).await.map_err(|e| e.to_string()));
         });
         self.host_starting = Some(rx);
@@ -382,7 +390,7 @@ impl SppyApp {
     pub fn stop_hosting(&mut self) {
         self.send(UiCommand::Disconnect);
         if let Some(host) = self.host.take() {
-            self.rt.spawn(host.shutdown());
+            self.host_stopping = Some(self.rt.spawn(host.shutdown()));
         }
     }
 
