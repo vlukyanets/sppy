@@ -31,7 +31,7 @@ fn without_links(path: &Path, root: &Path) -> bool {
 }
 
 impl SharedPlaces {
-    pub(super) fn new(roots: &[MediaRoot], links: OutsideLinks) -> SharedPlaces {
+    pub(crate) fn new(roots: &[MediaRoot], links: OutsideLinks) -> SharedPlaces {
         SharedPlaces { roots: roots.iter().map(|r| r.path.clone()).collect(), links }
     }
 
@@ -45,6 +45,13 @@ impl SharedPlaces {
     fn own_first(&self, path: &Path) -> impl Iterator<Item = &PathBuf> {
         let own = |root: &&PathBuf| path.starts_with(root);
         self.roots.iter().filter(own).chain(self.roots.iter().filter(move |r| !own(r)))
+    }
+
+    /// The shared folder `path` is in, as configured; the innermost, which may be a drive of
+    /// its own.
+    pub fn root_of(&self, path: &Path) -> Option<&Path> {
+        let around = self.roots.iter().filter(|root| path.starts_with(root));
+        around.max_by_key(|root| root.components().count()).map(PathBuf::as_path)
     }
 
     /// Whether `path`, all links followed, lies in a shared folder, or need not.
@@ -78,6 +85,16 @@ mod tests {
         let places = SharedPlaces { roots: roots.to_vec(), links: OutsideLinks::LeftOut };
         let first: Vec<_> = places.own_first(Path::new("/films/a.mkv")).collect();
         assert_eq!(first, ["/films", "/gone", "/other"].map(Path::new));
+    }
+
+    /// A network drive mounted inside a shared folder, and shared itself.
+    #[test]
+    fn a_folder_shared_inside_another_has_its_own_files() {
+        let roots = ["/media", "/media/nas", "/media/nas/films"].map(PathBuf::from);
+        let places = SharedPlaces { roots: roots.to_vec(), links: OutsideLinks::LeftOut };
+        assert_eq!(places.root_of(Path::new("/media/nas/a.mkv")), Some(Path::new("/media/nas")));
+        assert_eq!(places.root_of(Path::new("/media/a.mkv")), Some(Path::new("/media")));
+        assert_eq!(places.root_of(Path::new("/other/a.mkv")), None);
     }
 
     #[test]

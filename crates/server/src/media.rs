@@ -7,6 +7,7 @@ use std::sync::RwLock;
 use sppy_proto::ParticipantId;
 use tokio::sync::watch;
 
+use crate::disks::Disks;
 use crate::library::{Library, SharedPlaces};
 
 /// A participant of one of the rooms: the room's index in the hub and their id there.
@@ -42,6 +43,8 @@ pub struct SharedMedia {
     pub library: RwLock<Library>,
     /// Session tokens accepted on `/media` (kept in sync by the hub).
     pub sessions: RwLock<Sessions>,
+    /// What the library's files are read with.
+    pub disks: Disks,
 }
 
 impl SharedMedia {

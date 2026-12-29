@@ -2,6 +2,7 @@
 
 pub mod clock;
 pub mod config;
+mod disks;
 pub mod error;
 mod http;
 mod hub;
