@@ -664,6 +664,18 @@ mod tests {
         assert_eq!(names, [&format!("{a} (…cond)"), "b.example:9000", &format!("{a} (…irst)")]);
     }
 
+    #[test]
+    fn the_last_ten_servers_are_kept() {
+        let mut app = testing::app(testing::config());
+        for i in 0..12 {
+            app.harness.state_mut().remember_server(&format!("sppys://{i}.example/T"));
+        }
+        let saved = &app.harness.state().config.servers;
+        assert_eq!(saved.len(), 10);
+        assert_eq!(saved[0].address, "sppys://2.example/T");
+        assert_eq!(saved[9].address, "sppys://11.example/T");
+    }
+
     /// The port is not free until the server before has stopped.
     #[test]
     fn become_host_works_right_after_stop_hosting() {
@@ -676,8 +688,6 @@ mod tests {
             |c: &UiCommand| matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(());
         app.harness.state_mut().become_host();
         app.wait_for("the host to join", hosting);
-        // Someone still reading holds up the end of the server.
-        let _open = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         app.harness.state_mut().stop_hosting();
         app.harness.state_mut().become_host();
         app.wait_for("the host to join again", hosting);

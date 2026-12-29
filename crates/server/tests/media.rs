@@ -160,8 +160,11 @@ async fn shutdown_does_not_hang_on_an_open_stream() {
         .send()
         .await
         .unwrap();
+    let addr = server.local_addr;
     let done = tokio::time::timeout(std::time::Duration::from_secs(6), server.shutdown()).await;
     assert!(done.is_ok(), "shutdown hung");
+    // The app may start the next server at once.
+    std::net::TcpListener::bind(addr).expect("the port is still taken");
 }
 
 #[tokio::test]
