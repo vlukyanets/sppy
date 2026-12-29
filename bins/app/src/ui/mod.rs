@@ -392,6 +392,45 @@ mod status_tests {
         assert!(app.harness.query_by_label("Try again").is_none());
     }
 
+    /// The status line says the same as the banner, and goes with it.
+    #[test]
+    fn the_error_of_a_video_or_player_goes_once_it_opened() {
+        use sppy_client_core::api::Snapshot;
+        let opened = || Snapshot { player_open: true, ..testing::in_room(1, "bob") };
+        let mut app = testing::app(testing::config());
+        let text = "The player could not open the media: gone";
+        app.ends.events.send(UiEvent::Error(text.into())).unwrap();
+        app.show(Snapshot { broken: Some("gone".into()), ..opened() });
+        assert_eq!(app.harness.state().ui.last_error.as_deref(), Some(text));
+        app.show(opened());
+        assert_eq!(app.harness.state().ui.last_error, None);
+
+        app.ends.events.send(UiEvent::PlayerUnavailable("mpv not found".into())).unwrap();
+        app.show(testing::in_room(1, "bob"));
+        assert!(app.harness.state().ui.last_error.is_some());
+        app.show(opened());
+        assert_eq!(app.harness.state().ui.last_error, None);
+
+        // Another error is not theirs to take away.
+        app.show(Snapshot { broken: Some("gone".into()), ..opened() });
+        app.ends.events.send(UiEvent::Error("Not allowed".into())).unwrap();
+        app.show(opened());
+        assert_eq!(app.harness.state().ui.last_error.as_deref(), Some("Not allowed"));
+    }
+
+    /// The first try to join does not get through and is given up: there is no room to leave.
+    #[test]
+    fn the_waiting_invite_link_is_not_told_of_after_a_try_given_up() {
+        use sppy_client_core::api::{ConnState, Snapshot};
+        let mut app = testing::app(testing::config());
+        let connection = ConnState::Reconnecting { attempt: 1, refused: None };
+        app.show(Snapshot { connection, ..Snapshot::default() });
+        app.harness.state_mut().ui.invite_received = Some("sppys://example.org/x".into());
+        app.harness.run();
+        app.show(Snapshot::default());
+        assert!(app.harness.query_by_label_contains("An invite link to").is_none());
+    }
+
     /// It said to leave the room: the link is in the join form.
     #[test]
     fn the_waiting_invite_link_is_not_told_of_in_the_next_room() {

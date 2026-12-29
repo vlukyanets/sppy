@@ -52,6 +52,8 @@ pub struct UiState {
     pub confirm_stop_hosting: bool,
     /// The player could not start (shown as a banner with a Settings button).
     pub player_problem: Option<String>,
+    /// [`Snapshot::broken`] as last shown.
+    broken: Option<String>,
     /// This machine's addresses, refreshed while hosting or in the settings.
     pub local_ips: Vec<LocalIp>,
     local_ips_at: Option<Instant>,
@@ -203,6 +205,7 @@ impl SppyApp {
             kick_new_link: false,
             confirm_stop_hosting: false,
             player_problem: None,
+            broken: None,
             local_ips: Vec::new(),
             local_ips_at: None,
             custom_host: None,
@@ -270,6 +273,14 @@ impl SppyApp {
         self.launcher.set_setup(self.player_setup.clone());
         self.ui.player_problem = None;
         self.send(UiCommand::RestartPlayer);
+    }
+
+    /// The player opened, or is no longer needed: neither the banner nor the status line
+    /// tells of it any more.
+    fn player_problem_over(&mut self) {
+        if let Some(problem) = self.ui.player_problem.take() {
+            self.ui.last_error.take_if(|e| *e == problem);
+        }
     }
 
     /// Join the server the form names.
@@ -698,18 +709,25 @@ impl eframe::App for SppyApp {
         if std::mem::replace(&mut self.ui.was_in_room, snap.me.is_some()) && snap.me.is_none() {
             self.ui.log.leave_room();
             self.picker.leave_room();
-            // The join form has the link; the next room starts the player anew.
-            self.ui.invite_received = None;
-            self.ui.player_problem = None;
+            // The next room starts the player anew.
+            self.player_problem_over();
         }
         if snap.player_open {
-            self.ui.player_problem = None;
+            self.player_problem_over();
+        }
+        let broken_before = std::mem::replace(&mut self.ui.broken, snap.broken.clone());
+        if let Some(why) = broken_before.filter(|_| snap.broken.is_none()) {
+            self.ui.last_error.take_if(|e| e.ends_with(&why));
         }
         let online = matches!(
             snap.connection,
             sppy_client_core::api::ConnState::Connected
                 | sppy_client_core::api::ConnState::Reconnecting { .. }
         );
+        if !online {
+            // There is no room to leave: the join form has the link.
+            self.ui.invite_received = None;
+        }
         if online {
             let top = ui::theme::panel_frame(ui, egui::Margin::symmetric(14, 8));
             egui::Panel::top("connect")
