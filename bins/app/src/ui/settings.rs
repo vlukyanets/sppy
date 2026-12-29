@@ -166,8 +166,8 @@ fn footer(ui: &mut egui::Ui, blocker: Option<String>, confirming: &mut bool) -> 
             }
             None => theme::muted(
                 ui,
-                "Downloads, hosting and the dead band change when sppy starts again, the \
-                 rest on Save.",
+                "Downloads and the dead band change when sppy starts again, hosting at the \
+                 next Become host, the rest on Save.",
             ),
         }
         *confirming && reset_question(ui, confirming)
