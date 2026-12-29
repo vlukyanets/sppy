@@ -122,6 +122,16 @@ fn position(app: &mut SppyApp, ui: &mut egui::Ui, told_ms: u64, duration: Option
             let slider = egui::Slider::new(&mut v, 0.0..=d as f64).show_value(false);
             let r = ui.add_enabled(can, slider);
             ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Position"));
+            if r.dragged() {
+                let time = egui::Tooltip::always_open(
+                    ui.ctx().clone(),
+                    ui.layer_id(),
+                    r.id.with("time"),
+                    egui::PopupAnchor::Pointer,
+                );
+                let text = egui::RichText::new(fmt_time(v as u64)).monospace();
+                time.show(|ui| ui.add(egui::Label::new(text).extend()));
+            }
             if r.drag_stopped() || (r.changed() && !r.dragged()) {
                 app.send(UiCommand::Seek(v as u64));
             }
@@ -595,6 +605,29 @@ mod tests {
         // And there is a slider to drag.
         let slider = app.harness.get_by_role_and_label(Role::Slider, "Position").rect();
         assert!(slider.width() >= 60.0 && slider.right() <= 640.0, "{slider}");
+    }
+
+    /// Where the room would go is told before the slider is let go.
+    #[test]
+    fn the_time_is_shown_while_the_position_is_dragged() {
+        let mut app = at_speed(1.0, ControlMode::Everyone);
+        app.sent();
+        let duration = app.harness.state().snapshot().playlist[0].duration_ms.unwrap();
+        let slider = app.harness.get_by_role_and_label(Role::Slider, "Position").rect();
+        let (start, half) = (slider.left_center(), slider.center());
+        let time = fmt_time(duration / 2);
+        app.harness.drag_at(start);
+        app.harness.run();
+        assert!(app.harness.query_by_label(&time).is_none());
+        app.harness.hover_at(half);
+        app.harness.run();
+        let shown = app.harness.get_by_label(&time).rect();
+        assert!(shown.height() < 20.0, "on one line: {shown:?}");
+        assert_eq!(app.sent(), [], "nothing is sent while it is dragged");
+        app.harness.drop_at(half);
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::Seek(duration / 2)]);
+        assert!(app.harness.query_by_label(&time).is_none());
     }
 
     #[test]
