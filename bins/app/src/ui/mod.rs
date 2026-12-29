@@ -92,14 +92,18 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
     if let Some(why) = &snap.broken {
         theme::callout(ui, RED, |ui| {
-            ui.colored_label(RED, format!("Your player could not open this video: {why}"));
-            if ui
-                .add_enabled(snap.connected(), egui::Button::new("Try again"))
-                .on_hover_text("Open it once more, only for you")
-                .clicked()
-            {
-                app.send(UiCommand::RetryItem);
-            }
+            // Before the reason: that may be long, and the banners scroll in a small window.
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(RED, "Your player could not open this video.");
+                if ui
+                    .add_enabled(snap.connected(), egui::Button::new("Try again"))
+                    .on_hover_text("Open it once more, only for you")
+                    .clicked()
+                {
+                    app.send(UiCommand::RetryItem);
+                }
+            });
+            ui.colored_label(RED, why);
         });
     }
     if let Some(link) = app.ui.invite_received.clone() {
@@ -390,6 +394,23 @@ mod status_tests {
         assert_eq!(app.sent(), [UiCommand::RetryItem]);
         app.show(Snapshot { player_open: true, ..testing::in_room(1, "bob") });
         assert!(app.harness.query_by_label("Try again").is_none());
+    }
+
+    /// The banners scroll in a small window: the button must not be below what is shown.
+    #[test]
+    fn a_video_can_be_tried_again_in_a_small_window_however_long_the_reason() {
+        use sppy_client_core::api::{Snapshot, UiCommand};
+        let mut app = testing::app(testing::config());
+        app.harness.set_size(egui::vec2(640.0, 420.0));
+        let why = "yt-dlp: [youtube] dQw4w9WgXcQ: Sign in to confirm you're not a bot. Use \
+                   --cookies-from-browser or --cookies for the authentication. See \
+                   https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for…";
+        let broken = Some(why.to_owned());
+        app.show(Snapshot { broken, player_open: true, ..testing::in_room(1, "bob") });
+        app.sent();
+        app.harness.get_by_label("Try again").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::RetryItem]);
     }
 
     /// The status line says the same as the banner, and goes with it.
