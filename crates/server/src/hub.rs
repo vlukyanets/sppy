@@ -24,6 +24,8 @@ use crate::scanner::{Metadata, Scanned, Scanner};
 use crate::{rooms, tokens};
 
 const TICK: Duration = Duration::from_millis(250);
+/// How long a save may take before the log tells of it.
+const SAVE_TOLD_AFTER_MS: u64 = 30_000;
 const SAVE_MIN_INTERVAL_MS: u64 = 5_000;
 const SAVE_PLAYING_INTERVAL_MS: u64 = 10_000;
 /// Rooms added while the server runs are looked for at most this often: every wrong
@@ -174,6 +176,8 @@ pub struct RoomSlot {
     /// The last try, also one that failed.
     last_save_ms: Option<u64>,
     save_failed: bool,
+    /// The save under way: whether it was made (see [`RoomSlot::saved`]). One at a time.
+    saving: Option<std::sync::mpsc::Receiver<std::io::Result<bool>>>,
 }
 
 impl RoomSlot {
@@ -191,6 +195,7 @@ impl RoomSlot {
             dirty: false,
             last_save_ms: None,
             save_failed: false,
+            saving: None,
         }
     }
 
@@ -307,6 +312,13 @@ impl RoomSlot {
         if self.closed {
             return;
         }
+        if self.is_saving() {
+            let since = self.last_save_ms.map_or(0, |t| now.saturating_sub(t));
+            if since >= SAVE_TOLD_AFTER_MS && !std::mem::replace(&mut self.save_failed, true) {
+                tracing::error!("the disk does not answer: {} is not saved", self.dir.display());
+            }
+            return;
+        }
         let since = self.last_save_ms.map(|t| now.saturating_sub(t));
         let due = match since {
             None => self.dirty,
@@ -316,25 +328,88 @@ impl RoomSlot {
             }
         };
         if due {
-            self.save(now);
+            self.start_save(now);
         }
     }
 
-    fn save(&mut self, now: u64) {
+    /// Save and wait for it: the last one, before the server stops. `removable` as in
+    /// [`RoomSlot::watch_files`].
+    fn save(&mut self, now: u64, removable: bool) {
         if self.closed {
             return;
         }
+        self.wait_for_save();
+        // The command line may have changed the tokens since they were last looked at.
+        for _ in 0..2 {
+            self.start_save(now);
+            if self.wait_for_save() {
+                return;
+            }
+            self.watch_files(removable);
+            if self.closed {
+                return;
+            }
+        }
+        tracing::error!("cannot save the room in {}: its tokens change", self.dir.display());
+    }
+
+    /// On a thread of its own: a slow disk must hold up neither this room nor the others.
+    fn start_save(&mut self, now: u64) {
         self.last_save_ms = Some(now);
-        match crate::persist::save_state(&self.dir, &self.room.persisted(now)) {
-            Ok(()) => {
-                self.dirty = false;
-                self.save_failed = false;
+        self.dirty = false;
+        let (dir, stamp) = (self.dir.clone(), self.tokens_stamp.clone());
+        let state = self.room.persisted(now);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new().name("save".into()).spawn(move || {
+            // Removed meanwhile, and maybe added again: not the same room any more.
+            let same = tokens::stamp(&dir) == stamp;
+            let saved = if same { crate::persist::save_state(&dir, &state) } else { Ok(()) };
+            let _ = tx.send(saved.map(|()| same));
+        });
+        match started {
+            Ok(_) => self.saving = Some(rx),
+            Err(e) => self.saved(Err(e)),
+        }
+    }
+
+    /// Whether the save that ran, if any, was right to be made: `false` if the tokens have
+    /// changed (see [`RoomSlot::saved`]).
+    fn wait_for_save(&mut self) -> bool {
+        let Some(saving) = self.saving.take() else { return true };
+        let result = saving.recv().unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        let same = !matches!(result, Ok(false));
+        self.saved(result);
+        same
+    }
+
+    /// Whether a save still runs; the result of one that ended is taken up.
+    fn is_saving(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(saving) = &self.saving else { return false };
+        let result = match saving.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return true,
+            Err(e @ TryRecvError::Disconnected) => Err(std::io::Error::other(e)),
+        };
+        self.saving = None;
+        self.saved(result);
+        false
+    }
+
+    /// A save ended. `Ok(false)`: the tokens have changed, which the next tick looks into.
+    fn saved(&mut self, result: std::io::Result<bool>) {
+        match result {
+            Ok(true) => self.save_failed = false,
+            Ok(false) => self.dirty = true,
+            Err(e) => {
+                self.dirty = true;
+                // Said once, not at every try until the disk has room again.
+                if std::mem::replace(&mut self.save_failed, true) {
+                    tracing::debug!("still cannot save the room: {e}");
+                } else {
+                    tracing::error!("cannot save the room in {}: {e}", self.dir.display());
+                }
             }
-            // Said once, not at every try until the disk has room again.
-            Err(e) if !std::mem::replace(&mut self.save_failed, true) => {
-                tracing::error!("cannot save the room in {}: {e}", self.dir.display());
-            }
-            Err(e) => tracing::debug!("still cannot save the room: {e}"),
         }
     }
 }
@@ -1112,7 +1187,7 @@ impl Hub {
             slot.watch_files(i != MAIN);
             // The last try: its failure is told even if earlier ones were.
             slot.save_failed = false;
-            slot.save(now);
+            slot.save(now, i != MAIN);
             for (_, (_, out)) in slot.conns.drain() {
                 let _ =
                     out.try_send_msg(&ServerMsg::Closing { reason: CloseReason::ServerShutdown });
@@ -1236,13 +1311,95 @@ mod tests {
         // A folder in the way: nothing can be renamed over it.
         let state = dir.path().join("state.json");
         std::fs::create_dir_all(state.join("x")).unwrap();
+        // Its tokens have just been made.
+        slot.watch_files(false);
         slot.dirty = true;
         slot.maybe_save(1_000);
+        slot.wait_for_save();
         std::fs::remove_dir_all(&state).unwrap();
         slot.maybe_save(1_250);
+        slot.wait_for_save();
         assert!(!state.exists(), "tried again at the next tick");
         slot.maybe_save(1_000 + SAVE_MIN_INTERVAL_MS);
+        slot.wait_for_save();
         assert!(state.is_file());
+    }
+
+    /// The hub's one task serves all rooms: a disk that takes its time must not stop them.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_disk_does_not_hold_up_the_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
+        // Whoever opens a named pipe to write waits until someone reads it.
+        let tmp = dir.path().join("state.tmp");
+        assert!(std::process::Command::new("mkfifo").arg(&tmp).status().unwrap().success());
+        // Its tokens have just been made.
+        slot.watch_files(false);
+        slot.dirty = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            slot.maybe_save(1_000);
+            // A change made while the disk is busy is saved after that.
+            slot.dirty = true;
+            slot.maybe_save(1_000 + SAVE_MIN_INTERVAL_MS);
+            assert_eq!(slot.last_save_ms, Some(1_000), "two saves at once");
+            let _ = tx.send(slot);
+        });
+        let mut slot = rx.recv_timeout(Duration::from_secs(10)).expect("the save is waited for");
+        let _alone = failing_saves();
+        std::fs::File::open(&tmp).unwrap();
+        std::fs::remove_file(&tmp).unwrap();
+        slot.save(20_000, false);
+        assert!(dir.path().join("state.json").is_file());
+        assert!(!slot.dirty);
+    }
+
+    /// A room is removed, and maybe added again, while its last save waits for the disk.
+    #[test]
+    fn a_late_save_does_not_go_into_the_room_added_after_it() {
+        let data = tempfile::tempdir().unwrap();
+        rooms::add(data.path(), "movies").unwrap();
+        let dir = rooms::room_dir(data.path(), "movies");
+        let mut slot = open_room(&dir, room_config("movies")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        slot.start_save(0);
+        slot.wait_for_save();
+        assert!(!dir.exists(), "the room is back");
+        rooms::add(data.path(), "movies").unwrap();
+        slot.start_save(1);
+        slot.wait_for_save();
+        assert!(!dir.join("state.json").exists(), "the old room's playlist is in the new one");
+    }
+
+    /// The command line makes new links between the last look at the tokens and the last save.
+    #[test]
+    fn the_last_save_is_made_although_the_tokens_have_just_changed() {
+        let data = tempfile::tempdir().unwrap();
+        rooms::add(data.path(), "movies").unwrap();
+        for name in [rooms::MAIN, "movies"] {
+            let dir = rooms::room_dir(data.path(), name);
+            let mut slot = open_room(&dir, room_config(name)).unwrap();
+            slot.watch_files(name != rooms::MAIN);
+            tokens::rotate_invite(&dir).unwrap();
+            slot.save(1, name != rooms::MAIN);
+            assert!(dir.join("state.json").is_file(), "{name}");
+        }
+    }
+
+    /// Nothing would be told of a disk that never answers.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_that_does_not_end_is_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        slot.saving = Some(rx);
+        slot.last_save_ms = Some(1_000);
+        slot.maybe_save(1_000 + SAVE_TOLD_AFTER_MS - 1);
+        assert!(!slot.save_failed);
+        slot.maybe_save(1_000 + SAVE_TOLD_AFTER_MS);
+        assert!(slot.save_failed);
     }
 
     /// The state is lost with the last save: that is told, also when the disk has been full
@@ -1277,8 +1434,8 @@ mod tests {
             text.matches("cannot save the room").count()
         };
         tracing::subscriber::with_default(subscriber, || {
-            hub.slots[MAIN].save(0);
-            hub.slots[MAIN].save(1);
+            hub.slots[MAIN].save(0, false);
+            hub.slots[MAIN].save(1, false);
             assert_eq!(errors(), 1, "said once while it runs");
             hub.shutdown();
         });
