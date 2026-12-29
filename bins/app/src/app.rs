@@ -17,6 +17,8 @@ pub use crate::log::{ChatLine, LogKind};
 use crate::ui;
 
 const LOG_LINES: usize = 300;
+/// How many servers the join form remembers.
+const SAVED_SERVERS: usize = 10;
 const LOCAL_IPS_REFRESH: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +292,8 @@ impl SppyApp {
         self.change_config(|c| {
             c.servers.retain(|s| s.address != address);
             c.servers.push(SavedServer { address: address.to_owned() });
+            let old = c.servers.len().saturating_sub(SAVED_SERVERS);
+            c.servers.drain(..old);
         });
     }
 
