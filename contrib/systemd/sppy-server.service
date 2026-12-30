@@ -18,6 +18,8 @@ KillSignal=SIGINT
 Restart=on-failure
 RestartSec=5
 Environment=NO_COLOR=1
+# Each connection and each film being sent takes one; the usual 1024 are few for many rooms.
+LimitNOFILE=16384
 
 # It only reads the media folders and writes its own state.
 NoNewPrivileges=yes

@@ -2,39 +2,64 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use sppy_proto::ParticipantId;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::disks::Disks;
 use crate::library::{Library, SharedPlaces};
 
+/// Downloads one participant may have at once: each takes a connection and an open file, and
+/// a process may have only so many (1024 by default). A player needs a few: the film, its
+/// subtitles, the next film fetched ahead.
+pub const MAX_DOWNLOADS: usize = 32;
+
 /// A participant of one of the rooms: the room's index in the hub and their id there.
 type Who = (usize, ParticipantId);
 
-/// The session tokens accepted on `/media`. A participant's tokens (a comeback brings a new
-/// one) share a sender, dropped with the last of them: their connections to `/media` end.
+/// What a participant's tokens (a comeback brings a new one) have in common.
+#[derive(Clone)]
+struct Present {
+    /// Dropped with the last of the tokens: their connections to `/media` end.
+    here: watch::Sender<()>,
+    /// See [`MAX_DOWNLOADS`].
+    downloads: Arc<Semaphore>,
+}
+
+/// What a valid token gives.
+pub struct Session {
+    /// Closes when the participant is no longer in the room.
+    pub present: watch::Receiver<()>,
+    /// One for each download under way.
+    pub downloads: Arc<Semaphore>,
+}
+
+/// The session tokens accepted on `/media`.
 #[derive(Default)]
-pub struct Sessions(HashMap<String, (Who, watch::Sender<()>)>);
+pub struct Sessions(HashMap<String, (Who, Present)>);
 
 impl Sessions {
     /// Make `current` the tokens accepted.
     pub fn replace<'a>(&mut self, current: impl Iterator<Item = (&'a str, Who)>) {
-        let mut present: HashMap<Who, watch::Sender<()>> =
+        let mut present: HashMap<Who, Present> =
             self.0.drain().map(|(_, session)| session).collect();
         self.0 = current
             .map(|(token, who)| {
-                let here = present.entry(who).or_insert_with(|| watch::Sender::new(()));
-                (token.to_owned(), (who, here.clone()))
+                let present = present.entry(who).or_insert_with(|| Present {
+                    here: watch::Sender::new(()),
+                    downloads: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
+                });
+                (token.to_owned(), (who, present.clone()))
             })
             .collect();
     }
 
-    /// Whether `token` is accepted: then a receiver that closes when its participant is
-    /// no longer in the room.
-    pub fn get(&self, token: &str) -> Option<watch::Receiver<()>> {
-        self.0.get(token).map(|(_, here)| here.subscribe())
+    /// `None`: `token` is not accepted.
+    pub fn get(&self, token: &str) -> Option<Session> {
+        self.0
+            .get(token)
+            .map(|(_, p)| Session { present: p.here.subscribe(), downloads: p.downloads.clone() })
     }
 }
 
@@ -49,7 +74,7 @@ pub struct SharedMedia {
 
 impl SharedMedia {
     /// See [`Sessions::get`].
-    pub fn session(&self, token: &str) -> Option<watch::Receiver<()>> {
+    pub fn session(&self, token: &str) -> Option<Session> {
         self.sessions.read().expect("sessions lock").get(token)
     }
 

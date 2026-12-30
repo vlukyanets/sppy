@@ -314,6 +314,42 @@ async fn a_kick_ends_a_download_nobody_reads() {
     server.shutdown().await;
 }
 
+/// The files a process may have open are few: one participant cannot take them all, and
+/// others still get theirs.
+#[tokio::test]
+async fn a_participant_has_only_so_many_downloads_at_once() {
+    const SIZE: u64 = 64 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    std::fs::File::create(media.path().join("Movie.mkv")).unwrap().set_len(SIZE).unwrap();
+    let cfg = ServerConfig {
+        media: vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }],
+        ..test_config()
+    };
+    let server = start_server(dir.path(), cfg).await;
+    let url = format!("https://{}/media/{}", server.local_addr, movie_id(&server, &media).0);
+    let invite = || Auth::Invite { token: server.invite_token() };
+    let (_a, a) = TestClient::join(server.local_addr, invite(), "a").await;
+    let (_b, b) = TestClient::join(server.local_addr, invite(), "b").await;
+    let get = async |token: &str| https().get(&url).bearer_auth(token).send().await.unwrap();
+    let mut held = Vec::new();
+    for _ in 0..sppy_server::MAX_DOWNLOADS {
+        held.push(get(&a.session_token).await);
+    }
+    assert!(held.iter().all(|r| r.status() == 200));
+    assert_eq!(get(&a.session_token).await.status(), 429);
+    assert_eq!(get(&b.session_token).await.status(), 200, "someone else's");
+    held.pop();
+    let again = async {
+        while get(&a.session_token).await.status() != 200 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    let again = tokio::time::timeout(std::time::Duration::from_secs(5), again).await;
+    assert!(again.is_ok(), "one that ended makes room for the next");
+    server.shutdown().await;
+}
+
 /// A session token changes with each comeback; a download begun with the one before goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_comeback_does_not_end_a_download_under_way() {

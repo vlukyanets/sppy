@@ -31,6 +31,7 @@ use tokio::task::JoinHandle;
 pub use config::{MediaRoot, ServerConfig};
 pub use error::ServerError;
 pub use http::MAX_MESSAGE_BURST;
+pub use media::MAX_DOWNLOADS;
 pub use places::{MAX_MEMBERS, MAX_NEWCOMERS, MAX_NEWCOMERS_PER_ADDRESS};
 
 use crate::clock::ServerClock;

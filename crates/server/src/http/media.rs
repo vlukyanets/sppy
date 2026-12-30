@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -38,12 +39,22 @@ async fn serve(
         place.promote();
     }
     if let Some(holder) = req.extensions().get::<Holder>() {
-        holder.set(session);
+        holder.set(session.present);
     }
+    let Ok(download) = session.downloads.try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     let Some((path, places)) = state.media.resolve(file_id, sub, companion) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    send_file(&state.media.disks, path, places, req, OPEN_WAIT).await
+    let sent = send_file(&state.media.disks, path, places, req, OPEN_WAIT).await;
+    sent.map(|body| {
+        // Counted until the last of it is sent, or given up.
+        let counted = body.into_data_stream().inspect(move |_| {
+            let _ = &download;
+        });
+        Body::from_stream(counted)
+    })
 }
 
 /// How long a file may take to open: a sleeping disk has long spun up by then. After that the
@@ -114,7 +125,6 @@ pub async fn subtitle_companion(
 
 #[cfg(test)]
 mod tests {
-    use futures_util::StreamExt;
     use sppy_common::config::MediaRoot;
 
     use super::*;
