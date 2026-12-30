@@ -167,6 +167,22 @@ mod participants {
         assert_eq!(join_error(&mut r, "late"), Some(ErrorCode::RoomFull));
     }
 
+    /// Guests cannot keep the host out of the own room by filling it.
+    #[test]
+    fn the_host_gets_into_a_full_room() {
+        let mut r = room();
+        for i in 0..8 {
+            join(&mut r, &format!("u{i}"));
+        }
+        let host = JoinRequest {
+            nickname: "owner".into(),
+            role: JoinRole::Host,
+            session_token: "host".into(),
+        };
+        assert!(r.join(0, host).is_ok());
+        assert_eq!(join_error(&mut r, "late"), Some(ErrorCode::RoomFull));
+    }
+
     #[test]
     fn a_seat_is_kept_for_the_grace_period() {
         let mut r = room();

@@ -107,7 +107,7 @@ jump_threshold_ms = 500
 listen = "0.0.0.0:8740"
 # The address others reach it at, for invite links, e.g. "mybox.example.org:8740".
 # public_address = "mybox.example.org:8740"
-# Most people in the room at once.
+# Most people in the room at once. A full room still lets its host in.
 max_participants = 8
 # How long someone whose connection dropped keeps their place, in seconds.
 resume_grace_secs = 60
