@@ -12,6 +12,11 @@ use crate::item::{Media, Phase, Reserve, Step};
 use crate::player::PlayerState;
 use crate::status::AT_THE_END_MS;
 
+/// All the room is told when the player could not open the item. Why is for me alone
+/// ([`crate::api::Snapshot::broken`]): the words of the player and of yt-dlp can name files
+/// on this machine.
+const COULD_NOT_OPEN: &str = "The player could not open this video";
+
 #[derive(Debug, Default)]
 pub(crate) struct Reports {
     /// The start of an item that `ready` and the end my player reached are about.
@@ -91,7 +96,9 @@ impl ClientMachine {
             }
             (PlayerState::Open { .. }, Some(Phase::Following(m))) => m.report(),
             (PlayerState::Open { .. }, Some(Phase::Unable { message })) => {
-                PlayerReport::Failed { message: message.clone() }
+                let message =
+                    if self.broken().is_some() { COULD_NOT_OPEN } else { message.as_str() };
+                PlayerReport::Failed { message: message.to_owned() }
             }
             (PlayerState::Open { .. } | PlayerState::Launching, _) => PlayerReport::Loading,
         };

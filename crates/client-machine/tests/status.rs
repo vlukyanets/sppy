@@ -229,7 +229,7 @@ fn a_load_failure_fails_the_item() {
         emitted(&effects),
         [UiEvent::Error("The player could not open the media: 404".into())]
     );
-    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: "404".into() }]);
+    assert_eq!(statuses(&effects), [could_not_open()]);
 }
 
 #[test]
@@ -520,7 +520,7 @@ fn a_refused_load_is_told() {
     effects.extend(h.later(4_000).input(Input::Tick));
     assert_eq!(statuses(&effects), []);
     let effects = h.later(2_000).input(Input::Tick);
-    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: "no".into() }]);
+    assert_eq!(statuses(&effects), [could_not_open()]);
     assert!(matches!(&emitted(&effects)[..], [UiEvent::Error(e)] if e.contains("no")));
 }
 

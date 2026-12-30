@@ -701,7 +701,7 @@ fn a_stream_that_breaks_right_after_the_connection_is_back_is_opened_again_once(
     assert_eq!(loads(&found(&mut h, 1, Located::default())).len(), 1);
     let effects = h.later(1_500).event(failure());
     assert_eq!(locates(&effects), []);
-    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: FAILED.into() }]);
+    assert_eq!(statuses(&effects), [could_not_open()]);
 }
 
 /// Nothing else would open it again: not the room, nor a click on it in the playlist.

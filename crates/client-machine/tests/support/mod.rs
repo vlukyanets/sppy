@@ -242,6 +242,11 @@ pub fn reports(effects: &[Effect]) -> Vec<Report> {
         .collect()
 }
 
+/// All the room is told of why: the player's own words can name files on this machine.
+pub fn could_not_open() -> PlayerReport {
+    PlayerReport::Failed { message: "The player could not open this video".into() }
+}
+
 /// What the room is told of my player.
 pub fn statuses(effects: &[Effect]) -> Vec<PlayerReport> {
     reports(effects).into_iter().map(|r| r.player).collect()
