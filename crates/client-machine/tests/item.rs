@@ -10,6 +10,7 @@ use sppy_client_machine::io::{
     ConnInput, DownloadInput, Effect, Input, LocateRequest, Located, PlayerInput, Priority, Purpose,
 };
 use sppy_client_machine::media::{companion_url, file_url, subtitle_url};
+use sppy_common::weblink::WebLink;
 use sppy_player_types::{MediaSource, PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use support::*;
@@ -304,6 +305,10 @@ fn a_download_goes_on_when_no_local_copy_turns_up() {
     assert_eq!((cancels(&effects), loads(&effects), downloads(&effects)), (vec![], vec![], vec![]));
 }
 
+fn link(url: &str) -> WebLink {
+    WebLink::parse(url).unwrap()
+}
+
 #[test]
 fn a_link_from_someone_else_asks_first() {
     let mut h = preload();
@@ -319,7 +324,7 @@ fn a_link_from_someone_else_asks_first() {
         h.snap().link_question,
         Some(LinkQuestion {
             item_id: ItemId(1),
-            site: "video.test".into(),
+            link: link("https://video.test/watch?v=1"),
             added_by: "bob".into()
         })
     );
@@ -329,17 +334,18 @@ fn a_link_from_someone_else_asks_first() {
 #[test]
 fn a_known_sites_page_that_leads_elsewhere_asks_first() {
     let mut h = preload();
-    let link = "https://consent.youtube.com/m?continue=http%3A%2F%2F192.168.1.1%2Fadmin";
-    let effects = playing(&mut h, vec![url_item(1, link, OTHER)]);
+    let url = "https://consent.youtube.com/m?continue=http%3A%2F%2F192.168.1.1%2Fadmin";
+    let effects = playing(&mut h, vec![url_item(1, url, OTHER)]);
     assert_eq!(loads(&effects), []);
-    assert_eq!(h.snap().link_question.map(|q| q.site).as_deref(), Some("consent.youtube.com"));
+    assert_eq!(h.snap().link_question.map(|q| q.link), Some(link(url)));
 }
 
 #[test]
 fn a_yes_loads_the_asked_link() {
-    for yes in
-        [UiCommand::AllowLink(ItemId(1)), UiCommand::SetTrustedSites(vec!["video.test".into()])]
-    {
+    for yes in [
+        UiCommand::AllowLink(link("https://video.test/watch?v=1")),
+        UiCommand::SetTrustedSites(vec!["video.test".into()]),
+    ] {
         let mut h = preload();
         playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
         let effects = h.ui(yes);
@@ -348,6 +354,29 @@ fn a_yes_loads_the_asked_link() {
             [(MediaSource::Link("https://video.test/watch?v=1".into()), vec![])]
         );
         assert_eq!(h.snap().link_question, None);
+    }
+}
+
+/// The server is not to be trusted with the answer: it may put another link in the item's
+/// place before the yes comes.
+#[test]
+fn a_yes_is_about_the_link_that_was_asked_about() {
+    let (nice, home) = ("https://video.test/1", "http://192.168.1.1/admin");
+    for swapped in [
+        ServerMsg::Playlist { items: vec![url_item(1, home, OTHER)] },
+        ServerMsg::ItemChanged { item: url_item(1, home, OTHER) },
+    ] {
+        for yes in [
+            UiCommand::AllowLink(link(nice)),
+            UiCommand::SetTrustedSites(vec!["video.test".into()]),
+        ] {
+            let mut h = preload();
+            playing(&mut h, vec![url_item(1, nice, OTHER)]);
+            let mut effects = h.msg(swapped.clone());
+            effects.extend(h.ui(yes));
+            assert_eq!(loads(&effects), []);
+            assert_eq!(h.snap().link_question.map(|q| q.link), Some(link(home)), "asked anew");
+        }
     }
 }
 
@@ -740,7 +769,7 @@ fn nothing_is_resolved_before_the_relay_is_up() {
 fn disconnect_forgets_chosen_files_and_allowed_links() {
     let mut h = preload();
     playing(&mut h, vec![url_item(1, "https://video.test/1", OTHER), file_item(2, Some(fp(2)))]);
-    h.ui(UiCommand::AllowLink(ItemId(1)));
+    h.ui(UiCommand::AllowLink(link("https://video.test/1")));
     h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(2), path: "/home/a.mkv".into() });
     h.input(Input::Fingerprinted {
         item_id: ItemId(2),

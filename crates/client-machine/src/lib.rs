@@ -149,7 +149,7 @@ impl ClientMachine {
             UiCommand::OpenPlayer => self.open_player(),
             UiCommand::RestartPlayer => self.restart_player(),
             UiCommand::ChooseLocalFile { item_id, path } => self.choose_local_file(item_id, path),
-            UiCommand::AllowLink(id) => self.allow_link(id),
+            UiCommand::AllowLink(link) => self.allow_link(link),
             UiCommand::SkipLink(id) => self.skip_link(id),
             UiCommand::SetTrustedSites(sites) => self.set_trusted_sites(sites),
             UiCommand::ClearCache => self.clear_cache(),

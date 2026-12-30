@@ -43,9 +43,7 @@ pub(crate) enum Step {
         since_ms: u64,
     },
     /// Someone else's link to a site I have not trusted.
-    AskingLink {
-        site: String,
-    },
+    AskingLink(WebLink),
     /// VobSub pairs must be on disk before the player opens the item.
     FetchingSubtitles,
     Downloading {
@@ -151,7 +149,7 @@ pub(crate) struct Items {
     overrides: HashMap<ItemId, PathBuf>,
     /// Files on this machine that this player could not open for the item.
     unplayable: HashSet<(ItemId, PathBuf)>,
-    allowed_links: HashSet<ItemId>,
+    allowed_links: HashSet<WebLink>,
     /// Items whose download failed: streamed instead.
     pub stream_fallback: HashSet<ItemId>,
     /// Items whose VobSub pairs were fetched (or could not be) once already.
@@ -393,6 +391,7 @@ impl ClientMachine {
         self.items.unplayable.retain(|(id, _)| ids.contains(id));
         self.items.subtitles_tried.retain(|id| ids.contains(id));
         self.recheck_local();
+        self.recheck_link();
         // The current item may be known only now.
         self.apply_playback();
         self.maybe_prefetch();
@@ -478,9 +477,9 @@ impl ClientMachine {
             }
             Source::Url { url } => {
                 if let Some(link) = WebLink::parse(url)
-                    && let Some(site) = self.needs_asking(&item, &link)
+                    && self.needs_asking(&item, &link)
                 {
-                    self.ask_link(site);
+                    self.ask_link(link);
                     return;
                 }
                 match stream_source(&base, &item) {
@@ -820,53 +819,50 @@ impl ClientMachine {
 
     /// Someone else's link to a site I have not trusted: ask first, since the player would
     /// connect to that site (and show it my address).
-    fn needs_asking(&self, item: &Item, link: &WebLink) -> Option<String> {
-        if Some(item.added_by) == self.conn.me || self.items.allowed_links.contains(&item.item_id) {
-            return None;
-        }
-        let site = link.host();
-        (!is_trusted_site(site, &self.settings.trusted_sites)).then(|| site.to_owned())
+    fn needs_asking(&self, item: &Item, link: &WebLink) -> bool {
+        Some(item.added_by) != self.conn.me
+            && !self.items.allowed_links.contains(link)
+            && !is_trusted_site(link.host(), &self.settings.trusted_sites)
     }
 
-    fn ask_link(&mut self, site: String) {
-        self.set_phase(Phase::Preparing(Step::AskingLink { site: site.clone() }));
-        self.osd(&format!("A link to {site}: open it from the sppy window"));
+    fn ask_link(&mut self, link: WebLink) {
+        self.osd(&format!("A link to {}: open it from the sppy window", link.host()));
+        self.set_phase(Phase::Preparing(Step::AskingLink(link)));
     }
 
     pub(crate) fn link_question(&self) -> Option<LinkQuestion> {
         let c = self.items.current.as_ref()?;
-        let Phase::Preparing(Step::AskingLink { site }) = &c.phase else { return None };
+        let Phase::Preparing(Step::AskingLink(link)) = &c.phase else { return None };
         let added_by = self
             .conn
             .item(c.id)
             .and_then(|i| Some(crate::notice::nickname(self.conn.room.as_ref()?, i.added_by)))
             .unwrap_or_default();
-        Some(LinkQuestion { item_id: c.id, site: site.clone(), added_by })
+        Some(LinkQuestion { item_id: c.id, link: link.clone(), added_by })
     }
 
-    /// The link asked about may be opened now: resolve the current item again.
-    fn reload_asked_link(&mut self) {
+    /// The question about the current link may be answered, or be about a link that is no
+    /// longer the item's: resolve the item again.
+    pub(crate) fn recheck_link(&mut self) {
         let Some(c) = &self.items.current else { return };
-        if !matches!(c.phase, Phase::Preparing(Step::AskingLink { .. })) {
-            return;
-        }
+        let Phase::Preparing(Step::AskingLink(asked)) = &c.phase else { return };
         let id = c.id;
-        if let Some(item) = self.conn.item(id)
-            && let Source::Url { url } = &item.source
-            && WebLink::parse(url).is_none_or(|link| self.needs_asking(item, &link).is_none())
-        {
+        let Some(item) = self.conn.item(id) else { return };
+        let Source::Url { url } = &item.source else { return self.resolve(id) };
+        let link = WebLink::parse(url);
+        if link.as_ref() != Some(asked) || !self.needs_asking(item, asked) {
             self.resolve(id);
         }
     }
 
-    pub(crate) fn allow_link(&mut self, id: ItemId) {
-        self.items.allowed_links.insert(id);
-        self.reload_asked_link();
+    pub(crate) fn allow_link(&mut self, link: WebLink) {
+        self.items.allowed_links.insert(link);
+        self.recheck_link();
     }
 
     pub(crate) fn set_trusted_sites(&mut self, sites: Vec<String>) {
         self.settings.trusted_sites = sites;
-        self.reload_asked_link();
+        self.recheck_link();
     }
 
     pub(crate) fn skip_link(&mut self, id: ItemId) {
@@ -874,8 +870,8 @@ impl ClientMachine {
         if c.id != id {
             return;
         }
-        if let Phase::Preparing(Step::AskingLink { site }) = &c.phase {
-            let message = format!("Skipped the link to {site}");
+        if let Phase::Preparing(Step::AskingLink(link)) = &c.phase {
+            let message = format!("Skipped the link to {}", link.host());
             self.fail(message);
         }
     }

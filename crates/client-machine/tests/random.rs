@@ -10,6 +10,7 @@ use sppy_client_machine::api::{ConnState, DeliveryMode, UiCommand};
 use sppy_client_machine::io::{
     ConnInput, DownloadInput, Effect, Input, Located, PlayerInput, Priority, Purpose,
 };
+use sppy_common::weblink::WebLink;
 use sppy_player_types::{PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use support::*;
@@ -210,7 +211,8 @@ fn noise(rng: &mut Rng, h: &mut Harness) -> Input {
             path: PathBuf::from("/films/chosen.mkv"),
         }),
         19..=20 => Input::Ui(if rng.chance() {
-            UiCommand::AllowLink(ItemId(3))
+            let url = "https://untrusted.invalid/v";
+            UiCommand::AllowLink(WebLink::parse(url).expect("a link"))
         } else {
             UiCommand::SkipLink(ItemId(3))
         }),

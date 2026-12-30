@@ -352,6 +352,7 @@ impl ClientMachine {
                     self.conn.playlist.iter_mut().find(|i| i.item_id == item.item_id)
                 {
                     *mine = item;
+                    self.recheck_link();
                     self.maybe_prefetch();
                 }
             }

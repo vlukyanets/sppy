@@ -123,18 +123,19 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         theme::callout(ui, YELLOW, |ui| {
             ui.label(format!(
                 "{} added a link to {}. Your player will connect to that site.",
-                q.added_by, q.site
+                q.added_by,
+                q.link.host()
             ));
             ui.horizontal_wrapped(|ui| {
                 if ui.add(theme::primary("Play")).on_hover_text("Open this link once").clicked() {
-                    app.send(UiCommand::AllowLink(q.item_id));
+                    app.send(UiCommand::AllowLink(q.link.clone()));
                 }
                 if ui
-                    .button(format!("Always allow {}", q.site))
+                    .button(format!("Always allow {}", q.link.host()))
                     .on_hover_text("Open links to this site without asking (Settings)")
                     .clicked()
                 {
-                    app.trust_site(&q.site);
+                    app.trust_site(q.link.host());
                 }
                 if ui.button("Skip").on_hover_text("The room goes on without you").clicked() {
                     app.send(UiCommand::SkipLink(q.item_id));
