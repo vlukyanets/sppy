@@ -1,15 +1,17 @@
 //! `Player` implementation for VLC 3 (spec §8.3).
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
 use super::tracker::{Action, Tracker};
@@ -31,6 +33,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the status is polled: the module cannot speak first.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+/// The longest greeting read; the module's is about 40 bytes.
+const GREETING_BYTES: u64 = 256;
+/// How many connections may owe their greeting at a time.
+const MAX_GREETING: usize = 64;
+/// Before the next connection is accepted after one could not be.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 const OSD_US_PER_MS: u64 = 1000;
 /// How long yt-dlp may take to find the media of a link.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -244,33 +252,60 @@ impl From<WireError> for PlayerError {
     }
 }
 
-/// Accept the module's connection: the first one that knows the secret.
-async fn accept_module(
-    listener: &TcpListener,
-    secret: &str,
-) -> PlayerResult<(BufReader<OwnedReadHalf>, OwnedWriteHalf)> {
+type Halves = (BufReader<OwnedReadHalf>, OwnedWriteHalf);
+
+/// Accept the module's connection: the first one that knows the secret. Any program on this
+/// computer can connect, so none is waited for on its own, and none is read without end.
+async fn accept_module(listener: &TcpListener, secret: &str) -> PlayerResult<Halves> {
+    let mut greeted = JoinSet::new();
+    let mut waiting = VecDeque::new();
     loop {
-        let (stream, _) = listener.accept().await.map_err(ipc_error)?;
-        let _ = stream.set_nodelay(true);
-        let (read, write) = stream.into_split();
-        let mut read = BufReader::new(read);
-        let mut line = String::new();
-        let hello = tokio::time::timeout(REPLY_TIMEOUT, read.read_line(&mut line)).await;
-        if !matches!(hello, Ok(Ok(n)) if n > 0) {
-            continue;
-        }
-        match wire::parse_hello(line.trim_end()) {
-            Some((s, version)) if s == secret => {
-                if version != MODULE_VERSION {
-                    return Err(PlayerError::Launch(format!(
-                        "VLC runs another version of the sppy module ({version}, need \
-                         {MODULE_VERSION})"
-                    )));
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    // The module greets at once: it is not among those that wait longest.
+                    if waiting.len() == MAX_GREETING {
+                        let oldest: Option<AbortHandle> = waiting.pop_front();
+                        oldest.inspect(AbortHandle::abort);
+                    }
+                    waiting.push_back(greeted.spawn(greeting(stream)));
                 }
-                return Ok((read, write));
+                // Mostly one that hung up again already; the module may still come.
+                Err(e) => {
+                    tracing::warn!("cannot accept a local connection: {e}");
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                }
+            },
+            Some(done) = greeted.join_next() => {
+                waiting.retain(|w| !w.is_finished());
+                let Ok(Some((line, halves))) = done else { continue };
+                match wire::parse_hello(line.trim_end()) {
+                    Some((s, version)) if s == secret => {
+                        if version != MODULE_VERSION {
+                            return Err(PlayerError::Launch(format!(
+                                "VLC runs another version of the sppy module ({version}, need \
+                                 {MODULE_VERSION})"
+                            )));
+                        }
+                        return Ok(halves);
+                    }
+                    _ => tracing::warn!("a local connection did not know the VLC module's secret"),
+                }
             }
-            _ => tracing::warn!("a local connection did not know the VLC module's secret"),
         }
+    }
+}
+
+/// The first line a connection sends, if it sends one in time.
+async fn greeting(stream: TcpStream) -> Option<(String, Halves)> {
+    let _ = stream.set_nodelay(true);
+    let (read, write) = stream.into_split();
+    let mut read = BufReader::new(read);
+    let mut line = String::new();
+    let mut start = (&mut read).take(GREETING_BYTES);
+    match tokio::time::timeout(REPLY_TIMEOUT, start.read_line(&mut line)).await {
+        Ok(Ok(n)) if n > 0 => Some((line, (read, write))),
+        _ => None,
     }
 }
 
@@ -785,7 +820,7 @@ mod tests {
     #[tokio::test]
     async fn a_reset_connection_means_that_vlc_is_gone() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let vlc = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let vlc = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
         let (read, write) = stream.into_split();
         let (tx, mut events) = mpsc::unbounded_channel();
@@ -800,9 +835,9 @@ mod tests {
     }
 
     /// A link to a VLC played by the test, which gets the other end.
-    async fn link() -> (Link, tokio::net::TcpStream) {
+    async fn link() -> (Link, TcpStream) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let vlc = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let vlc = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
         let (read, write) = stream.into_split();
         (Link::new(BufReader::new(read), write), vlc)
@@ -837,5 +872,37 @@ mod tests {
     fn secrets_differ() {
         assert_ne!(new_secret(), new_secret());
         assert_eq!(new_secret().len(), 32);
+    }
+
+    /// Whoever connects first and says nothing, or never ends its line, neither keeps VLC
+    /// waiting nor fills the memory.
+    #[tokio::test(start_paused = true)]
+    async fn a_strangers_connection_does_not_hold_the_module_up() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let silent = TcpStream::connect(addr).await.unwrap();
+        let mut vlc = TcpStream::connect(addr).await.unwrap();
+        vlc.write_all(format!("hello\tright\t{MODULE_VERSION}\n").as_bytes()).await.unwrap();
+        let started = Instant::now();
+        accept_module(&listener, "right").await.unwrap();
+        assert!(started.elapsed() < REPLY_TIMEOUT, "it waited for the silent one");
+        drop(silent);
+    }
+
+    #[tokio::test]
+    async fn an_endless_greeting_is_cut_off() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut stranger = TcpStream::connect(addr).await.unwrap();
+        let accepting =
+            tokio::spawn(async move { accept_module(&listener, "right").await.is_ok() });
+        // Until it is hung up on: a reader without a limit takes all of it.
+        let junk = vec![b'x'; 1 << 20];
+        let mut sent = 0;
+        while sent < 64 && stranger.write_all(&junk).await.is_ok() {
+            sent += 1;
+        }
+        assert!(sent < 64, "{sent} MiB of a greeting were read");
+        accepting.abort();
     }
 }
