@@ -31,7 +31,7 @@ pub fn is_subtitle(path: &Path) -> bool {
 
 /// Open `path` if it is a file: to open a named pipe is to wait until someone writes into
 /// it, maybe for ever.
-pub(crate) fn open_file(path: &Path) -> io::Result<File> {
+pub fn open_file(path: &Path) -> io::Result<File> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
     }
@@ -86,11 +86,10 @@ mod tests {
         assert!(made.success());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx
-                .send((fingerprint(&pipe).is_err(), crate::duration::duration_ms(&pipe).is_err()));
+            let _ = tx.send(fingerprint(&pipe).is_err());
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(5));
-        assert_eq!(got.expect("it waits for the pipe"), (true, true));
+        assert!(got.expect("it waits for the pipe"));
     }
 
     #[test]

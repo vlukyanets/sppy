@@ -19,7 +19,7 @@ const MAX_HEADER_BYTES: u64 = 1 << 20;
 /// Duration in milliseconds, if the container header says it. An error: the file could not be
 /// read, which says nothing of its header.
 pub fn duration_ms(path: &Path) -> io::Result<Option<u64>> {
-    let file = crate::media::open_file(path)?;
+    let file = sppy_common::media::open_file(path)?;
     let len = file.metadata()?.len();
     let mut r = BufReader::new(Watched { file, failed: None });
     let found = from_reader(&mut r, len);
@@ -556,6 +556,22 @@ mod tests {
 
     fn parse(bytes: &[u8]) -> Option<u64> {
         from_reader(&mut io::Cursor::new(bytes), bytes.len() as u64)
+    }
+
+    /// Opening a named pipe waits until someone writes into it, maybe for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("x.mkv");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(duration_ms(&pipe).is_err());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert!(got.expect("it waits for the pipe"));
     }
 
     // -- Matroska builders --

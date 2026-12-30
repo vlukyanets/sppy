@@ -1,7 +1,9 @@
 //! Media library: scan of configured folders, subtitles, file ids, fingerprints (spec §4.6).
 
 mod cache;
+mod duration;
 mod key;
+mod natural;
 mod places;
 mod scan;
 

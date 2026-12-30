@@ -10,7 +10,7 @@ use sppy_proto::Fingerprint;
 const FILE_NAME: &str = "library-cache.json";
 /// Entries kept for files the library does not have now.
 const MAX_ABSENT: usize = 10_000;
-/// Raise when `sppy_common::duration` learns to read more files: the ones it found no
+/// Raise when `super::duration` learns to read more files: the ones it found no
 /// duration in before are read again.
 const DURATION_PARSER: u32 = 1;
 
