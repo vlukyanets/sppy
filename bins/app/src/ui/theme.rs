@@ -267,7 +267,6 @@ pub fn card<R>(
     r
 }
 
-/// Secondary text that wraps.
 /// A checkbox that stands out: a bigger box with a border, for ticks that matter on their
 /// own (Ready). The plain box has no border and nearly vanishes on a card.
 pub fn tick(
@@ -287,6 +286,7 @@ pub fn tick(
     .inner
 }
 
+/// Secondary text that wraps.
 pub fn muted(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).color(MUTED)).wrap());
 }
