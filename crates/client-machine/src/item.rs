@@ -13,7 +13,7 @@ use crate::ClientMachine;
 use crate::api::{DeliveryMode, LinkQuestion, UiEvent};
 use crate::io::{DownloadInput, DownloadJob, Effect, LocateRequest, Located, Priority, Purpose};
 use crate::media::{
-    Resolved, companion_url, file_url, is_trusted_site, is_vobsub, order_subtitles, stream_source,
+    Resolved, companion_url, file_url, is_vobsub, order_subtitles, plays_unasked, stream_source,
     subtitle_url,
 };
 
@@ -823,7 +823,7 @@ impl ClientMachine {
     fn needs_asking(&self, link: &WebLink) -> bool {
         !self.own_links.contains(link)
             && !self.items.allowed_links.contains(link)
-            && !is_trusted_site(link.host(), &self.settings.trusted_sites)
+            && !plays_unasked(link, &self.settings.trusted_sites)
     }
 
     fn ask_link(&mut self, link: WebLink) {

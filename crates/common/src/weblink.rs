@@ -36,6 +36,12 @@ impl WebLink {
         &self.url
     }
 
+    /// Its port, path, query and fragment.
+    pub fn after_host(&self) -> &str {
+        let start = self.url.find("://").map_or(0, |i| i + 3) + self.host.len();
+        self.url.get(start..).unwrap_or_default()
+    }
+
     /// The site it leads to, lowercase without a trailing dot (`www.youtube.com`).
     pub fn host(&self) -> &str {
         &self.host
@@ -104,6 +110,19 @@ mod tests {
             assert_eq!(web_link(bad), None, "{bad:?}");
         }
         assert_eq!(web_link(&format!("https://example.org/{}", "a".repeat(MAX_LINK_CHARS))), None);
+    }
+
+    #[test]
+    fn what_comes_after_the_host() {
+        for (url, rest) in [
+            ("https://example.org", "/"),
+            ("http://example.org:8080/a?b#c", ":8080/a?b#c"),
+            ("https://[2001:db8::1]/v", "/v"),
+            // The host is told without its dot.
+            ("https://example.org./v", "./v"),
+        ] {
+            assert_eq!(WebLink::parse(url).unwrap().after_host(), rest, "{url}");
+        }
     }
 
     #[test]

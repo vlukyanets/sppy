@@ -330,14 +330,36 @@ fn a_link_from_someone_else_asks_first() {
     );
 }
 
-/// It sends yt-dlp on to the address in the link, here one in my home network.
+/// They send yt-dlp on to the address in the link, here one in my home network: the first by
+/// what the page is for, the second as yt-dlp takes it for a link to ign.com.
 #[test]
-fn a_known_sites_page_that_leads_elsewhere_asks_first() {
-    let mut h = preload();
-    let url = "https://consent.youtube.com/m?continue=http%3A%2F%2F192.168.1.1%2Fadmin";
-    let effects = playing(&mut h, vec![url_item(1, url, OTHER)]);
-    assert_eq!(loads(&effects), []);
-    assert_eq!(h.snap().link_question.map(|q| q.link), Some(link(url)));
+fn a_known_sites_link_that_leads_elsewhere_asks_first() {
+    for url in [
+        "https://consent.youtube.com/m?continue=http%3A%2F%2F192.168.1.1%2Fadmin",
+        "https://www.twitch.tv/a/b/c?a.ign.com/en/videos/1/video/&url=http%3A%2F%2F192.168.1.1%2Fa",
+    ] {
+        let mut h = preload();
+        let effects = playing(&mut h, vec![url_item(1, url, OTHER)]);
+        assert_eq!(loads(&effects), []);
+        assert_eq!(h.snap().link_question.map(|q| q.link), Some(link(url)));
+    }
+}
+
+#[test]
+fn a_video_of_a_known_site_plays_without_asking() {
+    for url in [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL-x_1&index=2&t=1m30s",
+        "https://youtu.be/dQw4w9WgXcQ?si=a-b_c&t=10",
+        "https://vimeo.com/123456789/abcdef0123",
+        "https://www.twitch.tv/videos/123456?t=0h1m2s",
+        "https://www.dailymotion.com/video/x8abcde",
+        "https://www.bilibili.com/video/BV1xx411c7mD?p=2",
+        "https://soundcloud.com/some-one/a-track_1?utm_source=clipboard&utm_medium=text",
+    ] {
+        let mut h = preload();
+        let effects = playing(&mut h, vec![url_item(1, url, OTHER)]);
+        assert_eq!(loads(&effects), [(MediaSource::Link(url.into()), vec![])]);
+    }
 }
 
 #[test]

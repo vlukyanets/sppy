@@ -24,9 +24,10 @@ pub enum Resolved {
     Rejected { reason: String },
 }
 
-/// Hosts of video sites whose links play without asking. Each is named, their other
-/// subdomains are not covered: yt-dlp follows some of those (`consent.youtube.com`,
-/// `w.soundcloud.com`) to any address the link names, also one in the home network.
+/// Hosts of video sites whose links play without asking, if [`is_plain`]. Each is named,
+/// their other subdomains are not covered: yt-dlp follows some of those
+/// (`consent.youtube.com`, `w.soundcloud.com`) to any address the link names, also one in the
+/// home network.
 pub const KNOWN_VIDEO_SITES: &[&str] = &[
     "youtube.com",
     "www.youtube.com",
@@ -50,16 +51,28 @@ pub const KNOWN_VIDEO_SITES: &[&str] = &[
     "m.soundcloud.com",
 ];
 
-/// Whether links to `site` play without asking: a known video site, or one the user trusts
-/// or a subdomain of it.
-pub fn is_trusted_site(site: &str, trusted: &[String]) -> bool {
-    let site = site.to_ascii_lowercase();
-    let covers = |domain: &str| {
+/// Whether nothing after the host of `link` can name another site. yt-dlp has extractors that
+/// look for their own site's name anywhere in a link, and then follow an address in it:
+/// `https://www.twitch.tv/x?a.ign.com/…&url=…` leads to that address, not to Twitch. A name
+/// has a dot, an address a dot or a colon, and either can be written with `%`.
+fn is_plain(link: &WebLink) -> bool {
+    !link.after_host().contains(['.', ':', '%'])
+}
+
+pub fn is_known_site(host: &str) -> bool {
+    KNOWN_VIDEO_SITES.contains(&host)
+}
+
+/// Whether `link` plays without asking: a video of a known site, or anything on one the user
+/// trusts or a subdomain of it.
+pub fn plays_unasked(link: &WebLink, trusted: &[String]) -> bool {
+    let site = link.host();
+    let covers = |domain: &String| {
         let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
         !domain.is_empty()
             && (site == domain || site.strip_suffix(&domain).is_some_and(|sub| sub.ends_with('.')))
     };
-    KNOWN_VIDEO_SITES.contains(&site.as_str()) || trusted.iter().any(|d| covers(d))
+    (is_known_site(site) && is_plain(link)) || trusted.iter().any(covers)
 }
 
 /// What the UI sends for a typed link: `youtube.com/…` becomes `https://youtube.com/…`.
@@ -208,6 +221,9 @@ mod tests {
     #[test]
     fn known_sites_and_trusted_ones_with_their_subdomains() {
         let trusted = vec!["Example.org".to_owned()];
+        let is_trusted_site = |site: &str, trusted: &[String]| {
+            plays_unasked(&WebLink::parse(&format!("https://{site}/v")).unwrap(), trusted)
+        };
         for ok in [
             "youtube.com",
             "www.youtube.com",
