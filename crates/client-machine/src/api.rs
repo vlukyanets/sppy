@@ -116,7 +116,7 @@ pub enum UiCommand {
     UndoSeek,
 }
 
-/// Someone else's link to a site not trusted yet is the current item: open it or not?
+/// A link I did not add, to a site not trusted yet, is the current item: open it or not?
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkQuestion {
     pub item_id: ItemId,

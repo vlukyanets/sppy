@@ -127,8 +127,8 @@ pub struct ClientConfig {
     pub nickname: String,
     pub mode: DeliveryMode,
     pub prefetch_next: bool,
-    /// Sites whose links others add play without asking, besides the well-known video
-    /// sites (see [`crate::media::KNOWN_VIDEO_SITES`]).
+    /// Sites whose links play without asking, besides the well-known video sites
+    /// (see [`crate::media::KNOWN_VIDEO_SITES`]).
     pub trusted_sites: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_dir: Option<PathBuf>,

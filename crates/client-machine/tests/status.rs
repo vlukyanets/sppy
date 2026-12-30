@@ -170,7 +170,8 @@ fn given_control_the_title_is_reported() {
     let mut guest = room();
     guest.control_mode = ControlMode::Selected;
     guest.participants[0].can_control = false;
-    let mut w = welcome(vec![url_item(1, "https://x.org/v", ME)], playback(Some(1), 0, 0, true));
+    let mut w =
+        welcome(vec![url_item(1, "https://example.invalid/v", ME)], playback(Some(1), 0, 0, true));
     w.room = guest.clone();
     h.joined_with_player(w);
     h.event(loaded());

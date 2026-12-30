@@ -119,9 +119,9 @@ room was playing; otherwise it waits for **Play**. Items played to the end get a
 **Repeat all**, **Repeat one** and **Shuffle** are above the playlist.
 
 **Links.** Those to well-known video sites (YouTube, Vimeo, Twitch and a few others) play right
-away. For any other site added by someone else the app asks first, as your player would
-connect to it: **Play**, **Always allow** or **Skip**. Only plain `http` and `https` links are
-opened.
+away. For any other site the app asks first, as your player would connect to it: **Play**,
+**Always allow** or **Skip**. It does not ask about links you added since you started it.
+Only plain `http` and `https` links are opened.
 
 **Your player** pauses, and stays open, when you leave or are removed, when the playlist
 becomes empty, and while the next item is being downloaded. While the server cannot be reached

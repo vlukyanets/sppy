@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use sppy_common::link::{ServerAddress, parse_address};
+use sppy_common::weblink::WebLink;
 use sppy_proto::{
     Action, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId, PlaybackState,
-    ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Welcome,
+    ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Source, Welcome,
 };
 
 use crate::ClientMachine;
@@ -105,6 +106,10 @@ impl ClientMachine {
                 self.request(Action::SetSpeed { speed });
             }
             UiCommand::PlaylistAdd(sources) => {
+                self.own_links.extend(sources.iter().filter_map(|s| match s {
+                    Source::Url { url } => WebLink::parse(url),
+                    Source::File { .. } => None,
+                }));
                 self.request(Action::PlaylistAdd { sources, after: None });
             }
             UiCommand::PlaylistRemove(item_id) => {

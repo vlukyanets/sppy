@@ -42,7 +42,7 @@ pub(crate) enum Step {
     Identifying {
         since_ms: u64,
     },
-    /// Someone else's link to a site I have not trusted.
+    /// A link I did not add here, to a site I have not trusted.
     AskingLink(WebLink),
     /// VobSub pairs must be on disk before the player opens the item.
     FetchingSubtitles,
@@ -477,7 +477,7 @@ impl ClientMachine {
             }
             Source::Url { url } => {
                 if let Some(link) = WebLink::parse(url)
-                    && self.needs_asking(&item, &link)
+                    && self.needs_asking(&link)
                 {
                     self.ask_link(link);
                     return;
@@ -817,10 +817,11 @@ impl ClientMachine {
         }
     }
 
-    /// Someone else's link to a site I have not trusted: ask first, since the player would
-    /// connect to that site (and show it my address).
-    fn needs_asking(&self, item: &Item, link: &WebLink) -> bool {
-        Some(item.added_by) != self.conn.me
+    /// A link to a site I have not trusted: ask first, since the player would connect to that
+    /// site (and show it my address). Who added the item does not count, the server could
+    /// name me: only what was added here does.
+    fn needs_asking(&self, link: &WebLink) -> bool {
+        !self.own_links.contains(link)
             && !self.items.allowed_links.contains(link)
             && !is_trusted_site(link.host(), &self.settings.trusted_sites)
     }
@@ -850,7 +851,7 @@ impl ClientMachine {
         let Some(item) = self.conn.item(id) else { return };
         let Source::Url { url } = &item.source else { return self.resolve(id) };
         let link = WebLink::parse(url);
-        if link.as_ref() != Some(asked) || !self.needs_asking(item, asked) {
+        if link.as_ref() != Some(asked) || !self.needs_asking(asked) {
             self.resolve(id);
         }
     }

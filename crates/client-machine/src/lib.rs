@@ -13,10 +13,13 @@ mod report;
 mod status;
 mod sync;
 
+use std::collections::HashSet;
+
 use api::{LocalStatus, Snapshot, UiCommand};
 pub use conn::local_connect_addr;
 use io::{Effect, Input, MachineSettings};
 pub use item::cache_paths;
+use sppy_common::weblink::WebLink;
 
 /// The reason a connection gives when the server's certificate is not the one the invite
 /// link was made for.
@@ -33,6 +36,8 @@ pub struct ClientMachine {
     follow: sync::Follow,
     reports: report::Reports,
     local: LocalStatus,
+    /// Links added here since the app started, on whatever server.
+    own_links: HashSet<WebLink>,
     /// Counts the servers this machine was on: see [`ClientMachine::epoch`].
     epoch: u64,
 }
@@ -50,6 +55,7 @@ impl ClientMachine {
             items: item::Items::default(),
             reports: report::Reports::default(),
             local,
+            own_links: HashSet::new(),
             epoch: 0,
         }
     }

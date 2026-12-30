@@ -14,7 +14,7 @@ pub enum Resolved {
     Local { path: PathBuf, subtitles: Vec<MediaSource> },
     /// Not playable yet (waiting for a download).
     Wait,
-    /// Someone else's link to a site not trusted yet: ask before the player connects to it.
+    /// A link to a site not trusted yet: ask before the player connects to it.
     Ask { site: String },
     /// Not decided yet: a local copy may exist, but the item's fingerprint (or the scan of
     /// my folders) is still missing.

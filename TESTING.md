@@ -84,6 +84,8 @@ Run each instance with its own home so they do not share config and cache:
    the room plays on without A. Typing `https://youtube.com\@example.org/v` into the link
    field → a red note and **Add link** is off. Always allow → it plays and the site is listed in
    Settings; ✕ there and Save → asked again next time. A YouTube link plays at once.
+   Restart B's app and join again → the link B added is asked about
+   on B too.
    Cut B's network and add a link → B: "Your player could not open this video". Network
    back, **Try again** → it plays, and the note is gone.
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to

@@ -393,10 +393,27 @@ fn skipping_a_link_fails_it() {
 }
 
 #[test]
-fn my_own_link_plays_without_asking() {
+fn a_link_i_added_plays_without_asking() {
+    let url = "https://video.test/watch?v=1";
     let mut h = preload();
-    let effects = playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", ME)]);
+    h.joined_with_player(empty_welcome());
+    h.ui(UiCommand::PlaylistAdd(vec![Source::Url { url: url.into() }]));
+    h.msg(ServerMsg::Playlist { items: vec![url_item(1, url, ME)] });
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 0, 0, false)));
+    assert_eq!(loads(&effects), [(MediaSource::Link(url.into()), vec![])]);
+    // As a newcomer after the server forgot me: it is still the link I chose.
+    h.ui(UiCommand::Disconnect);
+    let effects = playing(&mut h, vec![url_item(1, url, OTHER)]);
     assert_eq!(loads(&effects).len(), 1);
+}
+
+/// Who added an item is the server's word only.
+#[test]
+fn a_link_the_server_calls_mine_asks_first() {
+    let mut h = preload();
+    let effects = playing(&mut h, vec![url_item(1, "http://192.168.1.1/admin", ME)]);
+    assert_eq!(loads(&effects), []);
+    assert!(h.snap().link_question.is_some());
 }
 
 #[test]
