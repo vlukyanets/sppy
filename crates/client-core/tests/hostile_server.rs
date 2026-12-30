@@ -27,6 +27,20 @@ struct Fake {
     pings: Arc<AtomicUsize>,
     /// The server time its Pongs give.
     pong_ms: Arc<AtomicU64>,
+    /// Answers media with headers and then nothing, forever.
+    stall: bool,
+    /// How often such an answer was asked for, and how many are still being read.
+    asked: Arc<AtomicUsize>,
+    open: Arc<AtomicUsize>,
+}
+
+/// Counts an answer as being read until it is dropped.
+struct Reading(Arc<AtomicUsize>);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 async fn session(mut ws: WebSocket, fake: Fake) {
@@ -36,6 +50,10 @@ async fn session(mut ws: WebSocket, fake: Fake) {
         return;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
+    // The script is about what is being read then.
+    while fake.stall && fake.asked.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     for m in fake.script.iter() {
         if ws.send(m.clone()).await.is_err() {
             return;
@@ -69,8 +87,11 @@ async fn start_fake_with(welcome: ServerMsg, script: Vec<Message>, stall: bool) 
         connections: Default::default(),
         pings: Default::default(),
         pong_ms: Arc::new(AtomicU64::new(1_000_000)),
+        stall,
+        asked: Default::default(),
+        open: Default::default(),
     };
-    let f = fake.clone();
+    let (f, media) = (fake.clone(), fake.clone());
     let app = axum::Router::new()
         .route(
             "/ws",
@@ -79,13 +100,20 @@ async fn start_fake_with(welcome: ServerMsg, script: Vec<Message>, stall: bool) 
                 async move { up.on_upgrade(move |ws| session(ws, f)) }
             }),
         )
-        .fallback(move || async move {
-            use axum::response::IntoResponse;
-            if stall {
-                let never = futures_util::stream::pending::<Result<Vec<u8>, std::io::Error>>();
+        .fallback(move || {
+            let fake = media.clone();
+            async move {
+                use axum::response::IntoResponse;
+                use futures_util::StreamExt;
+                if !fake.stall {
+                    return "attacker-controlled bytes".into_response();
+                }
+                fake.asked.fetch_add(1, Ordering::SeqCst);
+                fake.open.fetch_add(1, Ordering::SeqCst);
+                let reading = Reading(fake.open.clone());
+                let never = futures_util::stream::pending::<Result<Vec<u8>, std::io::Error>>()
+                    .inspect(move |_| _ = &reading);
                 axum::body::Body::from_stream(never).into_response()
-            } else {
-                "attacker-controlled bytes".into_response()
             }
         });
     let (addr, pin) = support::serve_tls(app).await;
@@ -377,6 +405,44 @@ async fn a_subtitle_that_never_comes_does_not_freeze_the_client() {
     eventually("pinging", 10, || fake.pings.load(Ordering::SeqCst) > pings).await;
     handle.commands.send(UiCommand::SetMode(DeliveryMode::Preload)).unwrap();
     eventually("commands still work", 5, || snap(&handle).local.mode == DeliveryMode::Preload)
+        .await;
+}
+
+/// Each may fill the cache's limit: a server that goes from item to item does not get the
+/// client to fetch the subtitles of all of them at once.
+#[tokio::test]
+async fn the_subtitles_of_an_item_left_are_not_fetched_on() {
+    let movie = |id, file_id| Item {
+        fingerprint: None,
+        duration_ms: Some(60_000),
+        added_by: ParticipantId(1),
+        ..item(id, file_id, "idx")
+    };
+    let welcome = ServerMsg::Welcome(Welcome {
+        participant_id: ParticipantId(1),
+        session_token: "s".into(),
+        room: room(),
+        playlist: vec![movie(1, "0123456789abcdef"), movie(2, "fedcba9876543210")],
+        playback: playback(Some(1), 0, 1_000_000, 1.0),
+        chat_history: vec![],
+        motd: None,
+    });
+    let next = ServerMsg::Playback(playback(Some(2), 0, 1_000_000, 1.0));
+    let (address, fake) = start_fake_with(welcome, vec![Message::text(encode(&next))], true).await;
+    let cache = tempfile::tempdir().unwrap();
+    let config = ClientConfig {
+        nickname: "me".into(),
+        mode: DeliveryMode::Stream,
+        cache_dir: Some(cache.path().to_owned()),
+        ..Default::default()
+    };
+    let handle = spawn_client(config, FakeLauncher::new(FakeConfig::default()));
+    handle.commands.send(UiCommand::Connect { address, nickname: "me".into() }).unwrap();
+    eventually("the next item's subtitles asked for", 10, || {
+        fake.asked.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    eventually("those of the one before given up", 10, || fake.open.load(Ordering::SeqCst) == 1)
         .await;
 }
 

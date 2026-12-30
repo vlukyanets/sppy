@@ -209,6 +209,8 @@ pub enum Effect {
         files: Vec<(String, PathBuf)>,
         epoch: u64,
     },
+    /// Nobody waits for what `FetchSubtitles` fetches any more.
+    CancelSubtitles,
     Fingerprint {
         item_id: ItemId,
         path: PathBuf,

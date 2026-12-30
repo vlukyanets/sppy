@@ -871,3 +871,22 @@ fn switching_to_stream_does_not_wait_for_the_fingerprint_again() {
     let effects = h.ui(UiCommand::SetMode(DeliveryMode::Stream));
     assert!(effects.iter().any(|e| matches!(e, Effect::Locate { .. })), "{effects:?}");
 }
+
+/// Nobody waits for them any more, and they may be endless.
+#[test]
+fn fetching_subtitles_stops_when_their_item_is_left() {
+    let with_vobsub = || Item {
+        subtitles: vec![Subtitle { index: 0, label: None, ext: "idx".into() }],
+        ..file_item(1, Some(fp(1)))
+    };
+    let stopped = |effects: &[Effect]| effects.contains(&Effect::CancelSubtitles);
+    let mut h = streaming();
+    playing(&mut h, vec![with_vobsub(), file_item(2, Some(fp(2)))]);
+    assert!(!stopped(&found(&mut h, 1, Located::default())));
+    assert!(stopped(&h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)))));
+    // Those that are there already are not fetched.
+    let mut h = streaming();
+    playing(&mut h, vec![with_vobsub(), file_item(2, Some(fp(2)))]);
+    found(&mut h, 1, Located { subtitles_present: vec![true], ..Located::default() });
+    assert!(!stopped(&h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)))));
+}

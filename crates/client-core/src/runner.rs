@@ -10,6 +10,7 @@ use sppy_client_machine::ClientMachine;
 use sppy_client_machine::io::{ConnInput, DownloadInput, Effect, Input, PlayerInput, Purpose};
 use sppy_player::{PlayerError, PlayerLauncher, PlayerResult};
 use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::api::{Snapshot, UiCommand, UiEvent};
@@ -46,6 +47,8 @@ pub(crate) struct Runner<L: PlayerLauncher> {
     cache: Arc<MediaCache>,
     cache_limit_bytes: u64,
     http: reqwest::Client,
+    /// Fetches the VobSub pairs of the current item.
+    subtitles: Option<AbortHandle>,
     index: IndexTask,
     lookups: Lookups,
     /// What the tasks this runner started found.
@@ -101,6 +104,7 @@ impl<L: PlayerLauncher> Runner<L> {
             cache: Arc::new(MediaCache::new(cache_dir, cache_limit_bytes)),
             cache_limit_bytes,
             http,
+            subtitles: None,
             index: IndexTask::new(),
             lookups: Lookups::default(),
             results_tx,
@@ -232,6 +236,12 @@ impl<L: PlayerLauncher> Runner<L> {
         self.results_tx.clone()
     }
 
+    fn stop_subtitles(&mut self) {
+        if let Some(fetching) = self.subtitles.take() {
+            fetching.abort();
+        }
+    }
+
     fn report_cache_use(&self) {
         let (cache, back) = (self.cache.clone(), self.give_back());
         tokio::task::spawn_blocking(move || {
@@ -276,6 +286,7 @@ impl<L: PlayerLauncher> Runner<L> {
                 // Dropping the connection says goodbye to the server.
                 self.conn = None;
                 self.relay = None;
+                self.stop_subtitles();
             }
             Effect::LaunchPlayer => {
                 let (launcher, back) = (self.launcher.clone(), self.launched_tx.clone());
@@ -312,13 +323,17 @@ impl<L: PlayerLauncher> Runner<L> {
             Effect::Download { job, priority } => self.downloader.enqueue(job, priority),
             Effect::CancelDownload(file_id) => self.downloader.cancel(&file_id),
             Effect::FetchSubtitles { item_id, files, epoch } => {
+                // Those of the item before may be endless, and take as much of the disk.
+                self.stop_subtitles();
                 let (http, max, back) =
                     (self.http.clone(), self.cache_limit_bytes, self.give_back());
-                tokio::spawn(async move {
+                let fetching = tokio::spawn(async move {
                     crate::download::fetch_subtitles(&http, &files, max).await;
                     let _ = back.send(Input::SubtitlesFetched { item_id, epoch });
                 });
+                self.subtitles = Some(fetching.abort_handle());
             }
+            Effect::CancelSubtitles => self.stop_subtitles(),
             Effect::Fingerprint { item_id, path, epoch } => {
                 let back = self.give_back();
                 tokio::task::spawn_blocking(move || {
