@@ -248,6 +248,16 @@ pub enum Source {
     Url { url: String },
 }
 
+impl Source {
+    /// The library file; `None`: it is a link.
+    pub fn file_id(&self) -> Option<&crate::ids::FileId> {
+        match self {
+            Source::File { file_id } => Some(file_id),
+            Source::Url { .. } => None,
+        }
+    }
+}
+
 /// What a participant's player is doing with the current item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]

@@ -358,7 +358,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                             app.send(UiCommand::SetWatched(item.item_id, !item.watched));
                         }
                     }
-                    if matches!(item.source, Source::File { .. })
+                    if item.source.file_id().is_some()
                         && theme::icon(ui, "My file…", "Play my own copy of this file")
                     {
                         app.pick(ui.ctx(), Pick::Copy(item.item_id));

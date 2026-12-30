@@ -326,10 +326,8 @@ impl Room {
     }
 
     fn file_missing(&self, id: ItemId) -> bool {
-        self.playlist.iter().find(|i| i.item_id == id).is_some_and(|i| match &i.source {
-            Source::File { file_id } => !self.catalog.contains_key(file_id),
-            Source::Url { .. } => false,
-        })
+        let item = self.playlist.iter().find(|i| i.item_id == id);
+        item.and_then(|i| i.source.file_id()).is_some_and(|f| !self.catalog.contains_key(f))
     }
 
     pub(super) fn position_of(&self, id: ItemId) -> Option<usize> {
