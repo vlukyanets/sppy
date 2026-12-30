@@ -2,10 +2,13 @@
 //! server keeps these limits itself; another need not, and a text of megabytes laid out in
 //! every frame would stop the window.
 
+use std::collections::HashSet;
+
 use sppy_common::text::one_line;
 use sppy_proto::{
     ChatMessage, Event, FolderAdding, Item, LibraryNode, MAX_CHAT_CHARS, MAX_NICKNAME_CHARS,
-    PlayerReport, RoomState, ServerMsg, Subtitle, Welcome,
+    NoticeAction, PlaybackState, PlayerReport, RoomState, ServerMsg, Stage, Subtitle, Wait,
+    Welcome,
 };
 
 /// The server's or another player's explanation of a failure.
@@ -14,6 +17,8 @@ const MAX_MESSAGE_CHARS: usize = 300;
 const MAX_NAME_CHARS: usize = 1_000;
 const MAX_PATH_CHARS: usize = 4_096;
 const MAX_MOTD_CHARS: usize = 1_000;
+const MAX_TOKEN_CHARS: usize = 300;
+const MAX_WAITED_FOR: usize = 200;
 
 fn cut(text: &mut String, max: usize) {
     if let Some((end, _)) = text.char_indices().nth(max) {
@@ -51,6 +56,18 @@ fn room(room: &mut RoomState) {
     }
 }
 
+/// Each is named once, and no more than a line can show.
+fn wait(wait: &mut Wait) {
+    let mut seen = HashSet::new();
+    wait.waiting_for.retain(|id| seen.len() < MAX_WAITED_FOR && seen.insert(*id));
+}
+
+fn playback(playback: &mut PlaybackState) {
+    if let Stage::Waiting(w) = &mut playback.stage {
+        wait(w);
+    }
+}
+
 fn subtitles(subtitles: &mut [Subtitle]) {
     subtitles.iter_mut().filter_map(|s| s.label.as_mut()).for_each(name);
 }
@@ -84,6 +101,7 @@ fn motd(text: &str) -> String {
 
 pub(crate) fn welcome(w: &mut Welcome) {
     room(&mut w.room);
+    playback(&mut w.playback);
     w.playlist.iter_mut().for_each(item);
     w.chat_history.iter_mut().for_each(chat);
     w.motd = w.motd.take().map(|m| motd(&m)).filter(|m| !m.is_empty());
@@ -92,6 +110,13 @@ pub(crate) fn welcome(w: &mut Welcome) {
 pub(crate) fn server_msg(msg: &mut ServerMsg) {
     match msg {
         ServerMsg::Room(r) => room(r),
+        ServerMsg::Playback(p) => playback(p),
+        ServerMsg::Event(Event::Notice {
+            action: NoticeAction::WaitStarted { wait: w }, ..
+        }) => {
+            wait(w);
+        }
+        ServerMsg::InviteToken { token } => cut(token, MAX_TOKEN_CHARS),
         ServerMsg::Playlist { items } => items.iter_mut().for_each(item),
         ServerMsg::ItemChanged { item: i } => item(i),
         ServerMsg::Event(Event::Chat(c)) => chat(c),
@@ -109,11 +134,9 @@ pub(crate) fn server_msg(msg: &mut ServerMsg) {
         // No text the window shows; a welcome and a rejection come on ways of their own.
         ServerMsg::Welcome(_)
         | ServerMsg::Reject { .. }
-        | ServerMsg::Playback(_)
         | ServerMsg::ProgressBatch { .. }
         | ServerMsg::Event(Event::Notice { .. })
         | ServerMsg::Denied { .. }
-        | ServerMsg::InviteToken { .. }
         | ServerMsg::Closing { .. }
         | ServerMsg::Pong { .. } => {}
     }

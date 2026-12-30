@@ -124,3 +124,41 @@ fn a_link_that_is_refused_is_not_shown_whole() {
         assert!(text.contains("file:///x") && text.chars().count() < 400);
     }
 }
+
+/// The window and the player name everyone who is waited for.
+#[test]
+fn those_waited_for_are_named_once() {
+    let waiting = || Wait {
+        reason: WaitReason::ItemStart,
+        waiting_for: [ME, OTHER].repeat(500_000),
+        then_play: true,
+    };
+    let mut state = playback(Some(1), 0, 0, true);
+    state.stage = Stage::Waiting(waiting());
+    let named =
+        |h: &Harness| h.snap().playback.and_then(|p| p.wait().cloned()).unwrap().waiting_for;
+    let mut h = Harness::new();
+    h.connected(welcome(vec![file_item(1, None)], state.clone()));
+    assert_eq!(named(&h), [ME, OTHER]);
+    h.msg(ServerMsg::Playback(state));
+    assert_eq!(named(&h), [ME, OTHER]);
+    let action = NoticeAction::WaitStarted { wait: waiting() };
+    let events = emitted(&h.msg(ServerMsg::Event(Event::Notice { actor: None, action })));
+    assert_eq!(events, [UiEvent::Notice("Waiting for me, bob".into())]);
+    // Nor any number of people who are not there.
+    let strangers = Wait { waiting_for: (1..=100_000).map(ParticipantId).collect(), ..waiting() };
+    h.msg(ServerMsg::Playback(PlaybackState {
+        stage: Stage::Waiting(strangers),
+        ..playback(Some(1), 0, 0, true)
+    }));
+    assert!(named(&h).len() <= 200);
+}
+
+/// It is part of the invite link the window shows.
+#[test]
+fn the_invite_token_is_cut() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    h.msg(ServerMsg::InviteToken { token: "x".repeat(4_000_000) });
+    assert!(h.snap().invite_token.is_some_and(|t| t.len() <= 300));
+}
