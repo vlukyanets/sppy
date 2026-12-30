@@ -6,12 +6,17 @@ mod support;
 
 use common::*;
 use sppy_client_core::api::UiCommand;
+use sppy_common::weblink::WebLink;
 use sppy_player::MediaSource;
 use sppy_player::fake::{FakeCmd, FakeConfig};
 use sppy_proto::*;
 use support::*;
 
 const LINK: &str = "https://videos.example.net/a.mp4";
+
+fn link(url: &str) -> WebLink {
+    WebLink::parse(url).unwrap()
+}
 
 fn loaded(p: &Peer, url: &str) -> bool {
     p.launcher
@@ -51,16 +56,16 @@ async fn room_with_a_guest_link(link: &str) -> Room {
 async fn a_link_to_an_unknown_site_waits_for_my_answer() {
     let Room { _dir, server, h, g, item } = room_with_a_guest_link(LINK).await;
     eventually("host asked", 5, || {
-        snap(&h.handle).link_question.is_some_and(|q| {
-            q.item_id == item && q.site == "videos.example.net" && q.added_by == "g"
-        })
+        snap(&h.handle)
+            .link_question
+            .is_some_and(|q| q.item_id == item && q.link.as_str() == LINK && q.added_by == "g")
     })
     .await;
     eventually("whoever added it plays it", 5, || loaded(&g, LINK)).await;
     assert!(!loaded(&h, LINK), "not opened before the answer");
     assert_eq!(my_status(&h), Some(PlayerReport::Loading), "the room waits for the answer");
 
-    h.send(UiCommand::AllowLink(item));
+    h.send(UiCommand::AllowLink(link(LINK)));
     eventually("opened once allowed, question gone", 5, || {
         loaded(&h, LINK) && snap(&h.handle).link_question.is_none()
     })

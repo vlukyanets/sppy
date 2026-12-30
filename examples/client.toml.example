@@ -19,8 +19,8 @@ mode = "stream"
 # Download the next playlist item in advance.
 prefetch_next = true
 
-# Sites whose links others add play without asking (besides the well-known video
-# sites), e.g. ["example.org"]. "Always allow" adds a site here.
+# Sites whose links play without asking (besides the well-known video sites), e.g.
+# ["example.org"]. "Always allow" adds a site here.
 trusted_sites = []
 
 # Downloaded media: where it goes and how much of it to keep, in GB.

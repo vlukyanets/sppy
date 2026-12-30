@@ -9,14 +9,18 @@ mod item;
 pub mod media;
 pub mod notice;
 mod player;
+mod received;
 mod report;
 mod status;
 mod sync;
+
+use std::collections::HashSet;
 
 use api::{LocalStatus, Snapshot, UiCommand};
 pub use conn::local_connect_addr;
 use io::{Effect, Input, MachineSettings};
 pub use item::cache_paths;
+use sppy_common::weblink::WebLink;
 
 /// The reason a connection gives when the server's certificate is not the one the invite
 /// link was made for.
@@ -33,6 +37,8 @@ pub struct ClientMachine {
     follow: sync::Follow,
     reports: report::Reports,
     local: LocalStatus,
+    /// Links added here since the app started, on whatever server.
+    own_links: HashSet<WebLink>,
     /// Counts the servers this machine was on: see [`ClientMachine::epoch`].
     epoch: u64,
 }
@@ -50,6 +56,7 @@ impl ClientMachine {
             items: item::Items::default(),
             reports: report::Reports::default(),
             local,
+            own_links: HashSet::new(),
             epoch: 0,
         }
     }
@@ -149,7 +156,7 @@ impl ClientMachine {
             UiCommand::OpenPlayer => self.open_player(),
             UiCommand::RestartPlayer => self.restart_player(),
             UiCommand::ChooseLocalFile { item_id, path } => self.choose_local_file(item_id, path),
-            UiCommand::AllowLink(id) => self.allow_link(id),
+            UiCommand::AllowLink(link) => self.allow_link(link),
             UiCommand::SkipLink(id) => self.skip_link(id),
             UiCommand::SetTrustedSites(sites) => self.set_trusted_sites(sites),
             UiCommand::ClearCache => self.clear_cache(),

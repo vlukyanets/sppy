@@ -10,6 +10,7 @@ use sppy_client_machine::io::{
     ConnInput, DownloadInput, Effect, Input, LocateRequest, Located, PlayerInput, Priority, Purpose,
 };
 use sppy_client_machine::media::{companion_url, file_url, subtitle_url};
+use sppy_common::weblink::WebLink;
 use sppy_player_types::{MediaSource, PlayerCmd, PlayerEvent};
 use sppy_proto::*;
 use support::*;
@@ -304,6 +305,10 @@ fn a_download_goes_on_when_no_local_copy_turns_up() {
     assert_eq!((cancels(&effects), loads(&effects), downloads(&effects)), (vec![], vec![], vec![]));
 }
 
+fn link(url: &str) -> WebLink {
+    WebLink::parse(url).unwrap()
+}
+
 #[test]
 fn a_link_from_someone_else_asks_first() {
     let mut h = preload();
@@ -319,17 +324,50 @@ fn a_link_from_someone_else_asks_first() {
         h.snap().link_question,
         Some(LinkQuestion {
             item_id: ItemId(1),
-            site: "video.test".into(),
+            link: link("https://video.test/watch?v=1"),
             added_by: "bob".into()
         })
     );
 }
 
+/// They send yt-dlp on to the address in the link, here one in my home network: the first by
+/// what the page is for, the second as yt-dlp takes it for a link to ign.com.
+#[test]
+fn a_known_sites_link_that_leads_elsewhere_asks_first() {
+    for url in [
+        "https://consent.youtube.com/m?continue=http%3A%2F%2F192.168.1.1%2Fadmin",
+        "https://www.twitch.tv/a/b/c?a.ign.com/en/videos/1/video/&url=http%3A%2F%2F192.168.1.1%2Fa",
+    ] {
+        let mut h = preload();
+        let effects = playing(&mut h, vec![url_item(1, url, OTHER)]);
+        assert_eq!(loads(&effects), []);
+        assert_eq!(h.snap().link_question.map(|q| q.link), Some(link(url)));
+    }
+}
+
+#[test]
+fn a_video_of_a_known_site_plays_without_asking() {
+    for url in [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL-x_1&index=2&t=1m30s",
+        "https://youtu.be/dQw4w9WgXcQ?si=a-b_c&t=10",
+        "https://vimeo.com/123456789/abcdef0123",
+        "https://www.twitch.tv/videos/123456?t=0h1m2s",
+        "https://www.dailymotion.com/video/x8abcde",
+        "https://www.bilibili.com/video/BV1xx411c7mD?p=2",
+        "https://soundcloud.com/some-one/a-track_1?utm_source=clipboard&utm_medium=text",
+    ] {
+        let mut h = preload();
+        let effects = playing(&mut h, vec![url_item(1, url, OTHER)]);
+        assert_eq!(loads(&effects), [(MediaSource::Link(url.into()), vec![])]);
+    }
+}
+
 #[test]
 fn a_yes_loads_the_asked_link() {
-    for yes in
-        [UiCommand::AllowLink(ItemId(1)), UiCommand::SetTrustedSites(vec!["video.test".into()])]
-    {
+    for yes in [
+        UiCommand::AllowLink(link("https://video.test/watch?v=1")),
+        UiCommand::SetTrustedSites(vec!["video.test".into()]),
+    ] {
         let mut h = preload();
         playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", OTHER)]);
         let effects = h.ui(yes);
@@ -338,6 +376,29 @@ fn a_yes_loads_the_asked_link() {
             [(MediaSource::Link("https://video.test/watch?v=1".into()), vec![])]
         );
         assert_eq!(h.snap().link_question, None);
+    }
+}
+
+/// The server is not to be trusted with the answer: it may put another link in the item's
+/// place before the yes comes.
+#[test]
+fn a_yes_is_about_the_link_that_was_asked_about() {
+    let (nice, home) = ("https://video.test/1", "http://192.168.1.1/admin");
+    for swapped in [
+        ServerMsg::Playlist { items: vec![url_item(1, home, OTHER)] },
+        ServerMsg::ItemChanged { item: url_item(1, home, OTHER) },
+    ] {
+        for yes in [
+            UiCommand::AllowLink(link(nice)),
+            UiCommand::SetTrustedSites(vec!["video.test".into()]),
+        ] {
+            let mut h = preload();
+            playing(&mut h, vec![url_item(1, nice, OTHER)]);
+            let mut effects = h.msg(swapped.clone());
+            effects.extend(h.ui(yes));
+            assert_eq!(loads(&effects), []);
+            assert_eq!(h.snap().link_question.map(|q| q.link), Some(link(home)), "asked anew");
+        }
     }
 }
 
@@ -354,10 +415,27 @@ fn skipping_a_link_fails_it() {
 }
 
 #[test]
-fn my_own_link_plays_without_asking() {
+fn a_link_i_added_plays_without_asking() {
+    let url = "https://video.test/watch?v=1";
     let mut h = preload();
-    let effects = playing(&mut h, vec![url_item(1, "https://video.test/watch?v=1", ME)]);
+    h.joined_with_player(empty_welcome());
+    h.ui(UiCommand::PlaylistAdd(vec![Source::Url { url: url.into() }]));
+    h.msg(ServerMsg::Playlist { items: vec![url_item(1, url, ME)] });
+    let effects = h.msg(ServerMsg::Playback(playback(Some(1), 0, 0, false)));
+    assert_eq!(loads(&effects), [(MediaSource::Link(url.into()), vec![])]);
+    // As a newcomer after the server forgot me: it is still the link I chose.
+    h.ui(UiCommand::Disconnect);
+    let effects = playing(&mut h, vec![url_item(1, url, OTHER)]);
     assert_eq!(loads(&effects).len(), 1);
+}
+
+/// Who added an item is the server's word only.
+#[test]
+fn a_link_the_server_calls_mine_asks_first() {
+    let mut h = preload();
+    let effects = playing(&mut h, vec![url_item(1, "http://192.168.1.1/admin", ME)]);
+    assert_eq!(loads(&effects), []);
+    assert!(h.snap().link_question.is_some());
 }
 
 #[test]
@@ -645,7 +723,7 @@ fn a_stream_that_breaks_right_after_the_connection_is_back_is_opened_again_once(
     assert_eq!(loads(&found(&mut h, 1, Located::default())).len(), 1);
     let effects = h.later(1_500).event(failure());
     assert_eq!(locates(&effects), []);
-    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: FAILED.into() }]);
+    assert_eq!(statuses(&effects), [could_not_open()]);
 }
 
 /// Nothing else would open it again: not the room, nor a click on it in the playlist.
@@ -730,7 +808,7 @@ fn nothing_is_resolved_before_the_relay_is_up() {
 fn disconnect_forgets_chosen_files_and_allowed_links() {
     let mut h = preload();
     playing(&mut h, vec![url_item(1, "https://video.test/1", OTHER), file_item(2, Some(fp(2)))]);
-    h.ui(UiCommand::AllowLink(ItemId(1)));
+    h.ui(UiCommand::AllowLink(link("https://video.test/1")));
     h.ui(UiCommand::ChooseLocalFile { item_id: ItemId(2), path: "/home/a.mkv".into() });
     h.input(Input::Fingerprinted {
         item_id: ItemId(2),

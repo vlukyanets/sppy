@@ -6,33 +6,65 @@
 /// The longest link taken: real video links are far shorter.
 pub const MAX_LINK_CHARS: usize = 4096;
 
-/// `input` as an http(s) link everyone reads the same way, normalized (`url` crate's
-/// serialization: lowercased host, punycode, no default port), or `None`: another scheme,
-/// no host, a user name or password, a backslash, whitespace or control characters
-/// inside, or too long.
-pub fn web_link(input: &str) -> Option<String> {
-    let text = input.trim();
-    if text.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
-        return None;
-    }
-    let url = url::Url::parse(text).ok()?;
-    let plain = matches!(url.scheme(), "http" | "https")
-        && url.host_str().is_some_and(|h| !h.is_empty())
-        && url.username().is_empty()
-        && url.password().is_none();
-    let link = url.as_str();
-    (plain && link.chars().count() <= MAX_LINK_CHARS).then(|| link.to_owned())
+/// A link that was checked, in its normalized form (`url` crate's serialization: lowercased
+/// host, punycode, no default port): everyone reads it the same way.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WebLink {
+    url: String,
+    host: String,
 }
 
-/// The host a link leads to, lowercase without a trailing dot (`www.youtube.com`).
-pub fn link_host(link: &str) -> Option<String> {
-    let url = url::Url::parse(&web_link(link)?).ok()?;
-    Some(url.host_str()?.trim_end_matches('.').to_ascii_lowercase()).filter(|h| !h.is_empty())
+impl WebLink {
+    /// `None`: another scheme than http(s), no host, a user name or password, a backslash,
+    /// whitespace or control characters inside, or too long.
+    pub fn parse(input: &str) -> Option<WebLink> {
+        let text = input.trim();
+        if text.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+            return None;
+        }
+        let url = url::Url::parse(text).ok()?;
+        let plain = matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none();
+        let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+        let url = String::from(url);
+        (plain && !host.is_empty() && url.chars().count() <= MAX_LINK_CHARS)
+            .then_some(WebLink { url, host })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.url
+    }
+
+    /// Its port, path, query and fragment.
+    pub fn after_host(&self) -> &str {
+        let start = self.url.find("://").map_or(0, |i| i + 3) + self.host.len();
+        self.url.get(start..).unwrap_or_default()
+    }
+
+    /// The site it leads to, lowercase without a trailing dot (`www.youtube.com`).
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+}
+
+impl From<WebLink> for String {
+    fn from(link: WebLink) -> String {
+        link.url
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn web_link(input: &str) -> Option<String> {
+        WebLink::parse(input).map(String::from)
+    }
+
+    fn link_host(input: &str) -> Option<String> {
+        WebLink::parse(input).map(|l| l.host().to_owned())
+    }
 
     #[test]
     fn plain_links_are_taken_in_their_normal_form() {
@@ -71,12 +103,26 @@ mod tests {
             "file:///etc/passwd",
             "edl://a",
             "https://",
+            "https://./v",
             "av://lavfi:testsrc",
             "javascript:alert(1)",
         ] {
             assert_eq!(web_link(bad), None, "{bad:?}");
         }
         assert_eq!(web_link(&format!("https://example.org/{}", "a".repeat(MAX_LINK_CHARS))), None);
+    }
+
+    #[test]
+    fn what_comes_after_the_host() {
+        for (url, rest) in [
+            ("https://example.org", "/"),
+            ("http://example.org:8080/a?b#c", ":8080/a?b#c"),
+            ("https://[2001:db8::1]/v", "/v"),
+            // The host is told without its dot.
+            ("https://example.org./v", "./v"),
+        ] {
+            assert_eq!(WebLink::parse(url).unwrap().after_host(), rest, "{url}");
+        }
     }
 
     #[test]

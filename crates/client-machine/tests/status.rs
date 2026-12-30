@@ -170,7 +170,8 @@ fn given_control_the_title_is_reported() {
     let mut guest = room();
     guest.control_mode = ControlMode::Selected;
     guest.participants[0].can_control = false;
-    let mut w = welcome(vec![url_item(1, "https://x.org/v", ME)], playback(Some(1), 0, 0, true));
+    let mut w =
+        welcome(vec![url_item(1, "https://example.invalid/v", ME)], playback(Some(1), 0, 0, true));
     w.room = guest.clone();
     h.joined_with_player(w);
     h.event(loaded());
@@ -228,7 +229,7 @@ fn a_load_failure_fails_the_item() {
         emitted(&effects),
         [UiEvent::Error("The player could not open the media: 404".into())]
     );
-    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: "404".into() }]);
+    assert_eq!(statuses(&effects), [could_not_open()]);
 }
 
 #[test]
@@ -519,7 +520,7 @@ fn a_refused_load_is_told() {
     effects.extend(h.later(4_000).input(Input::Tick));
     assert_eq!(statuses(&effects), []);
     let effects = h.later(2_000).input(Input::Tick);
-    assert_eq!(statuses(&effects), [PlayerReport::Failed { message: "no".into() }]);
+    assert_eq!(statuses(&effects), [could_not_open()]);
     assert!(matches!(&emitted(&effects)[..], [UiEvent::Error(e)] if e.contains("no")));
 }
 

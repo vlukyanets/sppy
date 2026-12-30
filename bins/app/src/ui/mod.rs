@@ -14,7 +14,7 @@ pub mod theme;
 pub mod updates;
 
 use egui::Color32;
-use sppy_client_core::api::{Snapshot, UiCommand};
+use sppy_client_core::api::{LinkQuestion, Snapshot, UiCommand};
 use sppy_client_core::notice::waiting_line;
 
 use crate::app::SppyApp;
@@ -121,25 +121,9 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
     if let Some(q) = &snap.link_question {
         theme::callout(ui, YELLOW, |ui| {
-            ui.label(format!(
-                "{} added a link to {}. Your player will connect to that site.",
-                q.added_by, q.site
-            ));
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(theme::primary("Play")).on_hover_text("Open this link once").clicked() {
-                    app.send(UiCommand::AllowLink(q.item_id));
-                }
-                if ui
-                    .button(format!("Always allow {}", q.site))
-                    .on_hover_text("Open links to this site without asking (Settings)")
-                    .clicked()
-                {
-                    app.trust_site(&q.site);
-                }
-                if ui.button("Skip").on_hover_text("The room goes on without you").clicked() {
-                    app.send(UiCommand::SkipLink(q.item_id));
-                }
-            });
+            // An id for each link: should the server put another one in its place, a click
+            // that began on this one is not for that.
+            ui.push_id(q.link.as_str(), |ui| link_question(app, ui, q));
         });
     }
     if let (Some(room), Some(wait)) = (&snap.room, snap.playback.as_ref().and_then(|p| p.wait())) {
@@ -208,6 +192,34 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             });
         });
     }
+}
+
+fn link_question(app: &mut SppyApp, ui: &mut egui::Ui, q: &LinkQuestion) {
+    let host = q.link.host();
+    ui.label(format!(
+        "{} added a link to {host}. Your player will connect to that site.",
+        q.added_by
+    ));
+    // On one line: the buttons must stay in view in a small window.
+    let link = egui::RichText::new(q.link.as_str()).small().color(theme::MUTED);
+    ui.add(egui::Label::new(link).truncate());
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(theme::primary("Play")).on_hover_text("Open this link once").clicked() {
+            app.send(UiCommand::AllowLink(q.link.clone()));
+        }
+        // Its videos play anyway: this link is asked about because it may lead elsewhere.
+        if !sppy_client_core::media::is_known_site(host)
+            && ui
+                .button(format!("Always allow {host}"))
+                .on_hover_text("Open links to this site without asking (Settings)")
+                .clicked()
+        {
+            app.trust_site(host);
+        }
+        if ui.button("Skip").on_hover_text("The room goes on without you").clicked() {
+            app.send(UiCommand::SkipLink(q.item_id));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -504,5 +516,85 @@ mod status_tests {
         app.harness.get_by_label("Connect").click();
         app.harness.run();
         assert!(app.harness.query_by_label("The media is gone").is_none());
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use egui_kittest::kittest::Queryable;
+    use sppy_client_core::api::{LinkQuestion, Snapshot, UiCommand};
+    use sppy_common::weblink::WebLink;
+    use sppy_proto::ItemId;
+
+    use crate::testing;
+
+    fn link(url: &str) -> WebLink {
+        WebLink::parse(url).unwrap()
+    }
+
+    fn asked(url: &str) -> Snapshot {
+        let question = LinkQuestion { item_id: ItemId(1), link: link(url), added_by: "bob".into() };
+        Snapshot { link_question: Some(question), ..testing::in_room(1, "bob") }
+    }
+
+    #[test]
+    fn the_question_shows_the_link_it_is_about() {
+        let mut app = testing::app(testing::config());
+        app.show(asked("http://192.168.1.1/reboot?now=1"));
+        app.harness.get_by_label("http://192.168.1.1/reboot?now=1");
+    }
+
+    /// The banners scroll in a small window: the last button must not be below what is shown.
+    #[test]
+    fn a_long_link_can_be_skipped_in_a_small_window() {
+        let mut app = testing::app(testing::config());
+        app.harness.set_size(egui::vec2(640.0, 420.0));
+        app.show(asked(&format!("https://nice.example/{}/end", "a".repeat(4000))));
+        let shown = app.harness.get_by_label_contains("https://nice.example/aaa");
+        assert!(shown.rect().right() <= 640.0, "{:?}", shown.rect());
+        app.sent();
+        app.harness.get_by_label("Skip").click();
+        app.harness.run();
+        assert_eq!(app.sent(), [UiCommand::SkipLink(ItemId(1))]);
+    }
+
+    /// The server puts another link in its place between the press and the release.
+    #[test]
+    fn a_click_is_for_the_link_it_was_pressed_on() {
+        for label in ["Play", "Always allow nice.example"] {
+            let mut app = testing::app(testing::config());
+            app.show(asked("https://nice.example/film"));
+            let pos = app.harness.get_by_label(label).rect().center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            app.harness.event(egui::Event::PointerMoved(pos));
+            app.harness.event(button(true));
+            app.harness.step();
+            app.ends.state.send(asked("https://evil.example/film")).unwrap();
+            app.harness.step();
+            app.harness.step();
+            app.harness.event(button(false));
+            app.harness.run();
+            let sent = app.sent();
+            assert!(
+                !sent
+                    .iter()
+                    .any(|c| matches!(c, UiCommand::AllowLink(_) | UiCommand::SetTrustedSites(_))),
+                "{sent:?}"
+            );
+        }
+    }
+
+    /// It would open every link there, also one that leads elsewhere.
+    #[test]
+    fn a_known_site_is_not_offered_to_be_trusted() {
+        let mut app = testing::app(testing::config());
+        app.show(asked("https://www.twitch.tv/a?b.example/c"));
+        app.harness.get_by_label("Skip");
+        assert!(app.harness.query_by_label_contains("Always allow").is_none());
     }
 }

@@ -320,7 +320,11 @@ async fn positions_and_times_past_any_film_do_not_break_the_client() {
         let (address, fake) = start_fake(welcome, vec![]).await;
         fake.pong_ms.store(pong_ms, Ordering::SeqCst);
         let launcher = FakeLauncher::new(FakeConfig::default());
-        let config = ClientConfig { nickname: "me".into(), ..Default::default() };
+        let config = ClientConfig {
+            nickname: "me".into(),
+            trusted_sites: vec!["example.org".into()],
+            ..Default::default()
+        };
         let handle = spawn_client(config, launcher.clone());
         handle.commands.send(UiCommand::Connect { address, nickname: "me".into() }).unwrap();
         eventually("the link is open", 5, || {

@@ -1,7 +1,9 @@
 //! What is playing (title and transport) and the playlist.
 
 use sppy_client_core::api::{Snapshot, UiCommand};
+use sppy_client_core::media::normalize_url;
 use sppy_client_core::notice::fmt_time;
+use sppy_common::weblink::WebLink;
 use sppy_proto::{ItemId, Repeat, RoomState, Source};
 
 use super::theme;
@@ -194,8 +196,7 @@ fn undo_jump(ui: &mut egui::Ui, snap: &Snapshot) -> bool {
 /// Something typed into the link field that will not be taken (empty is not refused).
 fn link_refused(typed: &str) -> bool {
     let typed = typed.trim();
-    !typed.is_empty()
-        && sppy_common::weblink::web_link(&sppy_client_core::media::normalize_url(typed)).is_none()
+    !typed.is_empty() && WebLink::parse(&normalize_url(typed)).is_none()
 }
 
 fn repeat_text(r: Repeat) -> &'static str {
@@ -414,14 +415,13 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 edit.request_focus();
             }
             let typed = app.ui.url.trim().to_owned();
-            let link =
-                sppy_common::weblink::web_link(&sppy_client_core::media::normalize_url(&typed));
+            let link = WebLink::parse(&normalize_url(&typed));
             let ok = can_now && link.is_some();
             let clicked = ui.add_enabled(ok, egui::Button::new("Add link")).clicked();
             if (clicked || (enter && ok))
-                && let Some(url) = link
+                && let Some(link) = link
             {
-                app.send(UiCommand::PlaylistAdd(vec![Source::Url { url }]));
+                app.send(UiCommand::PlaylistAdd(vec![Source::Url { url: link.into() }]));
                 app.ui.url.clear();
             }
         });

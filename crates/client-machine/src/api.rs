@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use sppy_common::weblink::WebLink;
 use sppy_proto::{
     ChatMessage, ControlMode, ErrorCode, ItemId, LibraryNode, ParticipantId, PlaybackState,
     ProgressEntry, Right, RoomState, Source,
@@ -98,8 +99,9 @@ pub enum UiCommand {
         path: PathBuf,
     },
     ClearCache,
-    /// Open this item's link (see [`Snapshot::link_question`]).
-    AllowLink(ItemId),
+    /// Open this link (see [`Snapshot::link_question`]). The link, not its item: the server
+    /// can put another one in its place while the question is read.
+    AllowLink(WebLink),
     /// Do not open this item's link; the room goes on without me.
     SkipLink(ItemId),
     /// Sites whose links play without asking (saved by the app).
@@ -114,12 +116,12 @@ pub enum UiCommand {
     UndoSeek,
 }
 
-/// Someone else's link to a site not trusted yet is the current item: open it or not?
+/// A link I did not add, to a site not trusted yet, is the current item: open it or not?
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkQuestion {
     pub item_id: ItemId,
-    /// The site the player would connect to.
-    pub site: String,
+    /// The player would connect to its [`WebLink::host`].
+    pub link: WebLink,
     /// Who added it.
     pub added_by: String,
 }

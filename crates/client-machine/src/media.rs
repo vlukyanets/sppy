@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use sppy_common::text::one_line;
+use sppy_common::weblink::WebLink;
 pub use sppy_player_types::MediaSource;
 use sppy_proto::{Item, Source, Subtitle};
 
@@ -13,7 +15,7 @@ pub enum Resolved {
     Local { path: PathBuf, subtitles: Vec<MediaSource> },
     /// Not playable yet (waiting for a download).
     Wait,
-    /// Someone else's link to a site not trusted yet: ask before the player connects to it.
+    /// A link to a site not trusted yet: ask before the player connects to it.
     Ask { site: String },
     /// Not decided yet: a local copy may exist, but the item's fingerprint (or the scan of
     /// my folders) is still missing.
@@ -22,40 +24,55 @@ pub enum Resolved {
     Rejected { reason: String },
 }
 
-/// Whether a playlist URL may be opened by the player: only plain http and https links
-/// ([`sppy_common::weblink::web_link`]). Other schemes (local paths, `edl://`, `av://`,
-/// `file://`, …) would let any controller make everyone's player open arbitrary local
-/// resources; links read differently by the player could open sites nobody was asked about.
-pub fn is_allowed_url(url: &str) -> bool {
-    sppy_common::weblink::web_link(url).is_some()
-}
-
-/// Video sites whose links play without asking (with their subdomains).
+/// Hosts of video sites whose links play without asking, if [`is_plain`]. Each is named,
+/// their other subdomains are not covered: yt-dlp follows some of those
+/// (`consent.youtube.com`, `w.soundcloud.com`) to any address the link names, also one in the
+/// home network.
 pub const KNOWN_VIDEO_SITES: &[&str] = &[
     "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
     "youtu.be",
     "vimeo.com",
+    "www.vimeo.com",
+    "player.vimeo.com",
     "twitch.tv",
+    "www.twitch.tv",
+    "m.twitch.tv",
+    "clips.twitch.tv",
     "dailymotion.com",
+    "www.dailymotion.com",
     "bilibili.com",
+    "www.bilibili.com",
+    "m.bilibili.com",
     "soundcloud.com",
+    "www.soundcloud.com",
+    "m.soundcloud.com",
 ];
 
-/// The site a link leads to (lowercase host), as the player will see it.
-pub fn link_site(url: &str) -> Option<String> {
-    sppy_common::weblink::link_host(url)
+/// Whether nothing after the host of `link` can name another site. yt-dlp has extractors that
+/// look for their own site's name anywhere in a link, and then follow an address in it:
+/// `https://www.twitch.tv/x?a.ign.com/…&url=…` leads to that address, not to Twitch. A name
+/// has a dot, an address a dot or a colon, and either can be written with `%`.
+fn is_plain(link: &WebLink) -> bool {
+    !link.after_host().contains(['.', ':', '%'])
 }
 
-/// Whether links to `site` play without asking: a known video site, one the user trusts,
-/// or a subdomain of either.
-pub fn is_trusted_site(site: &str, trusted: &[String]) -> bool {
-    let site = site.to_ascii_lowercase();
-    let covers = |domain: &str| {
+pub fn is_known_site(host: &str) -> bool {
+    KNOWN_VIDEO_SITES.contains(&host)
+}
+
+/// Whether `link` plays without asking: a video of a known site, or anything on one the user
+/// trusts or a subdomain of it.
+pub fn plays_unasked(link: &WebLink, trusted: &[String]) -> bool {
+    let site = link.host();
+    let covers = |domain: &String| {
         let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
         !domain.is_empty()
             && (site == domain || site.strip_suffix(&domain).is_some_and(|sub| sub.ends_with('.')))
     };
-    KNOWN_VIDEO_SITES.iter().any(|d| covers(d)) || trusted.iter().any(|d| covers(d))
+    (is_known_site(site) && is_plain(link)) || trusted.iter().any(covers)
 }
 
 /// What the UI sends for a typed link: `youtube.com/…` becomes `https://youtube.com/…`.
@@ -122,13 +139,15 @@ pub fn stream_source(base: &str, item: &Item) -> Resolved {
                 .map(|s| MediaSource::Url(subtitle_url(base, &file_id.0, s.index)))
                 .collect(),
         },
-        // The player gets the link in the form that was checked.
-        Source::Url { url } => match sppy_common::weblink::web_link(url) {
+        // Other schemes (local paths, `edl://`, `av://`, `file://`, …) would let any
+        // controller make everyone's player open arbitrary local resources. The player gets
+        // the link in the form that was checked.
+        Source::Url { url } => match WebLink::parse(url) {
             Some(link) => {
-                Resolved::Stream { media: MediaSource::Link(link), subtitles: Vec::new() }
+                Resolved::Stream { media: MediaSource::Link(link.into()), subtitles: Vec::new() }
             }
             None => Resolved::Rejected {
-                reason: format!("Only plain http(s) links can be played: {url}"),
+                reason: format!("Only plain http(s) links can be played: {}", one_line(url, 200)),
             },
         },
     }
@@ -200,28 +219,28 @@ mod tests {
     }
 
     #[test]
-    fn link_site_is_the_host_the_player_connects_to() {
-        assert_eq!(
-            link_site("https://www.YouTube.com/watch?v=x").as_deref(),
-            Some("www.youtube.com")
-        );
-        assert_eq!(link_site(" http://example.org:8080/a ").as_deref(), Some("example.org"));
-        // A user name in a link hides the site: such links lead nowhere.
-        assert_eq!(link_site("https://youtube.com@evil.example/v"), None);
-        assert_eq!(link_site("https://203.0.113.5/v").as_deref(), Some("203.0.113.5"));
-        assert_eq!(link_site("https://[2001:db8::1]/v").as_deref(), Some("[2001:db8::1]"));
-        assert_eq!(link_site("not a link"), None);
-    }
-
-    #[test]
-    fn known_and_trusted_sites_with_their_subdomains() {
+    fn known_sites_and_trusted_ones_with_their_subdomains() {
         let trusted = vec!["Example.org".to_owned()];
-        for ok in ["youtube.com", "m.youtube.com", "youtu.be", "example.org", "cdn.example.org"] {
+        let is_trusted_site = |site: &str, trusted: &[String]| {
+            plays_unasked(&WebLink::parse(&format!("https://{site}/v")).unwrap(), trusted)
+        };
+        for ok in [
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "youtu.be",
+            "example.org",
+            "cdn.example.org",
+        ] {
             assert!(is_trusted_site(ok, &trusted), "{ok}");
         }
         for ask in
             ["notyoutube.com", "youtube.com.evil.example", "example.org.evil", "evil.example"]
         {
+            assert!(!is_trusted_site(ask, &trusted), "{ask}");
+        }
+        // Pages there send yt-dlp on to whatever address the link names.
+        for ask in ["consent.youtube.com", "w.soundcloud.com", "player.soundcloud.com"] {
             assert!(!is_trusted_site(ask, &trusted), "{ask}");
         }
         assert!(!is_trusted_site("example.org", &[]));

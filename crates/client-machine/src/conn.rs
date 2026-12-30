@@ -4,15 +4,17 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use sppy_common::link::{ServerAddress, parse_address};
+use sppy_common::weblink::WebLink;
 use sppy_proto::{
     Action, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId, PlaybackState,
-    ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Welcome,
+    ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Source, Welcome,
 };
 
 use crate::ClientMachine;
 use crate::api::{AuthToken, ConnState, DelayHint, ServerFolders, UiCommand, UiEvent};
 use crate::io::{ConnInput, Effect};
 use crate::notice::{denied_text, nickname, osd_worthy, reject_text, render_notice};
+use crate::received;
 
 /// Where the local client should connect to reach a server listening on `listen`
 /// (`0.0.0.0` / `::` are not connectable: use the matching loopback).
@@ -105,6 +107,10 @@ impl ClientMachine {
                 self.request(Action::SetSpeed { speed });
             }
             UiCommand::PlaylistAdd(sources) => {
+                self.own_links.extend(sources.iter().filter_map(|s| match s {
+                    Source::Url { url } => WebLink::parse(url),
+                    Source::File { .. } => None,
+                }));
                 self.request(Action::PlaylistAdd { sources, after: None });
             }
             UiCommand::PlaylistRemove(item_id) => {
@@ -242,7 +248,8 @@ impl ClientMachine {
         }
         match ev {
             ConnInput::Connected { welcome, resumed } => self.on_welcome(welcome, resumed),
-            ConnInput::Message(msg) => {
+            ConnInput::Message(mut msg) => {
+                received::server_msg(&mut msg);
                 self.follow_on_server_heard();
                 self.on_server_msg(msg);
             }
@@ -272,7 +279,8 @@ impl ClientMachine {
         }
     }
 
-    fn on_welcome(&mut self, welcome: Welcome, resumed: bool) {
+    fn on_welcome(&mut self, mut welcome: Welcome, resumed: bool) {
+        received::welcome(&mut welcome);
         self.follow_before_welcome(&welcome.room, resumed);
         let c = &mut self.conn;
         c.state = ConnState::Connected;
@@ -352,6 +360,7 @@ impl ClientMachine {
                     self.conn.playlist.iter_mut().find(|i| i.item_id == item.item_id)
                 {
                     *mine = item;
+                    self.recheck_link();
                     self.maybe_prefetch();
                 }
             }
