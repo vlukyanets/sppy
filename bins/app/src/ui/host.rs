@@ -134,21 +134,9 @@ mod tests {
     /// The margin the harness puts around the UI on every side.
     const HARNESS_MARGIN: f32 = 8.0;
 
-    fn room() -> RoomState {
-        RoomState {
-            room_id: RoomId::main(),
-            participants: vec![],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::CatchUpAlone,
-            ready_check: false,
-            repeat: Repeat::Off,
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        }
-    }
-
     /// The controls in a panel whose content is `width` wide.
     fn controls(width: f32) -> Harness<'static, Vec<UiCommand>> {
-        let room = room();
+        let room = samples::room(vec![]);
         let mut h =
             Harness::builder().with_size([width + 2.0 * HARNESS_MARGIN, 200.0]).build_ui_state(
                 move |ui, sent: &mut Vec<UiCommand>| {

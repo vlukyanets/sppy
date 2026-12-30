@@ -95,19 +95,10 @@ mod tests {
     fn the_message_of_the_day_is_in_the_chat() {
         let mut app = testing::app(testing::config());
         app.harness.state_mut().ui.show_events = false;
-        let room = RoomState {
-            room_id: RoomId::main(),
-            participants: vec![],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::default(),
-            ready_check: false,
-            repeat: Repeat::Off,
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        };
         let snap = Snapshot {
             connection: ConnState::Connected,
             me: Some(ParticipantId(1)),
-            room: Some(room),
+            room: Some(samples::room(vec![])),
             ..Snapshot::default()
         };
         app.ends.state.send(snap).unwrap();

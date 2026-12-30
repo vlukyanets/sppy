@@ -318,33 +318,12 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         use sppy_client_core::api::{ConnState, Snapshot};
         use sppy_proto::*;
-        let me = Participant {
-            id: ParticipantId(1),
-            nickname: "me".into(),
-            is_host: false,
-            can_control: false,
-            waited_for: true,
-            connected: true,
-            status: PlayerReport::Ready,
-            ready: true,
-        };
-        let ann = Participant {
-            id: ParticipantId(2),
-            nickname: "ann".into(),
-            ready: false,
-            ..me.clone()
-        };
-        let closed =
-            Participant { id: ParticipantId(3), status: PlayerReport::Closed, ..ann.clone() };
-        let room = RoomState {
-            room_id: RoomId::main(),
-            participants: vec![me, ann, closed],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::default(),
-            ready_check: true,
-            repeat: Repeat::Off,
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        };
+        let person =
+            |id, nickname, status| Participant { status, ..samples::participant(id, nickname) };
+        let me = Participant { ready: true, ..person(1, "me", PlayerReport::Ready) };
+        let ann = person(2, "ann", PlayerReport::Ready);
+        let closed = person(3, "ann", PlayerReport::Closed);
+        let room = RoomState { ready_check: true, ..samples::room(vec![me, ann, closed]) };
         for (stage, shown) in [
             (Stage::Playing, false),
             (
@@ -419,14 +398,9 @@ mod tests {
         /// `ann` (4), whom its start waits for.
         fn waiting(ann: &str) -> Snapshot {
             let person = |id, nickname: &str, status| Participant {
-                id: ParticipantId(id),
-                nickname: nickname.into(),
                 is_host: id == 1,
-                can_control: false,
-                waited_for: true,
-                connected: true,
                 status,
-                ready: false,
+                ..samples::participant(id, nickname)
             };
             let participants = vec![
                 person(1, "hal", PlayerReport::Loading),
@@ -438,15 +412,7 @@ mod tests {
             Snapshot {
                 connection: ConnState::Connected,
                 me: Some(ParticipantId(2)),
-                room: Some(RoomState {
-                    room_id: RoomId::main(),
-                    participants,
-                    control_mode: ControlMode::Everyone,
-                    lag_policy: LagPolicy::default(),
-                    ready_check: false,
-                    repeat: Repeat::Off,
-                    settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-                }),
+                room: Some(samples::room(participants)),
                 playback: Some(PlaybackState {
                     run: RunId(1),
                     item_id: Some(ItemId(1)),

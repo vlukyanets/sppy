@@ -528,15 +528,7 @@ mod tests {
         use sppy_proto::*;
         for (id, named) in [(RoomId("movies".into()), true), (RoomId::main(), false)] {
             let mut app = testing::app(testing::config());
-            let room = RoomState {
-                room_id: id,
-                participants: vec![],
-                control_mode: ControlMode::Everyone,
-                lag_policy: LagPolicy::default(),
-                ready_check: false,
-                repeat: Repeat::Off,
-                settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-            };
+            let room = RoomState { room_id: id, ..samples::room(vec![]) };
             let snap = Snapshot {
                 connection: ConnState::Connected,
                 room: Some(room),

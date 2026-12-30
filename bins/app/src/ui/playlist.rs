@@ -441,16 +441,7 @@ mod tests {
 
     /// A room with `items` links in its playlist.
     fn room(items: u64, repeat: Repeat) -> (RoomState, usize) {
-        let room = RoomState {
-            room_id: RoomId::main(),
-            participants: vec![],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::default(),
-            ready_check: false,
-            repeat,
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        };
-        (room, items as usize)
+        (RoomState { repeat, ..samples::room(vec![]) }, items as usize)
     }
 
     fn controls((room, items): (RoomState, usize)) -> Harness<'static, Vec<UiCommand>> {
@@ -479,18 +470,8 @@ mod tests {
 
     fn jumped(control: ControlMode) -> Snapshot {
         use sppy_client_core::api::UndoSeek;
-        let me = Participant {
-            id: ParticipantId(2),
-            nickname: "me".into(),
-            is_host: false,
-            can_control: false,
-            waited_for: true,
-            connected: true,
-            status: PlayerReport::Loading,
-            ready: false,
-        };
-        let room =
-            RoomState { participants: vec![me], control_mode: control, ..room(1, Repeat::Off).0 };
+        let me = samples::participant(2, "me");
+        let room = RoomState { control_mode: control, ..samples::room(vec![me]) };
         let playback = PlaybackState {
             run: RunId(1),
             item_id: Some(ItemId(1)),

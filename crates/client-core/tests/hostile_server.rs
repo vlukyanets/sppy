@@ -121,16 +121,7 @@ async fn start_fake_with(welcome: ServerMsg, script: Vec<Message>, stall: bool) 
 }
 
 fn participant(id: u64) -> Participant {
-    Participant {
-        id: ParticipantId(id),
-        nickname: format!("p{id}"),
-        is_host: false,
-        can_control: true,
-        waited_for: true,
-        connected: true,
-        status: PlayerReport::Loading,
-        ready: false,
-    }
+    Participant { can_control: true, ..samples::participant(id, &format!("p{id}")) }
 }
 
 fn item(id: u64, file_id: &str, sub_ext: &str) -> Item {
@@ -148,13 +139,9 @@ fn item(id: u64, file_id: &str, sub_ext: &str) -> Item {
 
 fn room() -> RoomState {
     RoomState {
-        room_id: RoomId::main(),
-        participants: vec![participant(1), participant(1), participant(u64::MAX)],
-        control_mode: ControlMode::Everyone,
-        lag_policy: LagPolicy::default(),
         ready_check: true,
-        repeat: Default::default(),
         settings: RoomSettings { stall_hold_secs: u32::MAX, resume_buffer_secs: u32::MAX },
+        ..samples::room(vec![participant(1), participant(1), participant(u64::MAX)])
     }
 }
 

@@ -11,3 +11,6 @@ sppy-sync.workspace = true
 sppy-common.workspace = true
 sppy-player-types.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+sppy-proto = { workspace = true, features = ["samples"] }
