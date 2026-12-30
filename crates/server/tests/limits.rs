@@ -412,3 +412,54 @@ async fn a_participant_without_a_members_place_makes_way_like_a_newcomer() {
     .await;
     server.shutdown().await;
 }
+
+/// Each change of a large playlist goes to everyone whole, with a notice. A room full of
+/// guests who make all the changes they may at once, and chat, must not have whoever reads
+/// slowly let go: here the host, who reads nothing meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_a_large_playlist_does_not_push_out_a_slow_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(dir.path(), test_config()).await;
+    let host = Auth::Host { token: server.host_token.clone() };
+    let (_host, _) = TestClient::join(server.local_addr, host, "h").await;
+    let mut guests = Vec::new();
+    for name in ["a", "b", "c", "d", "e", "f", "g"] {
+        let guest = Auth::Invite { token: server.invite_token() };
+        guests.push(TestClient::join(server.local_addr, guest, name).await.0.keep_alive());
+    }
+    for part in 0..4 {
+        let link = |n| format!("https://example.org/{part}/{n}/{}", "a".repeat(1950));
+        let sources = (0..64).map(|n| Source::Url { url: link(n) }).collect();
+        guests[0].send(ClientMsg::command(part, Action::PlaylistAdd { sources, after: None }));
+    }
+    guests[0]
+        .recv_until(|m| matches!(m, ServerMsg::Playlist { items } if items.len() == 256))
+        .await;
+    // The first has made four of the changes it may make at once.
+    for (guest, moves) in guests.iter().zip([16, 20, 20, 20, 20, 20, 20]) {
+        for _ in 0..10 {
+            guest.send(ClientMsg::Chat { text: "x".into() });
+        }
+        for n in 1..=moves {
+            let action = Action::PlaylistMove { item_id: ItemId(n), after: None };
+            guest.send(ClientMsg::command(100, action));
+        }
+    }
+    // All are done once two of them have been told of the others'.
+    for guest in &mut guests[..2] {
+        let mut moved = 0;
+        while moved < 136 {
+            match guest.recv().await {
+                ServerMsg::Event(Event::Notice { action, .. }) => {
+                    moved += usize::from(matches!(action, NoticeAction::PlaylistMoved { .. }));
+                }
+                ServerMsg::Room(r) => {
+                    assert!(r.participants.iter().all(|p| p.connected), "the host was let go");
+                }
+                ServerMsg::Denied { code, .. } => panic!("denied: {code:?}"),
+                _ => {}
+            }
+        }
+    }
+    server.shutdown().await;
+}
