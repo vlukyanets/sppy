@@ -7,11 +7,11 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use futures_util::StreamExt;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::AppState;
+use super::serve::Holder;
 use crate::disks::Disks;
 use crate::library::SharedPlaces;
 use crate::places::Place;
@@ -31,21 +31,19 @@ async fn serve(
     companion: bool,
     req: Request,
 ) -> Response {
-    let Some(mut session) = bearer(req.headers()).and_then(|t| state.media.session(t)) else {
+    let Some(session) = bearer(req.headers()).and_then(|t| state.media.session(t)) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if let Some(place) = req.extensions().get::<Place>() {
         place.promote();
     }
+    if let Some(holder) = req.extensions().get::<Holder>() {
+        holder.set(session);
+    }
     let Some((path, places)) = state.media.resolve(file_id, sub, companion) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let sent = send_file(&state.media.disks, path, places, req, OPEN_WAIT).await;
-    sent.map(|body| {
-        // Nothing is ever sent on it: it only closes, once they are out of the room.
-        let gone = async move { while session.changed().await.is_ok() {} };
-        Body::from_stream(body.into_data_stream().take_until(gone))
-    })
+    send_file(&state.media.disks, path, places, req, OPEN_WAIT).await
 }
 
 /// How long a file may take to open: a sleeping disk has long spun up by then. After that the
@@ -116,6 +114,7 @@ pub async fn subtitle_companion(
 
 #[cfg(test)]
 mod tests {
+    use futures_util::StreamExt;
     use sppy_common::config::MediaRoot;
 
     use super::*;

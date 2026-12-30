@@ -12,6 +12,38 @@ use tokio::task::JoinSet;
 
 use crate::tls::Listener;
 
+/// Whose requests a connection carries, as the last of them showed: it ends when they leave
+/// the room. Ending only what is sent to them is not enough, as whoever reads nothing takes
+/// no end of it either, and would keep the connection and the file.
+#[derive(Clone, Default)]
+pub struct Holder(watch::Sender<Option<watch::Receiver<()>>>);
+
+impl Holder {
+    /// `present` closes when the participant is no longer in the room.
+    pub fn set(&self, present: watch::Receiver<()>) {
+        self.0.send_replace(Some(present));
+    }
+
+    /// Returns once the participant has left.
+    async fn left(&self) {
+        let mut holder = self.0.subscribe();
+        loop {
+            let present = holder.borrow_and_update().clone();
+            let left = async {
+                match present {
+                    // Nothing is ever sent on it.
+                    Some(mut present) => while present.changed().await.is_ok() {},
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = left => return,
+                _ = holder.changed() => {}
+            }
+        }
+    }
+}
+
 /// Serve until `stop` fires; then every connection finishes its current request and
 /// closes (WebSockets end with the hub). The caller bounds how long that may take.
 pub async fn serve(
@@ -29,11 +61,14 @@ pub async fn serve(
                 // Handlers may ask where a request comes from (`ConnectInfo`), and promote
                 // the connection once it shows a token (`Place`).
                 let for_requests = place.clone();
+                let holder = Holder::default();
+                let held_by = holder.clone();
                 let service = TowerToHyperService::new(tower::ServiceExt::map_request(
                     app.clone(),
                     move |mut req: axum::http::Request<hyper::body::Incoming>| {
                         req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
                         req.extensions_mut().insert(for_requests.clone());
+                        req.extensions_mut().insert(held_by.clone());
                         req
                     },
                 ));
@@ -48,6 +83,10 @@ pub async fn serve(
                         // A member's connection never has to.
                         () = place.evicted() => {
                             tracing::debug!("connection from {peer} made way for a newer one");
+                            return;
+                        }
+                        () = holder.left() => {
+                            tracing::debug!("connection from {peer} ended: they left the room");
                             return;
                         }
                         () = stopped(&mut stopping) => {

@@ -14,7 +14,7 @@ use crate::library::{Library, SharedPlaces};
 type Who = (usize, ParticipantId);
 
 /// The session tokens accepted on `/media`. A participant's tokens (a comeback brings a new
-/// one) share a sender, dropped with the last of them: whatever is being sent to them ends.
+/// one) share a sender, dropped with the last of them: their connections to `/media` end.
 #[derive(Default)]
 pub struct Sessions(HashMap<String, (Who, watch::Sender<()>)>);
 

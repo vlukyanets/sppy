@@ -249,6 +249,71 @@ async fn a_kick_ends_a_download_under_way() {
     server.shutdown().await;
 }
 
+/// How many times this process has `Stalled.mkv` open: the server runs in it.
+#[cfg(target_os = "linux")]
+fn stalled_films_open() -> usize {
+    let open = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+    open.filter(|e| std::fs::read_link(e.path()).is_ok_and(|p| p.ends_with("Stalled.mkv"))).count()
+}
+
+/// How far this process has read in that file.
+#[cfg(target_os = "linux")]
+fn stalled_film_read() -> Option<u64> {
+    let mut open = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+    let film =
+        open.find(|e| std::fs::read_link(e.path()).is_ok_and(|p| p.ends_with("Stalled.mkv")))?;
+    let info = Path::new("/proc/self/fdinfo").join(film.file_name());
+    let info = std::fs::read_to_string(info).ok()?;
+    info.lines().find_map(|l| l.strip_prefix("pos:")?.trim().parse().ok())
+}
+
+/// Whoever is kicked cannot keep the file and the connection by not reading what was sent.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kick_ends_a_download_nobody_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    let film = std::fs::File::create(media.path().join("Stalled.mkv")).unwrap();
+    film.set_len(200 << 20).unwrap();
+    drop(film);
+    let cfg = ServerConfig {
+        media: vec![MediaRoot { name: "Movies".into(), path: media.path().to_path_buf() }],
+        ..test_config()
+    };
+    let server = start_server(dir.path(), cfg).await;
+    let host = Auth::Host { token: server.host_token.clone() };
+    let (mut host, _) = TestClient::join(server.local_addr, host, "h").await;
+    let guest = Auth::Invite { token: server.invite_token() };
+    let (_guest, w) = TestClient::join(server.local_addr, guest, "g").await;
+    let id = server.file_id(media.path(), Path::new("Stalled.mkv"));
+    let url = format!("https://{}/media/{}", server.local_addr, id.0);
+    let _unread = https().get(&url).bearer_auth(&w.session_token).send().await.unwrap();
+    // Until the server has nowhere left to write: it reads on in the film no more.
+    let mut read = None;
+    let stalled = async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let now = stalled_film_read();
+            if now > Some(0) && now == read {
+                return;
+            }
+            read = now;
+        }
+    };
+    let stalled = tokio::time::timeout(std::time::Duration::from_secs(10), stalled).await;
+    assert!(stalled.is_ok(), "the film is read to its end, or not at all");
+
+    host.send(ClientMsg::command(1, Action::Kick { participant_id: w.participant_id })).await;
+    let closed = async {
+        while stalled_films_open() > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), closed).await;
+    assert!(closed.is_ok(), "the film is still open");
+    server.shutdown().await;
+}
+
 /// A session token changes with each comeback; a download begun with the one before goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_comeback_does_not_end_a_download_under_way() {
