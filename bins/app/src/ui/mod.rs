@@ -46,7 +46,8 @@ pub fn status_line(app: &mut SppyApp, ui: &mut egui::Ui, _snap: &Snapshot) {
                         app.ui.last_error = None;
                     }
                 } else if let Some(e) = app.ui.log.last_notice() {
-                    ui.label(egui::RichText::new(e.display()).small().color(theme::MUTED));
+                    let text = egui::RichText::new(e.display()).small().color(theme::MUTED);
+                    ui.add(egui::Label::new(text).truncate());
                 }
             });
         });
@@ -504,5 +505,21 @@ mod status_tests {
         app.harness.get_by_label("Connect").click();
         app.harness.run();
         assert!(app.harness.query_by_label("The media is gone").is_none());
+    }
+
+    #[test]
+    fn a_long_notice_stays_on_the_status_line() {
+        let mut app = testing::app(testing::config());
+        app.harness.set_size(egui::vec2(640.0, 420.0));
+        app.harness.run();
+        let version = app.harness.get_by_label_contains("protocol v").rect();
+        for text in ["A long film name. ".repeat(20), "First line\n".repeat(6)] {
+            app.ends.events.send(UiEvent::Notice(text.clone())).unwrap();
+            app.harness.run();
+            assert_eq!(app.harness.get_by_label_contains("protocol v").rect(), version);
+            let notice = app.harness.get_by_label_contains(text.lines().next().unwrap()).rect();
+            assert!(notice.left() >= 0.0 && notice.right() <= version.left(), "{notice:?}");
+            assert!(notice.height() < 2.0 * version.height(), "{notice:?}");
+        }
     }
 }
