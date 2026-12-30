@@ -9,6 +9,7 @@ mod item;
 pub mod media;
 pub mod notice;
 mod player;
+mod received;
 mod report;
 mod status;
 mod sync;

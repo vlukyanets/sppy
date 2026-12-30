@@ -14,6 +14,7 @@ use crate::ClientMachine;
 use crate::api::{AuthToken, ConnState, DelayHint, ServerFolders, UiCommand, UiEvent};
 use crate::io::{ConnInput, Effect};
 use crate::notice::{denied_text, nickname, osd_worthy, reject_text, render_notice};
+use crate::received;
 
 /// Where the local client should connect to reach a server listening on `listen`
 /// (`0.0.0.0` / `::` are not connectable: use the matching loopback).
@@ -247,7 +248,8 @@ impl ClientMachine {
         }
         match ev {
             ConnInput::Connected { welcome, resumed } => self.on_welcome(welcome, resumed),
-            ConnInput::Message(msg) => {
+            ConnInput::Message(mut msg) => {
+                received::server_msg(&mut msg);
                 self.follow_on_server_heard();
                 self.on_server_msg(msg);
             }
@@ -277,7 +279,8 @@ impl ClientMachine {
         }
     }
 
-    fn on_welcome(&mut self, welcome: Welcome, resumed: bool) {
+    fn on_welcome(&mut self, mut welcome: Welcome, resumed: bool) {
+        received::welcome(&mut welcome);
         self.follow_before_welcome(&welcome.room, resumed);
         let c = &mut self.conn;
         c.state = ConnState::Connected;

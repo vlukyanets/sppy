@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use sppy_common::text::one_line;
 use sppy_common::weblink::WebLink;
 pub use sppy_player_types::MediaSource;
 use sppy_proto::{Item, Source, Subtitle};
@@ -133,7 +134,7 @@ pub fn stream_source(base: &str, item: &Item) -> Resolved {
                 Resolved::Stream { media: MediaSource::Link(link.into()), subtitles: Vec::new() }
             }
             None => Resolved::Rejected {
-                reason: format!("Only plain http(s) links can be played: {url}"),
+                reason: format!("Only plain http(s) links can be played: {}", one_line(url, 200)),
             },
         },
     }
