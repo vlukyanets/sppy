@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use sppy_common::weblink::WebLink;
 use sppy_player_types::{MediaSource, PlayerCmd};
 use sppy_proto::{Delivery, FileId, Fingerprint, Item, ItemId, Source, Subtitle};
 
@@ -12,8 +13,8 @@ use crate::ClientMachine;
 use crate::api::{DeliveryMode, LinkQuestion, UiEvent};
 use crate::io::{DownloadInput, DownloadJob, Effect, LocateRequest, Located, Priority, Purpose};
 use crate::media::{
-    Resolved, companion_url, file_url, is_allowed_url, is_trusted_site, is_vobsub, link_site,
-    order_subtitles, stream_source, subtitle_url,
+    Resolved, companion_url, file_url, is_trusted_site, is_vobsub, order_subtitles, stream_source,
+    subtitle_url,
 };
 
 /// How long the player may still open an item after the command to failed.
@@ -476,8 +477,8 @@ impl ClientMachine {
                 });
             }
             Source::Url { url } => {
-                if is_allowed_url(url)
-                    && let Some(site) = self.needs_asking(&item)
+                if let Some(link) = WebLink::parse(url)
+                    && let Some(site) = self.needs_asking(&item, &link)
                 {
                     self.ask_link(site);
                     return;
@@ -819,13 +820,12 @@ impl ClientMachine {
 
     /// Someone else's link to a site I have not trusted: ask first, since the player would
     /// connect to that site (and show it my address).
-    fn needs_asking(&self, item: &Item) -> Option<String> {
-        let Source::Url { url } = &item.source else { return None };
+    fn needs_asking(&self, item: &Item, link: &WebLink) -> Option<String> {
         if Some(item.added_by) == self.conn.me || self.items.allowed_links.contains(&item.item_id) {
             return None;
         }
-        let site = link_site(url).unwrap_or_else(|| url.clone());
-        (!is_trusted_site(&site, &self.settings.trusted_sites)).then_some(site)
+        let site = link.host();
+        (!is_trusted_site(site, &self.settings.trusted_sites)).then(|| site.to_owned())
     }
 
     fn ask_link(&mut self, site: String) {
@@ -851,8 +851,9 @@ impl ClientMachine {
             return;
         }
         let id = c.id;
-        if let Some(item) = self.conn.item(id).cloned()
-            && self.needs_asking(&item).is_none()
+        if let Some(item) = self.conn.item(id)
+            && let Source::Url { url } = &item.source
+            && WebLink::parse(url).is_none_or(|link| self.needs_asking(item, &link).is_none())
         {
             self.resolve(id);
         }

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use sppy_common::weblink::WebLink;
 pub use sppy_player_types::MediaSource;
 use sppy_proto::{Item, Source, Subtitle};
 
@@ -22,14 +23,6 @@ pub enum Resolved {
     Rejected { reason: String },
 }
 
-/// Whether a playlist URL may be opened by the player: only plain http and https links
-/// ([`sppy_common::weblink::web_link`]). Other schemes (local paths, `edl://`, `av://`,
-/// `file://`, …) would let any controller make everyone's player open arbitrary local
-/// resources; links read differently by the player could open sites nobody was asked about.
-pub fn is_allowed_url(url: &str) -> bool {
-    sppy_common::weblink::web_link(url).is_some()
-}
-
 /// Video sites whose links play without asking (with their subdomains).
 pub const KNOWN_VIDEO_SITES: &[&str] = &[
     "youtube.com",
@@ -40,11 +33,6 @@ pub const KNOWN_VIDEO_SITES: &[&str] = &[
     "bilibili.com",
     "soundcloud.com",
 ];
-
-/// The site a link leads to (lowercase host), as the player will see it.
-pub fn link_site(url: &str) -> Option<String> {
-    sppy_common::weblink::link_host(url)
-}
 
 /// Whether links to `site` play without asking: a known video site, one the user trusts,
 /// or a subdomain of either.
@@ -122,10 +110,12 @@ pub fn stream_source(base: &str, item: &Item) -> Resolved {
                 .map(|s| MediaSource::Url(subtitle_url(base, &file_id.0, s.index)))
                 .collect(),
         },
-        // The player gets the link in the form that was checked.
-        Source::Url { url } => match sppy_common::weblink::web_link(url) {
+        // Other schemes (local paths, `edl://`, `av://`, `file://`, …) would let any
+        // controller make everyone's player open arbitrary local resources. The player gets
+        // the link in the form that was checked.
+        Source::Url { url } => match WebLink::parse(url) {
             Some(link) => {
-                Resolved::Stream { media: MediaSource::Link(link), subtitles: Vec::new() }
+                Resolved::Stream { media: MediaSource::Link(link.into()), subtitles: Vec::new() }
             }
             None => Resolved::Rejected {
                 reason: format!("Only plain http(s) links can be played: {url}"),
@@ -197,20 +187,6 @@ mod tests {
                 None => assert!(matches!(found, Resolved::Rejected { .. }), "{link:?}: {found:?}"),
             }
         }
-    }
-
-    #[test]
-    fn link_site_is_the_host_the_player_connects_to() {
-        assert_eq!(
-            link_site("https://www.YouTube.com/watch?v=x").as_deref(),
-            Some("www.youtube.com")
-        );
-        assert_eq!(link_site(" http://example.org:8080/a ").as_deref(), Some("example.org"));
-        // A user name in a link hides the site: such links lead nowhere.
-        assert_eq!(link_site("https://youtube.com@evil.example/v"), None);
-        assert_eq!(link_site("https://203.0.113.5/v").as_deref(), Some("203.0.113.5"));
-        assert_eq!(link_site("https://[2001:db8::1]/v").as_deref(), Some("[2001:db8::1]"));
-        assert_eq!(link_site("not a link"), None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Playlist editing, item changes and the library catalog (spec §4.5).
 
+use sppy_common::weblink::WebLink;
 use sppy_proto::{
     ErrorCode, FileId, Fingerprint, Item, ItemId, NoticeAction, ParticipantId, PlayerReport,
     Repeat, ReqId, SkipReason, Source, Subtitle,
@@ -88,12 +89,12 @@ impl Room {
         sources: Vec<Source>,
         after: Option<ItemId>,
     ) -> Vec<Effect> {
-        // Links only in the form every client reads the same way (see `web_link`).
+        // Links only in the form every client reads the same way (see `WebLink`).
         let sources: Option<Vec<Source>> = sources
             .into_iter()
             .map(|s| match s {
                 Source::Url { url } => {
-                    sppy_common::weblink::web_link(&url).map(|url| Source::Url { url })
+                    WebLink::parse(&url).map(|link| Source::Url { url: link.into() })
                 }
                 file => Some(file),
             })
