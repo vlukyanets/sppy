@@ -207,6 +207,10 @@ impl ClientMachine {
         }
         let wanted = self.current_item_id();
         if wanted == self.items.current.as_ref().map(|c| c.id) {
+            if wanted.is_none() {
+                // The one before may still play: an item not in the playlist came between.
+                self.pause_item_before();
+            }
             return;
         }
         match wanted {

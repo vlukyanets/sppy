@@ -167,6 +167,22 @@ mod participants {
         assert_eq!(join_error(&mut r, "late"), Some(ErrorCode::RoomFull));
     }
 
+    /// Guests cannot keep the host out of the own room by filling it.
+    #[test]
+    fn the_host_gets_into_a_full_room() {
+        let mut r = room();
+        for i in 0..8 {
+            join(&mut r, &format!("u{i}"));
+        }
+        let host = JoinRequest {
+            nickname: "owner".into(),
+            role: JoinRole::Host,
+            session_token: "host".into(),
+        };
+        assert!(r.join(0, host).is_ok());
+        assert_eq!(join_error(&mut r, "late"), Some(ErrorCode::RoomFull));
+    }
+
     #[test]
     fn a_seat_is_kept_for_the_grace_period() {
         let mut r = room();
@@ -1779,6 +1795,22 @@ mod limits {
         assert!(bytes <= MAX_PLAYLIST_BYTES, "{bytes}");
         let short = vec![Source::Url { url: "https://example.org/x".into() }];
         assert_eq!(denied_code(&add(&mut r, 0, h, short, None)), None, "short ones still fit");
+    }
+
+    /// Everyone gets the names of an item's subtitles with it: a film with many, added again
+    /// and again, would make a playlist too large for any client.
+    #[test]
+    fn subtitles_count_towards_the_size_limit() {
+        let mut r = room();
+        let h = host(&mut r);
+        let subtitles = (0..500)
+            .map(|index| Subtitle { index, label: Some("l".repeat(100)), ext: "srt".into() })
+            .collect();
+        r.set_library(0, vec![FileInfo { subtitles, ..file_info("a") }]);
+        let films = |n| (0..n).map(|_| file_src("a")).collect();
+        assert_eq!(denied_code(&add(&mut r, 0, h, films(5), None)), None);
+        let too_big = ErrorCode::PlaylistTooBig { max_bytes: MAX_PLAYLIST_BYTES as u32 };
+        assert_eq!(denied_code(&add(&mut r, 0, h, films(50), None)), Some(too_big));
     }
 
     /// A link that players could read with another host than the check is refused, so
@@ -3687,6 +3719,17 @@ mod dead_ends {
         r.set_library(0, Vec::new());
         nobody_opens(&mut r, 1_000, 1);
         assert_eq!(r.playback().stage, Stage::Empty);
+    }
+
+    #[test]
+    fn with_repeat_all_the_first_item_follows_the_last_one_removed() {
+        let (mut r, h, _) = chosen(vec![link(1), link(2)]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        select(&mut r, 0, h, 2);
+        act(&mut r, 0, h, Action::PlaylistRemove { item_id: ItemId(2) });
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+        act(&mut r, 0, h, Action::PlaylistRemove { item_id: ItemId(1) });
+        assert_eq!(r.playback().item_id, None, "nothing is left");
     }
 
     #[test]

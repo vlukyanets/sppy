@@ -12,6 +12,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::AppState;
+use super::serve::Holder;
 use crate::disks::Disks;
 use crate::library::SharedPlaces;
 use crate::places::Place;
@@ -31,20 +32,28 @@ async fn serve(
     companion: bool,
     req: Request,
 ) -> Response {
-    let Some(mut session) = bearer(req.headers()).and_then(|t| state.media.session(t)) else {
+    let Some(session) = bearer(req.headers()).and_then(|t| state.media.session(t)) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if let Some(place) = req.extensions().get::<Place>() {
         place.promote();
     }
+    if let Some(holder) = req.extensions().get::<Holder>() {
+        holder.set(session.present);
+    }
+    let Ok(download) = session.downloads.try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     let Some((path, places)) = state.media.resolve(file_id, sub, companion) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let sent = send_file(&state.media.disks, path, places, req, OPEN_WAIT).await;
     sent.map(|body| {
-        // Nothing is ever sent on it: it only closes, once they are out of the room.
-        let gone = async move { while session.changed().await.is_ok() {} };
-        Body::from_stream(body.into_data_stream().take_until(gone))
+        // Counted until the last of it is sent, or given up.
+        let counted = body.into_data_stream().inspect(move |_| {
+            let _ = &download;
+        });
+        Body::from_stream(counted)
     })
 }
 

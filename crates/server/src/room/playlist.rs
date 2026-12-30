@@ -173,7 +173,7 @@ impl Room {
         let Some(pos) = self.position_of(item_id) else {
             return self.denied(pid, req_id, ErrorCode::UnknownItem);
         };
-        let next = self.item_after(item_id);
+        let next = self.item_to_come(item_id).filter(|next| *next != item_id);
         self.playlist.remove(pos);
         let mut effects = vec![self.broadcast_playlist()];
         if self.item_id == Some(item_id) {

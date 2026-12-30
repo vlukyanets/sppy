@@ -39,12 +39,14 @@ impl Room {
         if self.members.iter().any(same) {
             return Err(ErrorCode::NicknameTaken);
         }
-        if self.members.len() >= self.config.max_participants {
-            return Err(ErrorCode::RoomFull);
-        }
         // The host gets in whatever the guests do.
-        if req.role == JoinRole::Guest && !self.join_rate.try_take(now_ms) {
-            return Err(ErrorCode::TooManyRequests);
+        if req.role == JoinRole::Guest {
+            if self.members.len() >= self.config.max_participants {
+                return Err(ErrorCode::RoomFull);
+            }
+            if !self.join_rate.try_take(now_ms) {
+                return Err(ErrorCode::TooManyRequests);
+            }
         }
         let pid = ParticipantId(self.next_participant_id);
         self.next_participant_id += 1;

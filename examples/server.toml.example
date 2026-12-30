@@ -16,7 +16,7 @@ listen = "0.0.0.0:8740"
 # a TLS proxy) the links go without the certificate pin.
 # public_address = "mybox.example.org:8740"
 
-# Most people in a room at once.
+# Most people in a room at once. A full room still lets its host in.
 max_participants = 8
 # How long someone whose connection dropped keeps their place, in seconds.
 resume_grace_secs = 60
