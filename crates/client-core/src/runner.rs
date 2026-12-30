@@ -18,6 +18,7 @@ use crate::config::ClientConfig;
 use crate::connection::{ConnEvent, ConnectionHandle, spawn_connection_at};
 use crate::download::{DownloadEvent, Downloader};
 use crate::local_index::LocalIndex;
+use crate::locate::Lookups;
 use crate::player_task::{COMMAND_TIMEOUT, PlayerTaskEvent, PlayerTaskHandle, spawn_player_task};
 use crate::relay::Relay;
 
@@ -46,6 +47,7 @@ pub(crate) struct Runner<L: PlayerLauncher> {
     cache_limit_bytes: u64,
     http: reqwest::Client,
     index: IndexTask,
+    lookups: Lookups,
     /// What the tasks this runner started found.
     results_tx: mpsc::UnboundedSender<Input>,
     results_rx: mpsc::UnboundedReceiver<Input>,
@@ -100,6 +102,7 @@ impl<L: PlayerLauncher> Runner<L> {
             cache_limit_bytes,
             http,
             index: IndexTask::new(),
+            lookups: Lookups::default(),
             results_tx,
             results_rx,
         };
@@ -294,11 +297,17 @@ impl<L: PlayerLauncher> Runner<L> {
             Effect::Locate { item_id, purpose, request, epoch } => {
                 let (index, cache, back) =
                     (self.index.index.clone(), self.cache.clone(), self.give_back());
-                tokio::task::spawn_blocking(move || {
-                    let touch = purpose == Purpose::Current;
-                    let found = crate::locate::locate(&index, &cache, &request, touch);
-                    let _ = back.send(Input::Located { item_id, purpose, found, epoch });
-                });
+                let (request, touch) = (Arc::new(request), purpose == Purpose::Current);
+                let asked = request.clone();
+                self.lookups.start(
+                    purpose,
+                    move || crate::locate::in_my_folders(&index, &asked),
+                    move || crate::locate::in_the_cache(&cache, &request, touch),
+                    crate::locate::PATIENCE,
+                    move |found| {
+                        let _ = back.send(Input::Located { item_id, purpose, found, epoch });
+                    },
+                );
             }
             Effect::Download { job, priority } => self.downloader.enqueue(job, priority),
             Effect::CancelDownload(file_id) => self.downloader.cancel(&file_id),
