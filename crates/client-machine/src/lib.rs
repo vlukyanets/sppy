@@ -21,6 +21,7 @@ pub use conn::local_connect_addr;
 use io::{Effect, Input, MachineSettings};
 pub use item::cache_paths;
 use sppy_common::weblink::WebLink;
+use sppy_proto::{Action, ClientMsg};
 
 /// The reason a connection gives when the server's certificate is not the one the invite
 /// link was made for.
@@ -122,54 +123,64 @@ impl ClientMachine {
     }
 
     fn on_command(&mut self, cmd: UiCommand) {
-        match cmd {
-            UiCommand::Connect { address, nickname } => self.connect(&address, nickname),
+        // Most only ask the server for something; the others are carried out here.
+        let action = match cmd {
+            UiCommand::Connect { address, nickname } => return self.connect(&address, nickname),
             UiCommand::BecomeHostConnect { listen, host_token, nickname, pin } => {
-                self.connect_as_host(listen, host_token, nickname, pin)
+                return self.connect_as_host(listen, host_token, nickname, pin);
             }
-            UiCommand::Disconnect => self.disconnect(),
-            UiCommand::Play
-            | UiCommand::Pause
-            | UiCommand::SetSpeed(_)
-            | UiCommand::PlaylistAdd(_)
-            | UiCommand::PlaylistRemove(_)
-            | UiCommand::PlaylistMove { .. }
-            | UiCommand::PlaylistSelect(_)
-            | UiCommand::PlaylistShuffle
-            | UiCommand::SetWatched(..)
-            | UiCommand::SetRepeat(_)
-            | UiCommand::Chat(_)
-            | UiCommand::SetLagPolicy(_)
-            | UiCommand::SetReadyCheck(_)
-            | UiCommand::SetReady(_)
-            | UiCommand::SetControlMode(_)
-            | UiCommand::SetCanControl(..)
-            | UiCommand::Kick(_)
-            | UiCommand::RotateInvite
-            | UiCommand::AddServerFolder { .. }
-            | UiCommand::RemoveServerFolder { .. }
-            | UiCommand::RescanLibrary
-            | UiCommand::SetWait(..)
-            | UiCommand::StartWithoutWaiting => self.on_request_command(cmd),
-            UiCommand::DismissDelayHint => self.dismiss_delay_hint(),
-            UiCommand::RetryItem => self.retry_item(),
-            UiCommand::OpenPlayer => self.open_player(),
-            UiCommand::RestartPlayer => self.restart_player(),
-            UiCommand::ChooseLocalFile { item_id, path } => self.choose_local_file(item_id, path),
-            UiCommand::AllowLink(link) => self.allow_link(link),
-            UiCommand::SkipLink(id) => self.skip_link(id),
-            UiCommand::SetTrustedSites(sites) => self.set_trusted_sites(sites),
-            UiCommand::ClearCache => self.clear_cache(),
-            UiCommand::SetMediaFolders(folders) => self.set_media_folders(folders),
-            UiCommand::SetMode(mode) => self.set_mode(mode),
+            UiCommand::Disconnect => return self.disconnect(),
+            UiCommand::Chat(text) => return self.send(ClientMsg::Chat { text }),
+            UiCommand::SetReady(ready) => return self.reports.ready = ready,
             UiCommand::Seek(position_ms) => {
                 self.seek_room(position_ms);
+                return;
             }
-            UiCommand::SetCatchUp(catch_up) => self.set_catch_up(catch_up),
-            UiCommand::SetOffset(offset_ms) => self.settings.offset_ms = offset_ms,
-            UiCommand::UndoSeek => self.undo_seek(),
-            UiCommand::SetTrackLanguages(languages) => self.settings.languages = languages,
-        }
+            UiCommand::UndoSeek => return self.undo_seek(),
+            UiCommand::DismissDelayHint => return self.dismiss_delay_hint(),
+            UiCommand::RetryItem => return self.retry_item(),
+            UiCommand::OpenPlayer => return self.open_player(),
+            UiCommand::RestartPlayer => return self.restart_player(),
+            UiCommand::ChooseLocalFile { item_id, path } => {
+                return self.choose_local_file(item_id, path);
+            }
+            UiCommand::AllowLink(link) => return self.allow_link(link),
+            UiCommand::SkipLink(id) => return self.skip_link(id),
+            UiCommand::SetTrustedSites(sites) => return self.set_trusted_sites(sites),
+            UiCommand::ClearCache => return self.clear_cache(),
+            UiCommand::SetMediaFolders(folders) => return self.set_media_folders(folders),
+            UiCommand::SetMode(mode) => return self.set_mode(mode),
+            UiCommand::SetCatchUp(catch_up) => return self.set_catch_up(catch_up),
+            UiCommand::SetOffset(offset_ms) => return self.settings.offset_ms = offset_ms,
+            UiCommand::SetTrackLanguages(languages) => return self.settings.languages = languages,
+            UiCommand::Play => Action::Play { position_ms: None },
+            UiCommand::Pause => Action::Pause { position_ms: None },
+            UiCommand::SetSpeed(speed) => Action::SetSpeed { speed },
+            UiCommand::PlaylistAdd(sources) => {
+                self.remember_own_links(&sources);
+                Action::PlaylistAdd { sources, after: None }
+            }
+            UiCommand::PlaylistRemove(item_id) => Action::PlaylistRemove { item_id },
+            UiCommand::PlaylistMove { item_id, after } => Action::PlaylistMove { item_id, after },
+            UiCommand::PlaylistSelect(item_id) => Action::PlaylistSelect { item_id },
+            UiCommand::PlaylistShuffle => Action::PlaylistShuffle,
+            UiCommand::SetWatched(item_id, watched) => Action::SetWatched { item_id, watched },
+            UiCommand::SetRepeat(repeat) => Action::SetRepeat { repeat },
+            UiCommand::SetLagPolicy(policy) => Action::SetLagPolicy { policy },
+            UiCommand::SetReadyCheck(on) => Action::SetReadyCheck { on },
+            UiCommand::SetControlMode(mode) => Action::SetControlMode { mode },
+            UiCommand::SetCanControl(participant_id, allowed) => {
+                Action::SetCanControl { participant_id, allowed }
+            }
+            UiCommand::Kick(participant_id) => Action::Kick { participant_id },
+            UiCommand::RotateInvite => Action::RotateInvite,
+            UiCommand::AddServerFolder { path, name } => Action::AddMediaFolder { path, name },
+            UiCommand::RemoveServerFolder { name } => Action::RemoveMediaFolder { name },
+            UiCommand::RescanLibrary => Action::RescanLibrary,
+            UiCommand::SetWait(participant_id, wait) => Action::SetWait { participant_id, wait },
+            UiCommand::StartWithoutWaiting => Action::StartWithoutWaiting,
+        };
+        self.request(action);
     }
 
     // Hooks the player, item and sync parts fill in.
