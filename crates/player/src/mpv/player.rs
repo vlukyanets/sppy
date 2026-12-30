@@ -217,6 +217,7 @@ impl MpvPlayer {
         let ipc_path = new_ipc_path();
         let mut child = tokio::process::Command::new(&cfg.path)
             .args(cfg.args(&ipc_path))
+            .envs(crate::proxy::exception())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

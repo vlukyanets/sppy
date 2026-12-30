@@ -365,3 +365,32 @@ async fn a_list_whose_first_video_fails_does_not_go_on_to_the_second() {
     let next = wait_for(&mut p, 10, opened).await;
     assert!(matches!(next, PlayerEvent::FileLoaded { .. }), "{next:?}");
 }
+
+/// A proxy set for the whole system is for the internet: what the relay serves on this
+/// computer it cannot reach, and it would learn the relay's key.
+#[cfg(unix)]
+#[tokio::test]
+async fn mpv_does_not_ask_a_proxy_for_what_is_on_this_computer() {
+    use std::os::unix::fs::PermissionsExt;
+    if !mpv_available() {
+        eprintln!("mpv not found, skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ((proxy_port, proxy), (port, relay)) = (requests().await, requests().await);
+    let mpv = dir.path().join("mpv");
+    let script =
+        format!("#!/bin/sh\nexport http_proxy=http://127.0.0.1:{proxy_port}\nexec mpv \"$@\"\n");
+    std::fs::write(&mpv, script).unwrap();
+    std::fs::set_permissions(&mpv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = MpvConfig { headless: true, path: mpv, ..MpvConfig::default() };
+    let mut p = MpvLauncher::new(cfg).launch().await.expect("launch mpv");
+    p.load(MediaSource::Url(format!("http://127.0.0.1:{port}/a.mkv")), vec![]).await.unwrap();
+    let asked = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            _ = proxy.accept() => "the proxy",
+            _ = relay.accept() => "the relay",
+        }
+    });
+    assert_eq!(asked.await.expect("nobody was asked"), "the relay");
+}

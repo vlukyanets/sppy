@@ -171,10 +171,14 @@ impl VlcConfig {
             .args(self.args(port))
             // Not an argument: those are visible to every user of the machine.
             .env(SECRET_VAR, secret)
+            .envs(crate::proxy::exception())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if !crate::proxy::vlc_knows_exceptions() {
+            command.env_remove("http_proxy");
+        }
         if let Some(home) = &self.isolated_home {
             command
                 .env("XDG_DATA_HOME", home.join("data"))

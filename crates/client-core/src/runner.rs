@@ -67,6 +67,8 @@ impl<L: PlayerLauncher> Runner<L> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(READ_TIMEOUT)
+            // It asks only the relay, on this computer.
+            .no_proxy()
             .build()
             .unwrap_or_default();
         let (downloader, downloads) = if config.download_backoff_ms.is_empty() {
