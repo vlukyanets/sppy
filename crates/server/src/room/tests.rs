@@ -1781,6 +1781,22 @@ mod limits {
         assert_eq!(denied_code(&add(&mut r, 0, h, short, None)), None, "short ones still fit");
     }
 
+    /// Everyone gets the names of an item's subtitles with it: a film with many, added again
+    /// and again, would make a playlist too large for any client.
+    #[test]
+    fn subtitles_count_towards_the_size_limit() {
+        let mut r = room();
+        let h = host(&mut r);
+        let subtitles = (0..500)
+            .map(|index| Subtitle { index, label: Some("l".repeat(100)), ext: "srt".into() })
+            .collect();
+        r.set_library(0, vec![FileInfo { subtitles, ..file_info("a") }]);
+        let films = |n| (0..n).map(|_| file_src("a")).collect();
+        assert_eq!(denied_code(&add(&mut r, 0, h, films(5), None)), None);
+        let too_big = ErrorCode::PlaylistTooBig { max_bytes: MAX_PLAYLIST_BYTES as u32 };
+        assert_eq!(denied_code(&add(&mut r, 0, h, films(50), None)), Some(too_big));
+    }
+
     /// A link that players could read with another host than the check is refused, so
     /// that no client opens a site nobody was asked about; the others are kept in the
     /// form every client reads the same way.

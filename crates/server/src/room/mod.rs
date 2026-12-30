@@ -30,7 +30,7 @@ use crate::rate::TokenBucket;
 
 /// The playlist is saved and sent to everyone on every change of it, so it has a size limit.
 const MAX_PLAYLIST_ITEMS: usize = 1000;
-/// Bytes of text (links and titles, [`item_bytes`]) in the playlist, which everyone gets
+/// Bytes of text (links, titles, subtitles: [`item_bytes`]) in the playlist, which everyone gets
 /// whole with each change: room for a thousand ordinary links, not for a thousand of the
 /// longest allowed.
 const MAX_PLAYLIST_BYTES: usize = 1 << 20;
@@ -529,11 +529,17 @@ mod random_tests;
 #[cfg(test)]
 mod tests;
 
-/// What an item adds to the size of the playlist message: its link and its title.
+/// What an item adds to the size of the playlist message: its link, its title and its
+/// subtitles, each with about [`SUBTITLE_FIELDS`] around its text.
 fn item_bytes(item: &Item) -> usize {
     let link = match &item.source {
         sppy_proto::Source::Url { url } => url.len(),
         sppy_proto::Source::File { file_id } => file_id.0.len(),
     };
-    link + item.title.len()
+    let subtitle = |s: &sppy_proto::Subtitle| {
+        SUBTITLE_FIELDS + s.ext.len() + s.label.as_ref().map_or(0, String::len)
+    };
+    link + item.title.len() + item.subtitles.iter().map(subtitle).sum::<usize>()
 }
+
+const SUBTITLE_FIELDS: usize = 40;

@@ -262,7 +262,7 @@ pub fn denied_text(code: &sppy_proto::ErrorCode) -> String {
             format!("The playlist is full ({max_items} items). Remove some items first")
         }
         ErrorCode::PlaylistTooBig { max_bytes } => format!(
-            "The playlist is full: its links take more than {} KiB. Remove some items first",
+            "The playlist is full: its links and subtitles take more than {} KiB. Remove some items first",
             max_bytes / 1024
         ),
         other => format!("Request rejected: {other:?}"),
@@ -338,7 +338,7 @@ mod tests {
             ),
             (
                 ErrorCode::PlaylistTooBig { max_bytes: 1 << 20 },
-                "The playlist is full: its links take more than 1024 KiB. Remove some items first",
+                "The playlist is full: its links and subtitles take more than 1024 KiB. Remove some items first",
             ),
         ] {
             assert_eq!(denied_text(&code), text);
