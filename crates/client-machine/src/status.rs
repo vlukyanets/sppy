@@ -181,6 +181,7 @@ impl ClientMachine {
             crate::media::order_subtitles(&next.subtitles, &self.settings.languages.subtitles);
         if let Some(job) = self.download_job(id, file_id, &subtitles) {
             self.items.ahead.fetching = Some(job.file_id.clone());
+            self.trim_cache();
             self.out.push(Effect::Download { job, priority: Priority::Prefetch });
         }
     }
@@ -217,7 +218,9 @@ impl ClientMachine {
             .collect()
     }
 
-    pub(crate) fn download_done(&mut self) {
+    /// Bring the cache back to its limit: when a download is done, and before something new is
+    /// fetched, as one that was left half-way stays for later and is never done.
+    pub(crate) fn trim_cache(&mut self) {
         let protected = self.files_in_use();
         self.out.push(Effect::EvictCache { protected });
     }

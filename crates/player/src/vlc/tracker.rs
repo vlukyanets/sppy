@@ -183,6 +183,11 @@ impl Tracker {
         *self = Tracker { phase: Phase::Resolving, requested_speed, ..Tracker::default() };
     }
 
+    /// Whether a link is being resolved: nothing of the item has been sent to VLC yet.
+    pub fn is_resolving(&self) -> bool {
+        self.phase == Phase::Resolving
+    }
+
     /// The item cannot be played, for the given reason.
     pub fn fail(&mut self, message: String) -> Vec<Action> {
         self.phase = Phase::Failed;

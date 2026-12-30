@@ -167,10 +167,8 @@ async fn mpv_opens_a_file_with_its_duration_and_first_subtitle() {
     let ev = wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     let PlayerEvent::FileLoaded { duration_ms: Some(d), .. } = ev else { panic!("{ev:?}") };
     assert!((2_500..=3_100).contains(&d), "{d}");
-    let path = p.get_property("current-tracks/sub/external-filename").await.unwrap();
-    assert_eq!(path.as_str(), Some(srt.to_str().unwrap()));
-    let count = p.get_property("track-list/count").await.unwrap();
-    assert!(count.as_u64().unwrap() >= 3, "video + two subtitles: {count}");
+    subtitles_added(&p, 2).await;
+    assert_eq!(Some(&subtitles_shown(&p).await[..]), srt.to_str());
 }
 
 #[cfg(unix)]
@@ -301,10 +299,8 @@ async fn slow_subtitles_do_not_reach_the_next_item() {
     });
     let seen = openings_until(&mut p, "next.mkv").await;
     assert_eq!(seen.len(), 1, "{seen:?}");
-    let path = p.get_property("current-tracks/sub/external-filename").await.unwrap();
-    assert_eq!(path.as_str(), own.to_str());
-    let count = p.get_property("track-list/count").await.unwrap();
-    assert_eq!(count, 2, "video and its own subtitle");
+    subtitles_added(&p, 1).await;
+    assert_eq!(Some(&subtitles_shown(&p).await[..]), own.to_str());
 }
 
 /// A link may turn out to be a list of videos. mpv would go on to the next one by itself,
@@ -364,4 +360,82 @@ async fn a_list_whose_first_video_fails_does_not_go_on_to_the_second() {
     p.load(MediaSource::Path(clip), vec![]).await.unwrap();
     let next = wait_for(&mut p, 10, opened).await;
     assert!(matches!(next, PlayerEvent::FileLoaded { .. }), "{next:?}");
+}
+
+/// A proxy set for the whole system is for the internet: what the relay serves on this
+/// computer it cannot reach, and it would learn the relay's key.
+#[cfg(unix)]
+#[tokio::test]
+async fn mpv_does_not_ask_a_proxy_for_what_is_on_this_computer() {
+    use std::os::unix::fs::PermissionsExt;
+    if !mpv_available() {
+        eprintln!("mpv not found, skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ((proxy_port, proxy), (port, relay)) = (requests().await, requests().await);
+    let mpv = dir.path().join("mpv");
+    let script =
+        format!("#!/bin/sh\nexport http_proxy=http://127.0.0.1:{proxy_port}\nexec mpv \"$@\"\n");
+    std::fs::write(&mpv, script).unwrap();
+    std::fs::set_permissions(&mpv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = MpvConfig { headless: true, path: mpv, ..MpvConfig::default() };
+    let mut p = MpvLauncher::new(cfg).launch().await.expect("launch mpv");
+    p.load(MediaSource::Url(format!("http://127.0.0.1:{port}/a.mkv")), vec![]).await.unwrap();
+    let asked = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            _ = proxy.accept() => "the proxy",
+            _ = relay.accept() => "the relay",
+        }
+    });
+    assert_eq!(asked.await.expect("nobody was asked"), "the relay");
+}
+
+/// Subtitles come from the server, one after another. The room does not wait for them, nor
+/// does mpv leave a command undone meanwhile.
+#[tokio::test]
+async fn an_item_is_open_and_plays_before_its_subtitles_are_there() {
+    let Some(mut p) = launch().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = make_clip(dir.path(), 30) else { return };
+    let (port, server) = requests().await;
+    let urls: Vec<_> = (0..2).map(|i| format!("http://127.0.0.1:{port}/{i}.srt")).collect();
+    let subtitles = urls.iter().cloned().map(MediaSource::Url).collect();
+    p.load(MediaSource::Path(clip), subtitles).await.unwrap();
+    let (first, _) = server.accept().await.unwrap();
+    wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
+    let played = tokio::time::timeout(Duration::from_secs(5), p.play()).await;
+    played.expect("mpv does nothing until it has the subtitle").unwrap();
+    wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms > 0)).await;
+    let srt = "1\n00:00:00,000 --> 00:00:03,000\nhello\n";
+    answer(first, "200 OK", srt).await;
+    let (second, _) = server.accept().await.unwrap();
+    answer(second, "200 OK", srt).await;
+    subtitles_added(&p, 2).await;
+    assert_eq!(subtitles_shown(&p).await, urls[0], "the first one is shown");
+}
+
+/// Waits until the item has this many subtitle tracks besides its video.
+async fn subtitles_added(p: &MpvPlayer, count: u64) {
+    let added = async {
+        while p.get_property("track-list/count").await.unwrap() != count + 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(10), added).await.is_err() {
+        panic!("subtitles added: {:?}", p.get_property("track-list").await);
+    }
+}
+
+/// The file of the subtitles shown, once there are any: they are chosen after they are added.
+async fn subtitles_shown(p: &MpvPlayer) -> String {
+    let shown = async {
+        loop {
+            match p.get_property("current-tracks/sub/external-filename").await {
+                Ok(name) => return name.as_str().expect("a file name").to_owned(),
+                Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), shown).await.expect("subtitles shown")
 }

@@ -181,6 +181,8 @@ pub fn start(upstream: String, pin: Option<&str>, token: SessionToken) -> std::i
     // The server's files are its own to send: a redirect would have this computer ask
     // whatever the server names, in the local network too.
     .redirect(reqwest::redirect::Policy::none())
+    // The connection to the server does not go through a proxy either.
+    .no_proxy()
     .build()
     .map_err(std::io::Error::other)?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;

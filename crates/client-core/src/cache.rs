@@ -107,6 +107,14 @@ impl MediaCache {
     /// Delete least recently used entries until under the limit. Returns bytes freed. What
     /// cannot be deleted (Windows: a player has it open) stays until the next time.
     pub fn evict(&self, protected: &HashSet<FileId>) -> u64 {
+        self.evict_with(protected, |f| std::fs::remove_file(f))
+    }
+
+    fn evict_with(
+        &self,
+        protected: &HashSet<FileId>,
+        remove: impl Fn(&Path) -> io::Result<()>,
+    ) -> u64 {
         let entries = self.entries();
         let mut used: u64 = entries.values().map(|e| e.size).sum();
         let mut candidates: Vec<(&String, &Entry)> =
@@ -117,7 +125,14 @@ impl MediaCache {
             if used <= self.limit_bytes {
                 break;
             }
-            let failed = entry.files.iter().find_map(|f| std::fs::remove_file(f).err());
+            // The list is some time old: the room may have gone to this one meanwhile, or
+            // its download gone on.
+            if entry.files.iter().any(|f| modified(f).is_some_and(|t| t > entry.newest)) {
+                continue;
+            }
+            // Another eviction may have been faster.
+            let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+            let failed = entry.files.iter().find_map(|f| remove(f).err().filter(|e| !gone(e)));
             if let Some(e) = failed {
                 tracing::warn!("cannot delete from the cache: {e}");
                 continue;
@@ -149,6 +164,10 @@ impl MediaCache {
         }
         first_error
     }
+}
+
+fn modified(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
 }
 
 #[cfg(test)]
@@ -198,6 +217,41 @@ mod tests {
         assert!(!dir.path().join("old.sub0.srt").exists(), "subtitles go with their video");
         assert!(dir.path().join("mid").exists());
         assert_eq!(c.used_bytes(), 800);
+    }
+
+    /// Two at once (a download is done, the next one starts): what the other has deleted
+    /// already is gone, and nothing more recent has to go in its place.
+    #[test]
+    fn a_file_another_eviction_deleted_counts_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "old", 600, 300);
+        put(dir.path(), "mid", 600, 200);
+        put(dir.path(), "new", 600, 100);
+        let c = MediaCache::new(dir.path().into(), 1300);
+        c.evict_with(&ids(&[]), |f| {
+            std::fs::remove_file(f).unwrap();
+            std::fs::remove_file(f)
+        });
+        assert!(!dir.path().join("old").exists());
+        assert!(dir.path().join("mid").exists());
+    }
+
+    /// The room went to an item while others were being deleted: its copy is in use now.
+    #[test]
+    fn a_file_used_since_the_eviction_began_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc");
+        put(dir.path(), a, 600, 300);
+        put(dir.path(), b, 600, 200);
+        put(dir.path(), c, 600, 100);
+        let cache = MediaCache::new(dir.path().into(), 700);
+        cache.evict_with(&ids(&[]), |f| {
+            cache.touch(&FileId(b.into()));
+            std::fs::remove_file(f)
+        });
+        assert!(dir.path().join(b).exists());
+        assert!(!dir.path().join(a).exists());
+        assert!(!dir.path().join(c).exists());
     }
 
     /// Windows does not delete what a player still has open: the item before, mostly.

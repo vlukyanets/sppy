@@ -233,14 +233,20 @@ impl ClientMachine {
         self.drop_current();
     }
 
-    /// Forget the current item, and stop its download: another item's would wait for it.
+    /// Forget the current item, and stop what is fetched for it: another item's download
+    /// would wait for it.
     fn drop_current(&mut self) {
-        if let Some(c) = self.items.current.take()
-            && matches!(c.phase, Phase::Preparing(Step::Downloading { .. }))
-            && let Some(file_id) = c.file_id
-        {
-            // The `.part` stays for later.
-            self.out.push(Effect::CancelDownload(file_id));
+        if let Some(c) = self.items.current.take() {
+            match (c.phase, c.file_id) {
+                // The `.part` stays for later.
+                (Phase::Preparing(Step::Downloading { .. }), Some(file_id)) => {
+                    self.out.push(Effect::CancelDownload(file_id))
+                }
+                (Phase::Preparing(Step::FetchingSubtitles), _) => {
+                    self.out.push(Effect::CancelSubtitles)
+                }
+                _ => {}
+            }
         }
         self.on_item_left();
     }
@@ -599,6 +605,7 @@ impl ClientMachine {
             if !missing.is_empty() {
                 // The item starts when they are here (or could not be fetched).
                 self.set_phase(Phase::Preparing(Step::FetchingSubtitles));
+                self.trim_cache();
                 self.out.push(Effect::FetchSubtitles {
                     item_id: c.id,
                     files: missing,
@@ -710,6 +717,7 @@ impl ClientMachine {
             total: job.total_hint.unwrap_or(0),
         }));
         self.osd("Downloading…");
+        self.trim_cache();
         self.out.push(Effect::Download { job, priority: Priority::Current });
     }
 
@@ -756,7 +764,7 @@ impl ClientMachine {
                 }
             }
             DownloadInput::Done { file_id } => {
-                self.download_done();
+                self.trim_cache();
                 if let Some(c) = &self.items.current
                     && downloading(c, &file_id)
                 {

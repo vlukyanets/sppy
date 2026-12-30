@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 use sppy_common::media::{fingerprint, is_video};
@@ -72,38 +73,48 @@ impl LocalIndex {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
 
-    /// A local file with this fingerprint: same size first, then a hash comparison.
-    pub fn find(&mut self, fp: &Fingerprint) -> Option<PathBuf> {
-        let candidates = self.by_size.get(&fp.size)?.clone();
-        for (path, mtime) in candidates {
-            // Gone, or another file by now.
-            let as_scanned = |m: std::fs::Metadata| {
-                m.len() == fp.size && m.modified().unwrap_or(SystemTime::UNIX_EPOCH) == mtime
-            };
-            if !std::fs::metadata(&path).is_ok_and(as_scanned) {
-                continue;
-            }
-            let key = (path.clone(), fp.size, mtime);
-            let local = match self.fp_cache.0.get(&key) {
-                Some(f) => f.clone(),
-                None => match fingerprint(&path) {
-                    Ok(f) => {
-                        self.fp_cache.0.insert(key, f.clone());
-                        f
-                    }
-                    Err(e) => {
-                        tracing::debug!("cannot fingerprint {}: {e}", path.display());
-                        continue;
-                    }
-                },
-            };
-            if local == *fp {
-                return Some(path);
-            }
+/// A local file with this fingerprint: same size first, then a hash comparison. Blocking, but
+/// the index is free while files are read: their drive may not answer for long.
+pub fn find(index: &Mutex<LocalIndex>, fp: &Fingerprint) -> Option<PathBuf> {
+    find_with(index, fp, fingerprint)
+}
+
+fn find_with(
+    index: &Mutex<LocalIndex>,
+    fp: &Fingerprint,
+    read: impl Fn(&Path) -> std::io::Result<Fingerprint>,
+) -> Option<PathBuf> {
+    let candidates = index.lock().expect("local index").by_size.get(&fp.size)?.clone();
+    for (path, mtime) in candidates {
+        // Gone, or another file by now.
+        let as_scanned = |m: std::fs::Metadata| {
+            m.len() == fp.size && m.modified().unwrap_or(SystemTime::UNIX_EPOCH) == mtime
+        };
+        if !std::fs::metadata(&path).is_ok_and(as_scanned) {
+            continue;
         }
-        None
+        let key = (path.clone(), fp.size, mtime);
+        let known = index.lock().expect("local index").fp_cache.0.get(&key).cloned();
+        let local = match known {
+            Some(f) => f,
+            None => match read(&path) {
+                Ok(f) => {
+                    index.lock().expect("local index").fp_cache.0.insert(key, f.clone());
+                    f
+                }
+                Err(e) => {
+                    tracing::debug!("cannot fingerprint {}: {e}", path.display());
+                    continue;
+                }
+            },
+        };
+        if local == *fp {
+            return Some(path);
+        }
     }
+    None
 }
 
 #[cfg(test)]
@@ -121,14 +132,18 @@ mod tests {
         p
     }
 
+    fn scan(roots: &[PathBuf]) -> Mutex<LocalIndex> {
+        Mutex::new(LocalIndex::scan(roots))
+    }
+
     #[test]
     fn finds_file_regardless_of_layout() {
         let server = tempfile::tempdir().unwrap();
         let mine = tempfile::tempdir().unwrap();
         let original = write(server.path(), "Movie.mkv", b"the movie bytes");
         let copy = write(mine.path(), "deep/nested/whatever-name.bin.mkv", b"the movie bytes");
-        let mut idx = LocalIndex::scan(&[mine.path().to_path_buf()]);
-        assert_eq!(idx.find(&fingerprint(&original).unwrap()), Some(copy));
+        let idx = scan(&[mine.path().to_path_buf()]);
+        assert_eq!(find(&idx, &fingerprint(&original).unwrap()), Some(copy));
     }
 
     /// Its fingerprint is remembered, but it may have been deleted or replaced since.
@@ -137,12 +152,28 @@ mod tests {
         let mine = tempfile::tempdir().unwrap();
         let copy = write(mine.path(), "a.mkv", b"the movie bytes");
         let wanted = fingerprint(&copy).unwrap();
-        let mut idx = LocalIndex::scan(&[mine.path().to_path_buf()]);
-        assert_eq!(idx.find(&wanted), Some(copy.clone()));
+        let idx = scan(&[mine.path().to_path_buf()]);
+        assert_eq!(find(&idx, &wanted), Some(copy.clone()));
         write(mine.path(), "a.mkv", b"other bytes");
-        assert_eq!(idx.find(&wanted), None);
+        assert_eq!(find(&idx, &wanted), None);
         fs::remove_file(&copy).unwrap();
-        assert_eq!(idx.find(&wanted), None);
+        assert_eq!(find(&idx, &wanted), None);
+    }
+
+    /// A drive may take long to answer, or never do: other lookups and a new scan go on.
+    #[test]
+    fn the_index_is_free_while_a_file_is_read() {
+        let mine = tempfile::tempdir().unwrap();
+        let copy = write(mine.path(), "a.mkv", b"the movie bytes");
+        let wanted = fingerprint(&copy).unwrap();
+        let index = Mutex::new(LocalIndex::scan(&[mine.path().to_path_buf()]));
+        let read = |path: &Path| {
+            assert!(index.try_lock().is_ok(), "held while {} is read", path.display());
+            fingerprint(path)
+        };
+        assert_eq!(find_with(&index, &wanted, read), Some(copy.clone()));
+        let again = |_: &Path| panic!("its fingerprint is known");
+        assert_eq!(find_with(&index, &wanted, again), Some(copy));
     }
 
     #[test]
@@ -151,8 +182,8 @@ mod tests {
         let mine = tempfile::tempdir().unwrap();
         let original = write(server.path(), "a.mkv", b"aaaa");
         write(mine.path(), "b.mkv", b"bbbb");
-        let mut idx = LocalIndex::scan(&[mine.path().to_path_buf()]);
-        assert_eq!(idx.find(&fingerprint(&original).unwrap()), None);
+        let idx = scan(&[mine.path().to_path_buf()]);
+        assert_eq!(find(&idx, &fingerprint(&original).unwrap()), None);
     }
 
     #[test]
@@ -162,9 +193,9 @@ mod tests {
         let original = write(server.path(), "a.mkv", b"same");
         write(mine.path(), "a.txt", b"same");
         write(mine.path(), ".hidden/a.mkv", b"same");
-        let mut idx = LocalIndex::scan(&[mine.path().to_path_buf()]);
-        assert_eq!(idx.find(&fingerprint(&original).unwrap()), None);
-        assert_eq!(idx.len(), 0);
+        let idx = scan(&[mine.path().to_path_buf()]);
+        assert_eq!(find(&idx, &fingerprint(&original).unwrap()), None);
+        assert_eq!(idx.lock().unwrap().len(), 0);
     }
 
     #[test]
@@ -173,13 +204,10 @@ mod tests {
         let b = tempfile::tempdir().unwrap();
         write(a.path(), "x.mkv", b"1");
         let wanted = write(b.path(), "y.mp4", b"22");
-        let mut idx = LocalIndex::scan(&[
-            a.path().to_path_buf(),
-            "/nonexistent/sppy".into(),
-            b.path().to_path_buf(),
-        ]);
-        assert_eq!(idx.len(), 2);
-        assert_eq!(idx.find(&fingerprint(&wanted).unwrap()), Some(wanted));
+        let idx =
+            scan(&[a.path().to_path_buf(), "/nonexistent/sppy".into(), b.path().to_path_buf()]);
+        assert_eq!(idx.lock().unwrap().len(), 2);
+        assert_eq!(find(&idx, &fingerprint(&wanted).unwrap()), Some(wanted));
     }
 }
 

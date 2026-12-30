@@ -248,7 +248,7 @@ fn the_next_item_is_prefetched_after_a_local_start() {
     assert_eq!(asked, [ItemId(2)]);
     let effects = found(&mut h, 2, Purpose::Next, Located::default());
     assert!(
-        matches!(&effects[..], [Effect::Download { job, priority: Priority::Prefetch }] if job.file_id == file_id(&next)),
+        matches!(&effects[..], [Effect::EvictCache { .. }, Effect::Download { job, priority: Priority::Prefetch }] if job.file_id == file_id(&next)),
         "{effects:?}"
     );
 }
@@ -426,7 +426,10 @@ fn nothing_added_is_prefetched_while_the_current_item_is_not_on_this_machine() {
 fn fetching_ahead() -> Harness {
     let mut h = played_locally(vec![file_item(2, Some(fp(2)))]);
     let effects = found(&mut h, 2, Purpose::Next, Located::default());
-    assert!(matches!(&effects[..], [Effect::Download { .. }]), "{effects:?}");
+    assert!(
+        matches!(&effects[..], [Effect::EvictCache { .. }, Effect::Download { .. }]),
+        "{effects:?}"
+    );
     h
 }
 
@@ -461,7 +464,7 @@ fn a_prefetch_no_longer_wanted_ends() {
     assert_eq!(cancelled(&h.msg(ServerMsg::Playlist { items })), ended, "another is next");
     let effects = found(&mut h, 3, Purpose::Next, Located::default());
     assert!(
-        matches!(&effects[..], [Effect::Download { job, priority: Priority::Prefetch }] if job.file_id == file_id(&three)),
+        matches!(&effects[..], [Effect::EvictCache { .. }, Effect::Download { job, priority: Priority::Prefetch }] if job.file_id == file_id(&three)),
         "{effects:?}"
     );
 
@@ -562,4 +565,45 @@ fn a_refused_load_stops_the_item_before() {
     }));
     let effects = h.later(6_000).input(Input::Tick);
     assert_eq!(player_cmds(&effects), [PlayerCmd::Pause]);
+}
+
+fn position(effects: &[Effect], is: impl Fn(&Effect) -> bool) -> usize {
+    effects.iter().position(is).unwrap_or_else(|| panic!("not there: {effects:?}"))
+}
+
+/// A server that goes from item to item leaves a part of each behind: only finished
+/// downloads would never bring the cache back to its limit.
+#[test]
+fn the_cache_is_trimmed_before_each_download() {
+    let mut h = Harness::new();
+    let items = [1, 2, 3].map(|n| file_item(n, Some(fp(n as u8))));
+    let [one, two, three] = [0, 1, 2].map(|i| file_id(&items[i]));
+    start(&mut h, items.to_vec());
+    let trimmed_first = |effects: &[Effect], kept: [&FileId; 2]| {
+        let protected: HashSet<FileId> = kept.into_iter().cloned().collect();
+        let trim = position(effects, |e| *e == Effect::EvictCache { protected: protected.clone() });
+        assert!(trim < position(effects, |e| matches!(e, Effect::Download { .. })), "{effects:?}");
+    };
+    trimmed_first(&found(&mut h, 1, Purpose::Current, Located::default()), [&one, &two]);
+    h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, true)));
+    trimmed_first(&found(&mut h, 2, Purpose::Current, Located::default()), [&two, &three]);
+    // One fetched ahead.
+    let mut h = played_locally(vec![items[1].clone()]);
+    trimmed_first(&found(&mut h, 2, Purpose::Next, Located::default()), [&one, &two]);
+}
+
+/// VobSub pairs go to the cache as well, also when the item itself is streamed.
+#[test]
+fn the_cache_is_trimmed_before_subtitles_are_fetched_into_it() {
+    let mut h = Harness::with(MachineSettings { mode: DeliveryMode::Stream, ..settings() });
+    let item = Item {
+        subtitles: vec![Subtitle { index: 0, label: None, ext: "idx".into() }],
+        ..file_item(1, Some(fp(1)))
+    };
+    start(&mut h, vec![item.clone()]);
+    let effects = found(&mut h, 1, Purpose::Current, Located::default());
+    let protected: HashSet<FileId> = [file_id(&item)].into();
+    let trim = position(&effects, |e| *e == Effect::EvictCache { protected: protected.clone() });
+    let fetch = position(&effects, |e| matches!(e, Effect::FetchSubtitles { .. }));
+    assert!(trim < fetch, "{effects:?}");
 }
