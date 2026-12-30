@@ -325,6 +325,16 @@ fn a_link_from_someone_else_asks_first() {
     );
 }
 
+/// It sends yt-dlp on to the address in the link, here one in my home network.
+#[test]
+fn a_known_sites_page_that_leads_elsewhere_asks_first() {
+    let mut h = preload();
+    let link = "https://consent.youtube.com/m?continue=http%3A%2F%2F192.168.1.1%2Fadmin";
+    let effects = playing(&mut h, vec![url_item(1, link, OTHER)]);
+    assert_eq!(loads(&effects), []);
+    assert_eq!(h.snap().link_question.map(|q| q.site).as_deref(), Some("consent.youtube.com"));
+}
+
 #[test]
 fn a_yes_loads_the_asked_link() {
     for yes in

@@ -23,19 +23,34 @@ pub enum Resolved {
     Rejected { reason: String },
 }
 
-/// Video sites whose links play without asking (with their subdomains).
+/// Hosts of video sites whose links play without asking. Each is named, their other
+/// subdomains are not covered: yt-dlp follows some of those (`consent.youtube.com`,
+/// `w.soundcloud.com`) to any address the link names, also one in the home network.
 pub const KNOWN_VIDEO_SITES: &[&str] = &[
     "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
     "youtu.be",
     "vimeo.com",
+    "www.vimeo.com",
+    "player.vimeo.com",
     "twitch.tv",
+    "www.twitch.tv",
+    "m.twitch.tv",
+    "clips.twitch.tv",
     "dailymotion.com",
+    "www.dailymotion.com",
     "bilibili.com",
+    "www.bilibili.com",
+    "m.bilibili.com",
     "soundcloud.com",
+    "www.soundcloud.com",
+    "m.soundcloud.com",
 ];
 
-/// Whether links to `site` play without asking: a known video site, one the user trusts,
-/// or a subdomain of either.
+/// Whether links to `site` play without asking: a known video site, or one the user trusts
+/// or a subdomain of it.
 pub fn is_trusted_site(site: &str, trusted: &[String]) -> bool {
     let site = site.to_ascii_lowercase();
     let covers = |domain: &str| {
@@ -43,7 +58,7 @@ pub fn is_trusted_site(site: &str, trusted: &[String]) -> bool {
         !domain.is_empty()
             && (site == domain || site.strip_suffix(&domain).is_some_and(|sub| sub.ends_with('.')))
     };
-    KNOWN_VIDEO_SITES.iter().any(|d| covers(d)) || trusted.iter().any(|d| covers(d))
+    KNOWN_VIDEO_SITES.contains(&site.as_str()) || trusted.iter().any(|d| covers(d))
 }
 
 /// What the UI sends for a typed link: `youtube.com/…` becomes `https://youtube.com/…`.
@@ -190,14 +205,25 @@ mod tests {
     }
 
     #[test]
-    fn known_and_trusted_sites_with_their_subdomains() {
+    fn known_sites_and_trusted_ones_with_their_subdomains() {
         let trusted = vec!["Example.org".to_owned()];
-        for ok in ["youtube.com", "m.youtube.com", "youtu.be", "example.org", "cdn.example.org"] {
+        for ok in [
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "youtu.be",
+            "example.org",
+            "cdn.example.org",
+        ] {
             assert!(is_trusted_site(ok, &trusted), "{ok}");
         }
         for ask in
             ["notyoutube.com", "youtube.com.evil.example", "example.org.evil", "evil.example"]
         {
+            assert!(!is_trusted_site(ask, &trusted), "{ask}");
+        }
+        // Pages there send yt-dlp on to whatever address the link names.
+        for ask in ["consent.youtube.com", "w.soundcloud.com", "player.soundcloud.com"] {
             assert!(!is_trusted_site(ask, &trusted), "{ask}");
         }
         assert!(!is_trusted_site("example.org", &[]));
