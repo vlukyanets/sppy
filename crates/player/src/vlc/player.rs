@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -189,19 +188,15 @@ impl VlcConfig {
     }
 }
 
-/// Launches VLC processes. Clones share the configuration (see [`VlcLauncher::set_config`]).
+/// Launches VLC processes.
 #[derive(Debug, Clone, Default)]
 pub struct VlcLauncher {
-    cfg: Arc<Mutex<VlcConfig>>,
+    cfg: VlcConfig,
 }
 
 impl VlcLauncher {
     pub fn new(cfg: VlcConfig) -> Self {
-        VlcLauncher { cfg: Arc::new(Mutex::new(cfg)) }
-    }
-
-    pub fn set_config(&self, cfg: VlcConfig) {
-        *self.cfg.lock().expect("vlc config") = cfg;
+        VlcLauncher { cfg }
     }
 }
 
@@ -209,8 +204,7 @@ impl PlayerLauncher for VlcLauncher {
     type P = VlcPlayer;
 
     async fn launch(&self) -> PlayerResult<VlcPlayer> {
-        let cfg = self.cfg.lock().expect("vlc config").clone();
-        VlcPlayer::launch(&cfg).await
+        VlcPlayer::launch(&self.cfg).await
     }
 }
 

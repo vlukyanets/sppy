@@ -1,28 +1,9 @@
-//! How an item reaches the player: stream URL, local file, or (later) a download (spec §7.1).
-
-use std::path::PathBuf;
+//! What the player gets to open: the relay's URLs of the server's files, and checked links.
 
 use sppy_common::text::one_line;
 use sppy_common::weblink::WebLink;
 pub use sppy_player_types::MediaSource;
-use sppy_proto::{Item, Source, Subtitle};
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Resolved {
-    /// Play from the network (server media URL or any URL).
-    Stream { media: MediaSource, subtitles: Vec<MediaSource> },
-    /// Play a file on this machine (subtitles may still come from the server).
-    Local { path: PathBuf, subtitles: Vec<MediaSource> },
-    /// Not playable yet (waiting for a download).
-    Wait,
-    /// A link to a site not trusted yet: ask before the player connects to it.
-    Ask { site: String },
-    /// Not decided yet: a local copy may exist, but the item's fingerprint (or the scan of
-    /// my folders) is still missing.
-    Identify,
-    /// Refused to open (e.g. not an http(s) URL).
-    Rejected { reason: String },
-}
+use sppy_proto::Subtitle;
 
 /// Hosts of video sites whose links play without asking, if [`is_plain`]. Each is named,
 /// their other subdomains are not covered: yt-dlp follows some of those
@@ -128,67 +109,18 @@ pub fn is_vobsub(s: &Subtitle) -> bool {
     s.ext.eq_ignore_ascii_case("idx")
 }
 
-/// Streaming source of an item (a scheme-less "URL" is a local path).
-pub fn stream_source(base: &str, item: &Item) -> Resolved {
-    match &item.source {
-        Source::File { file_id } => Resolved::Stream {
-            media: MediaSource::Url(file_url(base, &file_id.0)),
-            subtitles: item
-                .subtitles
-                .iter()
-                .map(|s| MediaSource::Url(subtitle_url(base, &file_id.0, s.index)))
-                .collect(),
-        },
-        // Other schemes (local paths, `edl://`, `av://`, `file://`, …) would let any
-        // controller make everyone's player open arbitrary local resources. The player gets
-        // the link in the form that was checked.
-        Source::Url { url } => match WebLink::parse(url) {
-            Some(link) => {
-                Resolved::Stream { media: MediaSource::Link(link.into()), subtitles: Vec::new() }
-            }
-            None => Resolved::Rejected {
-                reason: format!("Only plain http(s) links can be played: {}", one_line(url, 200)),
-            },
-        },
-    }
+/// The link an item has, for the player, or why it is refused. Other schemes (local paths,
+/// `edl://`, `av://`, `file://`, …) would let any controller make everyone's player open
+/// arbitrary local resources. The player gets the link in the form that was checked.
+pub fn link_source(url: &str) -> Result<MediaSource, String> {
+    WebLink::parse(url)
+        .map(|link| MediaSource::Link(link.into()))
+        .ok_or_else(|| format!("Only plain http(s) links can be played: {}", one_line(url, 200)))
 }
 
 #[cfg(test)]
 mod tests {
-    use sppy_proto::*;
-
     use super::*;
-
-    fn item(source: Source, subs: u32) -> Item {
-        Item {
-            item_id: ItemId(1),
-            source,
-            title: "t".into(),
-            duration_ms: None,
-            fingerprint: None,
-            subtitles: (0..subs)
-                .map(|index| Subtitle { index, label: None, ext: "srt".into() })
-                .collect(),
-            added_by: ParticipantId(1),
-            watched: false,
-        }
-    }
-
-    #[test]
-    fn file_item_streams_from_server() {
-        let i = item(Source::File { file_id: FileId("0123456789abcdef".into()) }, 2);
-        let r = stream_source("http://h:8740", &i);
-        assert_eq!(
-            r,
-            Resolved::Stream {
-                media: MediaSource::Url("http://h:8740/media/0123456789abcdef".into()),
-                subtitles: vec![
-                    MediaSource::Url("http://h:8740/media/0123456789abcdef/sub/0".into()),
-                    MediaSource::Url("http://h:8740/media/0123456789abcdef/sub/1".into()),
-                ],
-            }
-        );
-    }
 
     /// A link someone added is a `Link`, which the player may resolve with yt-dlp; the
     /// server's own files stay plain URLs. The server may have let a bad one through (an older
@@ -207,13 +139,10 @@ mod tests {
             ("av://lavfi:testsrc", None),
             ("file:///etc/passwd", None),
         ] {
-            let found = stream_source("http://h:1", &item(Source::Url { url: link.into() }, 0));
+            let found = link_source(link);
             match played {
-                Some(url) => {
-                    let media = MediaSource::Link(url.into());
-                    assert_eq!(found, Resolved::Stream { media, subtitles: vec![] }, "{link:?}");
-                }
-                None => assert!(matches!(found, Resolved::Rejected { .. }), "{link:?}: {found:?}"),
+                Some(url) => assert_eq!(found, Ok(MediaSource::Link(url.into())), "{link:?}"),
+                None => assert!(found.is_err(), "{link:?}: {found:?}"),
             }
         }
     }
