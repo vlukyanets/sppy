@@ -63,18 +63,11 @@ fn host_controls(ui: &mut egui::Ui, room: &RoomState) -> Vec<UiCommand> {
             egui::Grid::new("host-controls").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 let mut mode = room.control_mode;
                 row_label(ui, "Control");
-                egui::ComboBox::from_id_salt("control-mode")
+                let list = egui::ComboBox::from_id_salt("control-mode")
                     .width(ui.available_width())
-                    .truncate()
-                    .selected_text(mode_text(mode))
-                    .show_ui(ui, |ui| {
-                        for m in
-                            [ControlMode::Everyone, ControlMode::HostOnly, ControlMode::Selected]
-                        {
-                            ui.selectable_value(&mut mode, m, mode_text(m));
-                        }
-                    })
-                    .response
+                    .truncate();
+                let modes = [ControlMode::Everyone, ControlMode::HostOnly, ControlMode::Selected];
+                theme::choice(ui, list, &mut mode, &modes, mode_text)
                     .on_hover_text("Who may play, pause, seek and change the playlist");
                 if mode != room.control_mode {
                     sent.push(UiCommand::SetControlMode(mode));

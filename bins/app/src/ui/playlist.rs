@@ -212,14 +212,9 @@ fn playlist_controls(ui: &mut egui::Ui, room: &RoomState, items: usize) -> Optio
     let mut out = None;
     ui.horizontal(|ui| {
         let mut repeat = room.repeat;
-        egui::ComboBox::from_id_salt("repeat")
-            .selected_text(repeat_text(repeat))
-            .show_ui(ui, |ui| {
-                for r in [Repeat::Off, Repeat::All, Repeat::One] {
-                    ui.selectable_value(&mut repeat, r, repeat_text(r));
-                }
-            })
-            .response
+        let list = egui::ComboBox::from_id_salt("repeat");
+        let options = [Repeat::Off, Repeat::All, Repeat::One];
+        theme::choice(ui, list, &mut repeat, &options, repeat_text)
             .on_hover_text("What comes after an item played to its end");
         if repeat != room.repeat {
             out = Some(UiCommand::SetRepeat(repeat));

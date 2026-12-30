@@ -180,6 +180,23 @@ pub fn segmented<T: PartialEq + Copy>(
         .response
 }
 
+/// A drop-down list of `options`, each called what `text` says; `list` has its id and size.
+pub fn choice<T: PartialEq + Copy, S: Into<egui::WidgetText>>(
+    ui: &mut egui::Ui,
+    list: egui::ComboBox,
+    value: &mut T,
+    options: &[T],
+    text: impl Fn(T) -> S,
+) -> egui::Response {
+    list.selected_text(text(*value))
+        .show_ui(ui, |ui| {
+            for option in options {
+                ui.selectable_value(value, *option, text(*option));
+            }
+        })
+        .response
+}
+
 /// The main call to action (Play, Connect).
 pub fn primary(text: impl Into<String>) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.into()).color(Color32::WHITE))
