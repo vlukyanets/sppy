@@ -140,6 +140,13 @@ pub enum ConnState {
     Rejected(ErrorCode),
 }
 
+impl ConnState {
+    /// Whether I am in a room, be it that the connection is just being made again.
+    pub fn in_room(&self) -> bool {
+        matches!(self, ConnState::Connected | ConnState::Reconnecting { .. })
+    }
+}
+
 /// The room's last jump, which can be taken back for a while ([`UiCommand::UndoSeek`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct UndoSeek {

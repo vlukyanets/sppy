@@ -392,15 +392,11 @@ impl SppyApp {
     /// on its own.
     fn take_links(&mut self, ctx: &egui::Context) {
         while let Ok(link) = self.links.try_recv() {
-            let online = matches!(
-                self.snapshot().connection,
-                sppy_client_core::api::ConnState::Connected
-                    | sppy_client_core::api::ConnState::Reconnecting { .. }
-            );
+            let in_room = self.snapshot().connection.in_room();
             let host = sppy_common::link::parse_address(&link).map(|a| a.host).unwrap_or_default();
             tracing::info!("invite link to {host} received from another start of the app");
             self.ui.address = link.clone();
-            self.ui.invite_received = online.then_some(link);
+            self.ui.invite_received = in_room.then_some(link);
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
@@ -470,11 +466,7 @@ impl SppyApp {
     pub fn in_a_room(&self) -> bool {
         use sppy_client_core::api::ConnState;
         let connection = self.handle.state.borrow().connection.clone();
-        self.host().is_some()
-            || matches!(
-                connection,
-                ConnState::Connecting | ConnState::Connected | ConnState::Reconnecting { .. }
-            )
+        self.host().is_some() || connection == ConnState::Connecting || connection.in_room()
     }
 
     /// Download the newer version the check found and install it: the app closes, the
@@ -722,16 +714,12 @@ impl eframe::App for SppyApp {
         if let Some(why) = broken_before.filter(|_| snap.broken.is_none()) {
             self.ui.last_error.take_if(|e| e.ends_with(&why));
         }
-        let online = matches!(
-            snap.connection,
-            sppy_client_core::api::ConnState::Connected
-                | sppy_client_core::api::ConnState::Reconnecting { .. }
-        );
-        if !online {
+        let in_room = snap.connection.in_room();
+        if !in_room {
             // There is no room to leave: the join form has the link.
             self.ui.invite_received = None;
         }
-        if online {
+        if in_room {
             let top = ui::theme::panel_frame(ui, egui::Margin::symmetric(14, 8));
             egui::Panel::top("connect")
                 .frame(top)
@@ -748,7 +736,7 @@ impl eframe::App for SppyApp {
             let content = ui::theme::content_frame(ui);
             egui::CentralPanel::default().frame(content).show(ui, |ui| {
                 ui::banners(self, ui, &snap);
-                if !online {
+                if !in_room {
                     ui::connect::join_card(self, ui, &snap);
                 }
             });

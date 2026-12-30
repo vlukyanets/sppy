@@ -157,8 +157,7 @@ fn room_name(room: &sppy_proto::RoomState) -> Option<&str> {
 }
 
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    let online = matches!(snap.connection, ConnState::Connected | ConnState::Reconnecting { .. });
-    if !online {
+    if !snap.connection.in_room() {
         return;
     }
     let mut invite = Invite::of(app, snap);
