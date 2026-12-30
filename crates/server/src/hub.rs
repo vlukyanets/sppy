@@ -833,10 +833,7 @@ impl Hub {
                 }
             }
             HubInput::Msg { seat, msg } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if !slot.holds(seat) {
-                    return;
-                }
+                let Some(slot) = self.seated(seat) else { return };
                 let pid = seat.pid;
                 // The room checks its own requests; these are carried out here.
                 let (req_id, action) = match msg {
@@ -881,10 +878,7 @@ impl Hub {
                 }
             }
             HubInput::ProtocolError { seat } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if !slot.holds(seat) {
-                    return;
-                }
+                let Some(slot) = self.seated(seat) else { return };
                 let effects = slot.room.protocol_error(now, seat.pid);
                 if !effects.is_empty() {
                     tracing::warn!(
@@ -897,24 +891,17 @@ impl Hub {
                 slot.apply(effects);
             }
             HubInput::Spoke { seat } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if slot.holds(seat) {
-                    slot.room.confirm_session(seat.pid);
-                }
+                let Some(slot) = self.seated(seat) else { return };
+                slot.room.confirm_session(seat.pid);
             }
             HubInput::Disconnected { seat } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if slot.holds(seat) {
-                    slot.conns.remove(&seat.pid);
-                    let effects = slot.room.disconnected(now, seat.pid);
-                    slot.apply(effects);
-                }
+                let Some(slot) = self.seated(seat) else { return };
+                slot.conns.remove(&seat.pid);
+                let effects = slot.room.disconnected(now, seat.pid);
+                slot.apply(effects);
             }
             HubInput::Bye { seat } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if !slot.holds(seat) {
-                    return;
-                }
+                let Some(slot) = self.seated(seat) else { return };
                 slot.conns.remove(&seat.pid);
                 let effects = slot.room.leave(now, seat.pid);
                 slot.apply(effects);
@@ -1048,6 +1035,11 @@ impl Hub {
                 Err(e) => tracing::warn!("cannot open room {name}: {e}"),
             }
         }
+    }
+
+    /// The room `seat` is in, unless its connection is no longer its participant's.
+    fn seated(&mut self, seat: Seat) -> Option<&mut RoomSlot> {
+        self.slots.get_mut(seat.room).filter(|slot| slot.holds(seat))
     }
 
     /// The main room's host: changes the shared folders and rescans the library.
