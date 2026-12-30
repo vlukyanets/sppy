@@ -277,6 +277,21 @@ fn the_player_is_paused_when_nothing_is_left_to_play() {
     assert_eq!(player_cmds(&h.later(250).input(Input::Tick)), []);
 }
 
+/// The server leaves out versions of the playlist: an item may be started that no playlist sent
+/// here ever had, as it was removed again.
+#[test]
+fn the_player_is_paused_when_nothing_is_left_after_an_item_it_never_heard_of() {
+    let mut h = playing();
+    let mut effects = h.msg(ServerMsg::Playlist { items: vec![] });
+    effects.extend(h.msg(ServerMsg::Playback(playback(Some(2), 0, 0, false))));
+    effects.extend(h.msg(ServerMsg::Playback(playback(None, 0, 0, true))));
+    assert_eq!(pauses(&effects), 1, "{effects:?}");
+    // Whoever plays the film on in the player's window may.
+    h.event(PlayerEvent::Pause(true));
+    h.event(PlayerEvent::Pause(false));
+    assert_eq!(player_cmds(&h.later(250).input(Input::Tick)), []);
+}
+
 #[test]
 fn the_player_is_paused_when_i_leave_the_room() {
     let mut h = playing();
