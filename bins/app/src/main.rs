@@ -7,6 +7,7 @@ mod app;
 mod cli;
 mod host;
 mod instance;
+mod job;
 mod links;
 mod log;
 mod logging;

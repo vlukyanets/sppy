@@ -12,6 +12,7 @@ use sppy_server::ServerHandle;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
 
+use crate::job::Job;
 use crate::log::EventLog;
 pub use crate::log::{ChatLine, LogKind};
 use crate::picker::{Pick, Picker};
@@ -143,13 +144,13 @@ pub struct SppyApp {
     links: std::sync::mpsc::Receiver<String>,
     /// Where the update check asks (GitHub; tests put a local server here).
     pub update_url: String,
-    update_check: Option<std::sync::mpsc::Receiver<UpdateCheck>>,
+    update_check: Option<Job<UpdateCheck>>,
     /// The check at start (when turned on) was made.
     start_check_done: bool,
     /// Only an install made by the Windows installer has one: elsewhere sppy neither
     /// looks for updates nor installs them.
     pub updater: Option<crate::updater::Updater>,
-    install_download: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    install_download: Option<Job<Result<std::path::PathBuf, String>>>,
     /// Whether leaving the room for the update was agreed to before the download.
     install_confirmed: bool,
     /// Downloaded, but a room was joined meanwhile: kept until installing it is agreed to.
@@ -437,14 +438,10 @@ impl SppyApp {
         if self.update_check.is_some() || self.updater.is_none() {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (url, ctx) = (self.update_url.clone(), ctx.clone());
-        self.rt.spawn(async move {
-            let found = sppy_client_core::update::check(&url, sppy_client_core::update::CURRENT);
-            let _ = tx.send(found.await);
-            ctx.request_repaint();
-        });
-        self.update_check = Some(rx);
+        let url = self.update_url.clone();
+        self.update_check = Some(Job::start(self.rt.handle(), ctx, async move {
+            sppy_client_core::update::check(&url, sppy_client_core::update::CURRENT).await
+        }));
     }
 
     pub fn checking_for_updates(&self) -> bool {
@@ -482,26 +479,16 @@ impl SppyApp {
             return;
         }
         self.install_confirmed = confirmed;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (dir, ctx) = (updater.dir.clone(), ctx.clone());
-        self.rt.spawn(async move {
-            let _ = tx.send(sppy_client_core::update::download_installer(&installer, &dir).await);
-            ctx.request_repaint();
-        });
-        self.install_download = Some(rx);
+        let dir = updater.dir.clone();
+        self.install_download = Some(Job::start(self.rt.handle(), ctx, async move {
+            sppy_client_core::update::download_installer(&installer, &dir).await
+        }));
         self.ui.install = Some(InstallState::Downloading);
     }
 
     fn poll_install(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.install_download else { return };
-        let downloaded = match rx.try_recv() {
-            Ok(downloaded) => downloaded,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("the download stopped".to_owned())
-            }
-        };
-        self.install_download = None;
+        let Some(ended) = Job::take(&mut self.install_download) else { return };
+        let downloaded = ended.unwrap_or_else(|_| Err("the download stopped".to_owned()));
         if let Ok(msi) = &downloaded
             && !self.install_confirmed
             && self.in_a_room()
@@ -546,19 +533,13 @@ impl SppyApp {
             }
         }
         self.poll_install(ctx);
-        let Some(rx) = &self.update_check else { return };
-        match rx.try_recv() {
-            Ok(found) => {
-                if let UpdateCheck::Failed(e) = &found {
-                    tracing::info!("update check failed: {e}");
-                }
-                self.update_check = None;
-                self.ui.update = Some(found);
-                self.install_ready = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.update_check = None,
+        let Some(ended) = Job::take(&mut self.update_check) else { return };
+        let found = ended.unwrap_or_else(|_| UpdateCheck::Failed("the check stopped".to_owned()));
+        if let UpdateCheck::Failed(e) = &found {
+            tracing::info!("update check failed: {e}");
         }
+        self.ui.update = Some(found);
+        self.install_ready = None;
     }
 
     pub fn host_starting(&self) -> bool {
