@@ -3722,6 +3722,17 @@ mod dead_ends {
     }
 
     #[test]
+    fn with_repeat_all_the_first_item_follows_the_last_one_removed() {
+        let (mut r, h, _) = chosen(vec![link(1), link(2)]);
+        act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
+        select(&mut r, 0, h, 2);
+        act(&mut r, 0, h, Action::PlaylistRemove { item_id: ItemId(2) });
+        assert_eq!(r.playback().item_id, Some(ItemId(1)));
+        act(&mut r, 0, h, Action::PlaylistRemove { item_id: ItemId(1) });
+        assert_eq!(r.playback().item_id, None, "nothing is left");
+    }
+
+    #[test]
     fn repeat_all_tries_the_rest_after_dead_links_are_removed() {
         let (mut r, h, _) = chosen((1..=5).map(link).collect());
         act(&mut r, 0, h, Action::SetRepeat { repeat: Repeat::All });
