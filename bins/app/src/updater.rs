@@ -47,8 +47,17 @@ fn is_installed_copy(exe: &Path, local_app_data: &Path) -> bool {
 /// with a progress bar and no questions, and starts `exe` again, updated or not.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn script(pid: u32, msi: &Path, exe: &Path, log: &Path) -> String {
-    // Single-quoted PowerShell strings: only ' needs escaping, as ''.
-    let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "''"));
+    let quote = |p: &Path| {
+        let mut quoted = String::from("'");
+        for c in p.to_string_lossy().chars() {
+            quoted.push(c);
+            // Any of these ends a single-quoted PowerShell string, unless it is there twice.
+            if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
+                quoted.push(c);
+            }
+        }
+        quoted + "'"
+    };
     format!(
         "Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n\
          $arguments = '/i \"{{0}}\" /passive /norestart /l*v \"{{1}}\"' -f {msi}, {log}\n\
@@ -123,5 +132,15 @@ mod tests {
             ),
             "{s}"
         );
+    }
+
+    /// PowerShell takes typographic quotes for plain ones.
+    #[test]
+    fn a_typographic_quote_does_not_end_a_path() {
+        let path = Path::new("C:\\Users\\O\u{2019}Brien \u{2018}\u{201A}\u{201B}\\sppy.exe");
+        let s = script(42, path, path, path);
+        let quoted = "'C:\\Users\\O\u{2019}\u{2019}Brien \
+                      \u{2018}\u{2018}\u{201A}\u{201A}\u{201B}\u{201B}\\sppy.exe'";
+        assert_eq!(s.matches(quoted).count(), 3, "{s}");
     }
 }

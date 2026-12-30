@@ -68,7 +68,7 @@ fn earlier_servers(servers: &[SavedServer]) -> Vec<(String, &str)> {
 /// How library files reach me. Not shown while I host: my library is my own folders, so
 /// its files always play from my disk (and links always stream).
 fn mode_switch(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    if app.host.is_some() {
+    if app.host().is_some() {
         return;
     }
     let mut mode = snap.local.mode;
@@ -217,7 +217,7 @@ fn who_and_where(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     ui.colored_label(color, "●");
     let room = snap.room.as_ref().and_then(room_name);
     let mut texts = ui.available_width();
-    if app.host.is_none() {
+    if app.host().is_none() {
         texts -= MODE_SWITCH_WIDTH;
     }
     let gap = ui.spacing().item_spacing.x;
@@ -253,7 +253,7 @@ struct Invite {
 impl Invite {
     fn of(app: &SppyApp, snap: &Snapshot) -> Option<Invite> {
         let link = snap.invite_token.as_deref().and_then(|t| app.invite_link(t));
-        let port = app.host.as_ref().filter(|_| app.in_own_room()).map(|h| h.local_addr.port());
+        let port = app.host().filter(|_| app.in_own_room()).map(|h| h.local_addr.port());
         (link.is_some() || port.is_some()).then_some(Invite { link, port })
     }
 
@@ -394,7 +394,7 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     ui.horizontal(|ui| {
         let has_nick = nick_ok;
         let can_join = has_nick && !app.ui.address.trim().is_empty();
-        let hosting = app.host.is_some();
+        let hosting = app.host().is_some();
         let connect =
             if hosting { egui::Button::new("Connect") } else { theme::primary("Connect") };
         if ui.add_enabled(can_join, connect).clicked() || (enter && can_join) {
@@ -420,10 +420,10 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             .on_hover_text("Run the server here and invite others")
             .clicked()
         {
-            app.become_host();
+            app.become_host(ui.ctx());
         }
     });
-    if app.host.is_none() {
+    if app.host().is_none() {
         ui.add_space(6.0);
         ui.horizontal(|ui| mode_switch(app, ui, snap));
     }
@@ -686,10 +686,10 @@ mod tests {
         let mut app = testing::app(config);
         let hosting =
             |c: &UiCommand| matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(());
-        app.harness.state_mut().become_host();
+        app.become_host();
         app.wait_for("the host to join", hosting);
         app.harness.state_mut().stop_hosting();
-        app.harness.state_mut().become_host();
+        app.become_host();
         app.wait_for("the host to join again", hosting);
         assert_eq!(app.harness.state().ui.last_error, None);
     }
@@ -700,7 +700,7 @@ mod tests {
         let mut config = testing::config();
         config.nickname = "Jack".into();
         let mut app = testing::app(config);
-        app.harness.state_mut().become_host();
+        app.become_host();
         app.wait_for("the host to join", |c| {
             matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
         });
@@ -744,7 +744,7 @@ mod tests {
         app.harness.get_by_role_and_label(Role::Button, "Disconnect").click();
         app.harness.run();
         assert_eq!(app.sent(), [UiCommand::Disconnect]);
-        assert!(app.harness.state().host.is_some(), "the server runs on");
+        assert!(app.harness.state().host().is_some(), "the server runs on");
     }
 
     fn hosting(config: sppy_client_core::config::ClientConfig) -> testing::TestApp {

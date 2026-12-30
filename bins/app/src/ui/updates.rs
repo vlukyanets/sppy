@@ -155,7 +155,7 @@ pub fn confirm_dialog(app: &mut SppyApp, ctx: &egui::Context) {
     if !app.ui.confirm_install {
         return;
     }
-    let text = if app.host.is_some() {
+    let text = if app.host().is_some() {
         "sppy closes to install the update, and the room you host stops for everyone in it. \
          Host again once the new version has started."
     } else {

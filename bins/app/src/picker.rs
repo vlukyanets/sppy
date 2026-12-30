@@ -4,9 +4,10 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::mpsc::{Receiver, TryRecvError};
 
 use sppy_proto::ItemId;
+
+use crate::job::Job;
 
 /// What is being picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,12 +24,13 @@ pub struct Picker {
     /// Opens the window (the system's; tests answer by themselves).
     pub open: Box<dyn Fn(Pick) -> Picked>,
     /// The one that is open.
-    asked: Option<(Pick, Receiver<PathBuf>)>,
+    asked: Option<Pick>,
+    picking: Option<Job<Option<PathBuf>>>,
 }
 
 impl Default for Picker {
     fn default() -> Picker {
-        Picker { open: Box::new(open), asked: None }
+        Picker { open: Box::new(open), asked: None, picking: None }
     }
 }
 
@@ -56,32 +58,21 @@ impl Picker {
         if !self.is_free() {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (picked, ctx) = ((self.open)(pick), ctx.clone());
-        rt.spawn(async move {
-            if let Some(path) = picked.await {
-                let _ = tx.send(path);
-            }
-            drop(tx);
-            ctx.request_repaint();
-        });
-        self.asked = Some((pick, rx));
+        self.picking = Some(Job::start(rt, ctx, (self.open)(pick)));
+        self.asked = Some(pick);
     }
 
     /// What was picked, once. Nothing if the window was closed without.
     pub fn take(&mut self) -> Option<(Pick, PathBuf)> {
-        let (pick, rx) = self.asked.as_ref()?;
-        let picked = match rx.try_recv() {
-            Ok(path) => Some((*pick, path)),
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => None,
-        };
-        self.asked = None;
-        picked
+        let ended = Job::take(&mut self.picking)?;
+        let pick = self.asked.take()?;
+        Some((pick, ended.ok().flatten()?))
     }
 
     /// An item's number means another item in the next room.
     pub fn leave_room(&mut self) {
-        self.asked.take_if(|(pick, _)| matches!(pick, Pick::Copy(_)));
+        if self.asked.take_if(|pick| matches!(pick, Pick::Copy(_))).is_some() {
+            self.picking = None;
+        }
     }
 }

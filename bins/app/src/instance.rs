@@ -20,12 +20,14 @@ pub fn endpoint_name(data_dir: &Path) -> String {
 
 #[cfg(unix)]
 fn socket_path(data_dir: &Path) -> std::path::PathBuf {
-    // The runtime dir is private to the user; a path under the data dir could be too long
-    // for a socket.
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(std::env::temp_dir);
+    socket_path_in(std::env::var_os("XDG_RUNTIME_DIR").map(Into::into), data_dir)
+}
+
+/// Only in a folder of the user: the runtime dir, or without one the data dir (a path there may
+/// be too long for a socket; links are then not handed over).
+#[cfg(unix)]
+fn socket_path_in(runtime_dir: Option<std::path::PathBuf>, data_dir: &Path) -> std::path::PathBuf {
+    let dir = runtime_dir.filter(|p| p.is_dir()).unwrap_or_else(|| data_dir.to_owned());
     dir.join(format!("{}.sock", endpoint_name(data_dir)))
 }
 
@@ -56,6 +58,8 @@ pub fn listen(
     #[cfg(unix)]
     {
         let path = socket_path(data_dir);
+        // There may be no data dir yet on a first start.
+        let _ = path.parent().map(std::fs::create_dir_all);
         if std::os::unix::net::UnixStream::connect(&path).is_ok() {
             return;
         }
@@ -126,6 +130,21 @@ mod tests {
         assert_eq!(a, endpoint_name(Path::new("/home/u/.local/share/sppy")));
         assert_ne!(a, endpoint_name(Path::new("/tmp/second")));
         assert!(a.starts_with("sppy-app-") && a.len() == "sppy-app-".len() + 16);
+    }
+
+    /// In a folder everyone may write to, another user could wait for the link there.
+    #[cfg(unix)]
+    #[test]
+    fn the_socket_is_in_a_folder_of_the_user() {
+        let runtime = tempfile::tempdir().unwrap();
+        let data = Path::new("/home/u/.local/share/sppy");
+        let parent = |runtime: Option<&Path>| {
+            let path = socket_path_in(runtime.map(Path::to_owned), data);
+            path.parent().unwrap().to_owned()
+        };
+        assert_eq!(parent(Some(runtime.path())), runtime.path());
+        assert_eq!(parent(Some(Path::new("/no/such/folder"))), data);
+        assert_eq!(parent(None), data);
     }
 
     #[cfg(unix)]

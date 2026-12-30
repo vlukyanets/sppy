@@ -132,6 +132,11 @@ impl TestApp {
         self.harness.run();
     }
 
+    pub fn become_host(&mut self) {
+        let ctx = self.harness.ctx.clone();
+        self.harness.state_mut().become_host(&ctx);
+    }
+
     /// The commands sent since the last call.
     pub fn sent(&mut self) -> Vec<UiCommand> {
         std::iter::from_fn(|| self.ends.commands.try_recv().ok()).collect()

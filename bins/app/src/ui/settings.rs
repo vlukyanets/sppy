@@ -608,7 +608,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                 });
 
                 if snap.is_host
-                    && app.host.is_none()
+                    && app.host().is_none()
                     && let Some(server) = &snap.server_folders
                 {
                     server_folders(&mut app.ui, &app.handle, ui, server, snap.connected());
@@ -784,7 +784,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     if save || rescan {
         app.apply_media_folders(rescan);
     }
-    if save && let Some(host) = &app.host {
+    if save && let Some(host) = app.host() {
         host.set_media_folders(app.config.host.media.clone());
     }
     if restart {

@@ -12,6 +12,8 @@ use sppy_server::ServerHandle;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
 
+use crate::host::Hosting;
+use crate::job::Job;
 use crate::log::EventLog;
 pub use crate::log::{ChatLine, LogKind};
 use crate::picker::{Pick, Picker};
@@ -101,6 +103,9 @@ pub struct Background(Option<Runtime>);
 /// How long it waits for what still reads or writes files.
 const LAST_READS: Duration = Duration::from_secs(2);
 
+/// How long a closing window waits for the own server to save its room and stop.
+const LAST_SAVE: Duration = Duration::from_secs(10);
+
 impl std::ops::Deref for Background {
     type Target = Runtime;
 
@@ -133,23 +138,19 @@ pub struct SppyApp {
     pub paths: ClientPaths,
     pub ui: UiState,
     events: broadcast::Receiver<UiEvent>,
-    /// The embedded server while hosting.
-    pub host: Option<ServerHandle>,
-    host_starting: Option<std::sync::mpsc::Receiver<Result<ServerHandle, String>>>,
-    /// The server that was stopped last: it takes a moment.
-    host_stopping: Option<tokio::task::JoinHandle<()>>,
+    hosting: Hosting,
     pub picker: Picker,
     /// Invite links handed over by later starts of the app.
     links: std::sync::mpsc::Receiver<String>,
     /// Where the update check asks (GitHub; tests put a local server here).
     pub update_url: String,
-    update_check: Option<std::sync::mpsc::Receiver<UpdateCheck>>,
+    update_check: Option<Job<UpdateCheck>>,
     /// The check at start (when turned on) was made.
     start_check_done: bool,
     /// Only an install made by the Windows installer has one: elsewhere sppy neither
     /// looks for updates nor installs them.
     pub updater: Option<crate::updater::Updater>,
-    install_download: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    install_download: Option<Job<Result<std::path::PathBuf, String>>>,
     /// Whether leaving the room for the update was agreed to before the download.
     install_confirmed: bool,
     /// Downloaded, but a room was joined meanwhile: kept until installing it is agreed to.
@@ -235,9 +236,7 @@ impl SppyApp {
             paths,
             ui,
             events,
-            host: None,
-            host_starting: None,
-            host_stopping: None,
+            hosting: Hosting::Off,
             picker: Picker::default(),
             links,
             update_url: sppy_client_core::update::LATEST_RELEASE_URL.into(),
@@ -294,8 +293,12 @@ impl SppyApp {
     }
 
     /// Another try to join a room, at `server` or (`None`) the one running here. What went
-    /// wrong in the last one is not about it.
+    /// wrong in the last one is not about it, and a server still starting here does not take
+    /// its user out of that room.
     fn joining(&mut self, server: Option<ServerAddress>) {
+        if let Hosting::Starting { join, .. } = &mut self.hosting {
+            *join = false;
+        }
         self.joined = server;
         self.to_remember = None;
         self.ui.last_error = None;
@@ -353,24 +356,36 @@ impl SppyApp {
         }
     }
 
-    /// Start the embedded server; the client joins it once it is up.
-    pub fn become_host(&mut self) {
-        if self.host.is_some() || self.host_starting.is_some() {
-            return;
+    /// The embedded server while hosting.
+    pub fn host(&self) -> Option<&ServerHandle> {
+        match &self.hosting {
+            Hosting::Running(host) => Some(host),
+            _ => None,
         }
+    }
+
+    /// Start the embedded server; the client joins it once it is up.
+    pub fn become_host(&mut self, ctx: &egui::Context) {
+        let before = match std::mem::take(&mut self.hosting) {
+            Hosting::Off => None,
+            Hosting::Stopping(before) => Some(before),
+            already => {
+                self.hosting = already;
+                return;
+            }
+        };
         self.ui.last_error = None;
         self.save_nickname();
-        let (tx, rx) = std::sync::mpsc::channel();
         let (cfg, dir) = (self.config.host.clone(), self.paths.host_data_dir.clone());
-        let before = self.host_stopping.take();
-        self.rt.spawn(async move {
-            // It has the port and the room's files until it has stopped.
+        let (stopped, before_stopped) = tokio::sync::oneshot::channel();
+        let job = Job::start(self.rt.handle(), ctx, async move {
             if let Some(before) = before {
                 let _ = before.await;
             }
-            let _ = tx.send(crate::host::become_host(cfg, dir).await.map_err(|e| e.to_string()));
+            drop(stopped);
+            crate::host::become_host(cfg, dir).await.map_err(|e| e.to_string())
         });
-        self.host_starting = Some(rx);
+        self.hosting = Hosting::Starting { job, join: true, before: before_stopped };
     }
 
     /// A clicked invite link reached this window: put it into the join form, never join
@@ -413,23 +428,27 @@ impl SppyApp {
     /// Join the room of the server running here again (after Disconnect).
     pub fn rejoin_own_room(&mut self) {
         self.joining(None);
-        let Some(host) = &self.host else { return };
-        let cmd = UiCommand::BecomeHostConnect {
+        self.save_nickname();
+        self.join_own_room();
+    }
+
+    fn join_own_room(&self) {
+        let Some(host) = self.host() else { return };
+        self.send(UiCommand::BecomeHostConnect {
             listen: host.local_addr,
             host_token: host.host_token.clone(),
-            nickname: self.ui.nickname.trim().to_owned(),
+            nickname: self.config.nickname.clone(),
             pin: host.cert_pin.clone(),
-        };
-        self.save_nickname();
-        self.send(cmd);
+        });
     }
 
     /// Leave the room and stop the server running here; whoever is in it is disconnected.
     pub fn stop_hosting(&mut self) {
         self.send(UiCommand::Disconnect);
-        if let Some(host) = self.host.take() {
-            self.host_stopping = Some(self.rt.spawn(host.shutdown()));
-        }
+        self.hosting = match std::mem::take(&mut self.hosting) {
+            Hosting::Running(host) => Hosting::Stopping(self.rt.spawn(host.shutdown())),
+            other => other,
+        };
     }
 
     /// Ask whether a newer sppy is out; the answer lands in `ui.update`.
@@ -437,14 +456,10 @@ impl SppyApp {
         if self.update_check.is_some() || self.updater.is_none() {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (url, ctx) = (self.update_url.clone(), ctx.clone());
-        self.rt.spawn(async move {
-            let found = sppy_client_core::update::check(&url, sppy_client_core::update::CURRENT);
-            let _ = tx.send(found.await);
-            ctx.request_repaint();
-        });
-        self.update_check = Some(rx);
+        let url = self.update_url.clone();
+        self.update_check = Some(Job::start(self.rt.handle(), ctx, async move {
+            sppy_client_core::update::check(&url, sppy_client_core::update::CURRENT).await
+        }));
     }
 
     pub fn checking_for_updates(&self) -> bool {
@@ -455,7 +470,7 @@ impl SppyApp {
     pub fn in_a_room(&self) -> bool {
         use sppy_client_core::api::ConnState;
         let connection = self.handle.state.borrow().connection.clone();
-        self.host.is_some()
+        self.host().is_some()
             || matches!(
                 connection,
                 ConnState::Connecting | ConnState::Connected | ConnState::Reconnecting { .. }
@@ -482,26 +497,16 @@ impl SppyApp {
             return;
         }
         self.install_confirmed = confirmed;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (dir, ctx) = (updater.dir.clone(), ctx.clone());
-        self.rt.spawn(async move {
-            let _ = tx.send(sppy_client_core::update::download_installer(&installer, &dir).await);
-            ctx.request_repaint();
-        });
-        self.install_download = Some(rx);
+        let dir = updater.dir.clone();
+        self.install_download = Some(Job::start(self.rt.handle(), ctx, async move {
+            sppy_client_core::update::download_installer(&installer, &dir).await
+        }));
         self.ui.install = Some(InstallState::Downloading);
     }
 
     fn poll_install(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.install_download else { return };
-        let downloaded = match rx.try_recv() {
-            Ok(downloaded) => downloaded,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("the download stopped".to_owned())
-            }
-        };
-        self.install_download = None;
+        let Some(ended) = Job::take(&mut self.install_download) else { return };
+        let downloaded = ended.unwrap_or_else(|_| Err("the download stopped".to_owned()));
         if let Ok(msi) = &downloaded
             && !self.install_confirmed
             && self.in_a_room()
@@ -546,52 +551,42 @@ impl SppyApp {
             }
         }
         self.poll_install(ctx);
-        let Some(rx) = &self.update_check else { return };
-        match rx.try_recv() {
-            Ok(found) => {
-                if let UpdateCheck::Failed(e) = &found {
-                    tracing::info!("update check failed: {e}");
-                }
-                self.update_check = None;
-                self.ui.update = Some(found);
-                self.install_ready = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.update_check = None,
+        let Some(ended) = Job::take(&mut self.update_check) else { return };
+        let found = ended.unwrap_or_else(|_| UpdateCheck::Failed("the check stopped".to_owned()));
+        if let UpdateCheck::Failed(e) = &found {
+            tracing::info!("update check failed: {e}");
         }
+        self.ui.update = Some(found);
+        self.install_ready = None;
     }
 
     pub fn host_starting(&self) -> bool {
-        self.host_starting.is_some()
+        matches!(self.hosting, Hosting::Starting { .. })
     }
 
     fn poll_host(&mut self) {
-        let Some(rx) = &self.host_starting else { return };
-        match rx.try_recv() {
-            Ok(Ok(handle)) => {
-                self.host_starting = None;
-                self.joined = None;
-                self.to_remember = None;
-                self.send(UiCommand::BecomeHostConnect {
-                    listen: handle.local_addr,
-                    host_token: handle.host_token.clone(),
-                    nickname: self.config.nickname.clone(),
-                    pin: handle.cert_pin.clone(),
-                });
-                self.host = Some(handle);
+        let Hosting::Starting { job, join, .. } = &self.hosting else { return };
+        let Some(ended) = job.poll() else { return };
+        let join = *join;
+        match ended.unwrap_or_else(|_| Err("it stopped at once".to_owned())) {
+            Ok(host) => {
+                self.hosting = Hosting::Running(host);
+                if join {
+                    self.joined = None;
+                    self.to_remember = None;
+                    self.join_own_room();
+                }
             }
-            Ok(Err(e)) => {
-                self.host_starting = None;
+            Err(e) => {
+                self.hosting = Hosting::Off;
                 self.push_log(LogKind::Error, format!("Cannot start the server: {e}"));
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.host_starting = None,
         }
     }
 
     /// Hosts the invite link can use, and the index of the chosen one.
     pub fn invite_hosts(&self) -> (Vec<InviteHost>, usize) {
-        let reachable = match &self.host {
+        let reachable = match self.host() {
             Some(host) => netaddr::reachable_via(&self.ui.local_ips, host.local_addr),
             None => Vec::new(),
         };
@@ -603,7 +598,7 @@ impl SppyApp {
 
     /// Whether the room is, or would be, on the server running here.
     pub fn in_own_room(&self) -> bool {
-        self.host.is_some() && self.joined.is_none()
+        self.host().is_some() && self.joined.is_none()
     }
 
     /// Invite link for the room: at the address it was joined at, or for the embedded server
@@ -612,7 +607,7 @@ impl SppyApp {
         if let Some(server) = &self.joined {
             return Some(ServerAddress { token: Some(token.into()), ..server.clone() }.to_link());
         }
-        let host = self.host.as_ref()?;
+        let host = self.host()?;
         let (port, pin) = (host.local_addr.port(), host.cert_pin.as_str());
         let (options, chosen) = self.invite_hosts();
         Some(match options.get(chosen) {
@@ -623,7 +618,7 @@ impl SppyApp {
 
     /// Re-read the local addresses now and then: Wi-Fi or a VPN may come and go.
     fn refresh_local_ips(&mut self) {
-        let needed = self.host.is_some() || self.ui.settings_open;
+        let needed = self.host().is_some() || self.ui.settings_open;
         if !needed || self.ui.local_ips_at.is_some_and(|t| t.elapsed() < LOCAL_IPS_REFRESH) {
             return;
         }
@@ -663,8 +658,19 @@ impl SppyApp {
     /// Leaves the room and stops the embedded server when the window closes.
     fn shut_down(&mut self) {
         let _ = self.handle.commands.send(UiCommand::Disconnect);
-        if let Some(host) = self.host.take() {
-            self.rt.block_on(host.shutdown());
+        let hosting = std::mem::take(&mut self.hosting);
+        let stopped = async {
+            match hosting {
+                Hosting::Off => {}
+                // Nobody was in its room yet, but the one before may still be saving.
+                Hosting::Starting { before, .. } => drop(before.await),
+                Hosting::Running(host) => host.shutdown().await,
+                Hosting::Stopping(stopped) => drop(stopped.await),
+            }
+        };
+        let stopped = async { tokio::time::timeout(LAST_SAVE, stopped).await };
+        if self.rt.block_on(stopped).is_err() {
+            tracing::warn!("the own server did not stop in time; closing");
         }
     }
 }
@@ -687,9 +693,6 @@ impl eframe::App for SppyApp {
         }
         self.poll_update(ctx);
         self.refresh_local_ips();
-        if self.host_starting.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
     }
 
     // eframe hands glow users the GL context here; sppy draws nothing of its own.
@@ -823,5 +826,68 @@ mod tests {
         let end = end.recv_timeout(Duration::from_secs(20));
         drop(answer);
         end.expect("it waits for the disk");
+    }
+
+    use crate::testing;
+
+    fn hosts(c: &UiCommand) -> Option<()> {
+        matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
+    }
+
+    /// The server saves the room as its last act.
+    fn saved(app: &testing::TestApp) -> bool {
+        app.harness.state().paths.host_data_dir.join("state.json").exists()
+    }
+
+    #[test]
+    fn closing_the_window_waits_for_a_server_that_is_stopping() {
+        let mut app = testing::app(testing::config());
+        app.become_host();
+        app.wait_for("the host to join", hosts);
+        assert!(!saved(&app));
+        app.harness.state_mut().stop_hosting();
+        app.harness.state_mut().shut_down();
+        assert!(saved(&app));
+    }
+
+    /// Nobody was in its room yet. Looking through the folders may take it long.
+    #[test]
+    fn closing_the_window_does_not_wait_for_a_server_that_is_starting() {
+        let mut app = testing::app(testing::config());
+        let ctx = app.harness.ctx.clone();
+        let state = app.harness.state_mut();
+        let job = Job::start(state.rt.handle(), &ctx, std::future::pending());
+        let (_, before) = tokio::sync::oneshot::channel();
+        state.hosting = Hosting::Starting { job, join: true, before };
+        let closed = Instant::now();
+        state.shut_down();
+        assert!(closed.elapsed() < Duration::from_secs(2), "{:?}", closed.elapsed());
+    }
+
+    #[test]
+    fn closing_the_window_waits_for_the_server_before_the_one_that_is_starting() {
+        let mut app = testing::app(testing::config());
+        app.become_host();
+        app.wait_for("the host to join", hosts);
+        app.harness.state_mut().stop_hosting();
+        app.become_host();
+        app.harness.state_mut().shut_down();
+        assert!(saved(&app));
+    }
+
+    /// Whoever joins a friend meanwhile stays there; the server runs on, as after leaving
+    /// its room.
+    #[test]
+    fn the_own_server_does_not_take_me_out_of_a_room_joined_meanwhile() {
+        for address in ["sppys://friend.example/x", "no address"] {
+            let mut app = testing::app(testing::config());
+            app.become_host();
+            app.harness.state_mut().ui.address = address.into();
+            app.harness.state_mut().connect();
+            app.wait_for_label("Back to my room");
+            let sent = app.sent();
+            assert!(sent.iter().any(|c| matches!(c, UiCommand::Connect { .. })), "{sent:?}");
+            assert_eq!(sent.iter().find_map(hosts), None, "{sent:?}");
+        }
     }
 }
