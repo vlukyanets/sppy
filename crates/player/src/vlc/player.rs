@@ -33,6 +33,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the status is polled: the module cannot speak first.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+/// Why a link does not open when what yt-dlp found has a tab or a line end in it.
+const UNFIT_ANSWER: &str = "yt-dlp: the site's answer cannot be passed on to VLC";
 /// The longest greeting read; the module's is about 40 bytes.
 const GREETING_BYTES: u64 = 256;
 /// How many connections may owe their greeting at a time.
@@ -650,7 +652,12 @@ impl Driver {
             Ok(r) => {
                 let options = ytdlp::item_options(&r);
                 let title = r.title.unwrap_or_default();
-                self.open(r.media, title, false, options, subtitles).await?;
+                let opened = self.open(r.media, title, false, options, subtitles).await;
+                if matches!(opened, Err(PlayerError::Ipc(_))) && self.tracker.is_resolving() {
+                    // It never went to VLC, so nothing VLC reports will tell of it.
+                    return Ok(self.tracker.fail(UNFIT_ANSWER.into()));
+                }
+                opened?;
             }
             Err(ResolveError::NotInstalled) => {
                 tracing::warn!("yt-dlp not found; VLC opens the link with its own scripts");
@@ -904,5 +911,40 @@ mod tests {
         }
         assert!(sent < 64, "{sent} MiB of a greeting were read");
         accepting.abort();
+    }
+
+    /// What a site says goes into VLC's options, and a tab or a line end cannot: the room
+    /// has to hear that the item does not open, or it waits for ever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_that_cannot_be_passed_on_to_vlc_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("yt-dlp");
+        let said = r#"{"url":"https://x.example/v","http_headers":{"Referer":"a\tb"}}"#;
+        std::fs::write(&program, format!("#!/bin/sh\nprintf '%s' '{said}'\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (link, vlc) = link().await;
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (requests, rx) = mpsc::unbounded_channel();
+        let ytdlp = YtDlpSetup { path: Some(program), ..YtDlpSetup::default() };
+        tokio::spawn(drive(link, rx, tx, ytdlp));
+        tokio::spawn(async move {
+            let (read, mut write) = vlc.into_split();
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let answer = if line == "status" { "status\tnone\n" } else { "ok\n" };
+                if write.write_all(answer.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let (reply, done) = oneshot::channel();
+        let media = Target::Link("https://x.example/p".into());
+        requests.send((Op::Load { media, subtitles: vec![] }, reply)).unwrap();
+        done.await.unwrap().unwrap();
+        let said = tokio::time::timeout(Duration::from_secs(10), events.recv()).await;
+        let said = said.expect("nothing was said of it");
+        assert!(matches!(said, Some(PlayerEvent::LoadFailed { .. })), "{said:?}");
     }
 }
