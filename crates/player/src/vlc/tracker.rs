@@ -13,6 +13,9 @@ pub const LOAD_FAIL_MS: u64 = 1500;
 /// Still opening this long after a load: VLC would go on trying (a server that takes the
 /// connection and never answers) and say nothing, so sppy gives up.
 pub const OPEN_FAIL_MS: u64 = 30_000;
+/// VLC pauses an item right after it began to play it (`start-paused`). One that still plays
+/// this long after is open without that.
+const START_PAUSE_MS: u64 = 1000;
 /// An input that goes away this close to its end has ended.
 pub const END_WINDOW_MS: u64 = 2000;
 /// Extrapolation stops this far past the last step (VLC stalls, or a step is late).
@@ -74,6 +77,8 @@ enum Phase {
         since_ms: u64,
         /// Since when VLC could try the item: it first closes the one before.
         free_ms: u64,
+        /// Since when VLC plays it, not paused yet.
+        playing_ms: Option<u64>,
         restore: Option<Restore>,
     },
     Open,
@@ -188,7 +193,12 @@ impl Tracker {
     pub fn load_sent(&mut self, now_ms: u64) {
         let requested_speed = self.requested_speed;
         *self = Tracker {
-            phase: Phase::Loading { since_ms: now_ms, free_ms: now_ms, restore: None },
+            phase: Phase::Loading {
+                since_ms: now_ms,
+                free_ms: now_ms,
+                playing_ms: None,
+                restore: None,
+            },
             requested_speed,
             ..Tracker::default()
         };
@@ -216,6 +226,7 @@ impl Tracker {
             self.phase = Phase::Loading {
                 since_ms: now_ms,
                 free_ms: now_ms,
+                playing_ms: None,
                 restore: Some(Restore {
                     position_ms: target_ms,
                     paused: self.paused,
@@ -313,6 +324,7 @@ impl Tracker {
                     self.phase = Phase::Loading {
                         since_ms: now_ms,
                         free_ms: now_ms,
+                        playing_ms: None,
                         restore: Some(Restore {
                             position_ms,
                             paused: self.paused,
@@ -439,7 +451,15 @@ impl Tracker {
         let mut out = Vec::new();
         match self.phase {
             Phase::Idle | Phase::Resolving | Phase::Ended | Phase::Failed => return out,
-            Phase::Loading { restore, .. } => {
+            Phase::Loading { ref mut playing_ms, restore, .. } => {
+                // Its own pause is still to come: a Play sent now would do nothing, and the
+                // pause would then look like the user's.
+                if s.state == InputState::Playing {
+                    let since_ms = *playing_ms.get_or_insert(now_ms);
+                    if now_ms.saturating_sub(since_ms) < START_PAUSE_MS {
+                        return out;
+                    }
+                }
                 self.phase = Phase::Open;
                 self.paused = s.state == InputState::Paused;
                 self.raw_ms = time_ms;
@@ -618,6 +638,42 @@ mod tests {
                 Action::AddSubtitles,
             ]
         );
+    }
+
+    /// VLC plays an item for a moment before it pauses it as asked. A Play sent then would be
+    /// lost, and the pause look like the user's.
+    #[test]
+    fn an_item_is_open_once_vlc_has_paused_it() {
+        let mut t = Tracker::new();
+        t.load_sent(0);
+        assert_eq!(t.observe(40, Some(&playing(0))), vec![]);
+        assert_eq!(t.observe(65, Some(&playing(0))), vec![]);
+        let opened = events(t.observe(90, Some(&paused(0))));
+        assert_eq!(opened[0], PlayerEvent::Pause(true));
+        assert!(matches!(opened[2], PlayerEvent::FileLoaded { .. }), "{opened:?}");
+
+        // Opened again for a seek after the end: played on only then, too.
+        let mut t = open_and_play();
+        t.observe(2100, Some(&playing(LEN - 100)));
+        assert_eq!(events(t.observe(2200, None)), vec![PlayerEvent::Eof]);
+        assert!(t.seek_sent(60_000, 3000));
+        assert_eq!(t.observe(3040, Some(&playing(0))), vec![]);
+        assert!(matches!(
+            t.observe(3065, Some(&paused(0)))[..],
+            [Action::AddSubtitles, Action::Restore { position_ms: 60_000, paused: false, .. }]
+        ));
+    }
+
+    /// Something that cannot be paused, say.
+    #[test]
+    fn an_item_vlc_does_not_pause_is_open_after_a_while() {
+        let mut t = Tracker::new();
+        t.load_sent(0);
+        t.observe(40, Some(&playing(0)));
+        assert_eq!(t.observe(40 + START_PAUSE_MS - 1, Some(&playing(750))), vec![]);
+        let opened = events(t.observe(40 + START_PAUSE_MS, Some(&playing(1000))));
+        assert_eq!(opened[0], PlayerEvent::Pause(false));
+        assert!(matches!(opened[2], PlayerEvent::FileLoaded { .. }), "{opened:?}");
     }
 
     /// A server that takes the connection and never answers: VLC goes on opening and
