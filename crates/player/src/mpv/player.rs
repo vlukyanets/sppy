@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::ipc::{IpcPath, MpvIpc, new_ipc_path};
+use super::ipc::{IpcPath, MpvIpc, new_ipc_path, reply};
 use super::wire::MpvIncoming;
 use crate::ytdl::YtDlpSetup;
 use crate::{
@@ -116,6 +116,10 @@ struct Loading {
     /// The entry of this load that could not be opened. Those after it are the rest of a
     /// list, which mpv goes on to by itself.
     failed_entry: Option<u64>,
+    /// The subtitle mpv is fetching for the item.
+    adding: Option<String>,
+    /// Those it was still fetching when their item was replaced.
+    interrupted: Vec<String>,
 }
 
 impl Loading {
@@ -386,6 +390,69 @@ async fn stop_after_failure(
     }
 }
 
+/// A subtitle that comes just as its item is replaced ends up with the next one: mpv is told
+/// to drop those of `interrupted` it has.
+async fn drop_strays(ipc: &MpvIpc, interrupted: &[String]) -> PlayerResult {
+    let tracks = ipc.command(vec![json!("get_property"), json!("track-list")]).await?;
+    for track in tracks.as_array().into_iter().flatten() {
+        let file = track["external-filename"].as_str();
+        if track["type"] == "sub" && file.is_some_and(|f| interrupted.iter().any(|i| i == f)) {
+            ipc.command(vec![json!("sub-remove"), track["id"].clone()]).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Add the subtitles of `entry`, one after another so that they stay in order. The first one
+/// (the caller orders them by preference) is shown right away; the others are only added as
+/// tracks.
+async fn add_subtitles(
+    ipc: Arc<MpvIpc>,
+    loading: Arc<Mutex<Loading>>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+    entry: Option<u64>,
+    subs: Vec<String>,
+) {
+    for (i, sub) in subs.into_iter().enumerate() {
+        let sent = {
+            // mpv adds a subtitle to whatever it has open, so no load may come in between;
+            // one that comes later ends what is still being fetched.
+            let _turn = turn.lock().await;
+            {
+                let mut loading = loading.lock().expect("loading");
+                if loading.is_past(entry) {
+                    return;
+                }
+                loading.adding = Some(sub.clone());
+            }
+            // Never "select" here: mpv 0.42 can hang for good when it selects a subtitle
+            // that comes just as the item is replaced.
+            ipc.command_in_background(vec![json!("sub-add"), json!(sub), json!("auto")]).await
+        };
+        let mut added = match sent {
+            Ok(pending) => reply(pending).await,
+            Err(e) => Err(e),
+        };
+        let _turn = turn.lock().await;
+        {
+            let mut loading = loading.lock().expect("loading");
+            if loading.is_past(entry) {
+                return;
+            }
+            loading.adding = None;
+        }
+        if i == 0 && added.is_ok() {
+            // Selects the one that is there: nothing is fetched again.
+            added = ipc.command(vec![json!("sub-add"), json!(sub), json!("cached")]).await;
+        }
+        match added {
+            Ok(_) => {}
+            Err(PlayerError::Gone) => return,
+            Err(e) => tracing::warn!("cannot add subtitle {sub}: {e}"),
+        }
+    }
+}
+
 /// Translate raw mpv events into `PlayerEvent`s.
 async fn pump(
     ipc: Arc<MpvIpc>,
@@ -476,26 +543,25 @@ async fn pump(
                 }
                 let duration = ipc.command(vec![json!("get_property"), json!("duration")]).await;
                 let title = ipc.command(vec![json!("get_property"), json!("media-title")]).await;
-                let subs = {
+                let (subs, interrupted) = {
                     let mut loading = loading.lock().expect("loading");
                     match loading.is_past(current) {
-                        true => Vec::new(),
-                        false => std::mem::take(&mut loading.subs),
+                        true => Default::default(),
+                        false => (
+                            std::mem::take(&mut loading.subs),
+                            std::mem::take(&mut loading.interrupted),
+                        ),
                     }
                 };
-                // The first subtitle (the caller orders them by preference) is shown right away;
-                // the others are only added as tracks.
-                for (i, sub) in subs.into_iter().enumerate() {
-                    // mpv adds a subtitle to whatever it has open by now.
-                    if is_past(current) {
-                        break;
-                    }
-                    let flag = if i == 0 { "select" } else { "auto" };
-                    if let Err(e) =
-                        ipc.command(vec![json!("sub-add"), json!(sub), json!(flag)]).await
-                    {
-                        tracing::warn!("cannot add subtitle {sub}: {e}");
-                    }
+                if !interrupted.is_empty()
+                    && let Err(e) = drop_strays(&ipc, &interrupted).await
+                {
+                    tracing::warn!("cannot remove the subtitles of the item before: {e}");
+                }
+                // The server may take its time to send them: nothing waits for that.
+                if !subs.is_empty() {
+                    let (ipc, loading, turn) = (ipc.clone(), loading.clone(), turn.clone());
+                    tokio::spawn(add_subtitles(ipc, loading, turn, current, subs));
                 }
                 Some(PlayerEvent::FileLoaded {
                     duration_ms: duration.ok().and_then(|v| secs_to_ms(&v)),
@@ -555,6 +621,8 @@ impl Player for MpvPlayer {
             loading.subs = subs;
             loading.first_entry = loading.last_entry + 1;
             loading.failed_entry = None;
+            let interrupted = loading.adding.take();
+            loading.interrupted.extend(interrupted);
         }
         // mpv runs yt-dlp on every http URL; the server's own files need none, and a
         // file the server cannot give would fail behind yt-dlp's message.

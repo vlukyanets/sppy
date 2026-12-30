@@ -64,9 +64,14 @@ pub fn parse_line(line: &str) -> Result<MpvIncoming, WireError> {
     Err(WireError::Unknown(line.to_owned()))
 }
 
-/// Serialize one command, newline-terminated.
-pub fn command_line(request_id: u64, args: &[Value]) -> String {
-    let mut s = json!({ "command": args, "request_id": request_id }).to_string();
+/// Serialize one command, newline-terminated. mpv takes the next command only once it is done
+/// with this one, unless this one runs in the `background`.
+pub fn command_line(request_id: u64, args: &[Value], background: bool) -> String {
+    let mut command = json!({ "command": args, "request_id": request_id });
+    if background {
+        command["async"] = json!(true);
+    }
+    let mut s = command.to_string();
     s.push('\n');
     s
 }
@@ -127,8 +132,12 @@ mod tests {
     #[test]
     fn command_line_format() {
         assert_eq!(
-            command_line(7, &[json!("seek"), json!(12.5), json!("absolute+exact")]),
+            command_line(7, &[json!("seek"), json!(12.5), json!("absolute+exact")], false),
             "{\"command\":[\"seek\",12.5,\"absolute+exact\"],\"request_id\":7}\n"
+        );
+        assert_eq!(
+            command_line(8, &[json!("stop")], true),
+            "{\"async\":true,\"command\":[\"stop\"],\"request_id\":8}\n"
         );
     }
 }

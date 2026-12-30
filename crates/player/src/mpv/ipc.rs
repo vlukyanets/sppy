@@ -164,10 +164,22 @@ impl MpvIpc {
 
     /// Send a command and wait for its reply.
     pub async fn command(&self, args: Vec<Value>) -> Result<Value, PlayerError> {
+        reply(self.send(args, false).await?).await
+    }
+
+    /// Send a command that mpv carries out beside the others; [`reply`] waits for its end.
+    pub async fn command_in_background(
+        &self,
+        args: Vec<Value>,
+    ) -> Result<PendingReply, PlayerError> {
+        self.send(args, true).await
+    }
+
+    async fn send(&self, args: Vec<Value>, background: bool) -> Result<PendingReply, PlayerError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().expect("pending").insert(id, tx);
-        let line = command_line(id, &args);
+        let line = command_line(id, &args, background);
         {
             let mut w = self.writer.lock().await;
             if let Err(e) = w.write_all(line.as_bytes()).await {
@@ -175,8 +187,15 @@ impl MpvIpc {
                 return Err(PlayerError::Ipc(e.to_string()));
             }
         }
-        rx.await.unwrap_or(Err(PlayerError::Gone))
+        Ok(rx)
     }
+}
+
+/// The reply to come to a command sent.
+pub type PendingReply = oneshot::Receiver<Result<Value, PlayerError>>;
+
+pub async fn reply(pending: PendingReply) -> Result<Value, PlayerError> {
+    pending.await.unwrap_or(Err(PlayerError::Gone))
 }
 
 type Halves = (Box<dyn AsyncRead + Send + Unpin>, Writer);
