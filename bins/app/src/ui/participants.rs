@@ -224,25 +224,23 @@ pub fn kick_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
         app.ui.confirm_kick = None;
         return;
     }
-    egui::Window::new("Remove participant").collapsible(false).resizable(false).show(ctx, |ui| {
+    let new_link = &mut app.ui.kick_new_link;
+    let answer = theme::confirm(ctx, "Remove participant", "Remove", snap.connected(), |ui| {
         ui.label(format!("Remove {name} from the room?"));
-        ui.checkbox(&mut app.ui.kick_new_link, "Also change the invite link").on_hover_text(
+        ui.checkbox(new_link, "Also change the invite link").on_hover_text(
             "Otherwise they can come back with the link they have. Those in the room stay; \
-                 others need the new link.",
+             others need the new link.",
         );
-        ui.horizontal(|ui| {
-            if ui.add_enabled(snap.connected(), egui::Button::new("Remove")).clicked() {
-                app.send(UiCommand::Kick(pid));
-                if app.ui.kick_new_link {
-                    app.send(UiCommand::RotateInvite);
-                }
-                app.ui.confirm_kick = None;
-            }
-            if ui.button("Cancel").clicked() {
-                app.ui.confirm_kick = None;
-            }
-        });
     });
+    if answer == Some(true) {
+        app.send(UiCommand::Kick(pid));
+        if app.ui.kick_new_link {
+            app.send(UiCommand::RotateInvite);
+        }
+    }
+    if answer.is_some() {
+        app.ui.confirm_kick = None;
+    }
 }
 
 #[cfg(test)]

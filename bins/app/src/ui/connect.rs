@@ -445,23 +445,13 @@ pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapsh
     if !app.ui.confirm_stop_hosting {
         return;
     }
-    egui::Window::new("Stop hosting")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.label("Others are in your room. Stopping the server disconnects everyone.");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.add(theme::primary("Stop hosting")).clicked() {
-                    app.ui.confirm_stop_hosting = false;
-                    app.stop_hosting();
-                }
-                if ui.button("Cancel").clicked() {
-                    app.ui.confirm_stop_hosting = false;
-                }
-            });
-        });
+    let answer = theme::confirm(ctx, "Stop hosting", "Stop hosting", true, |ui| {
+        ui.label("Others are in your room. Stopping the server disconnects everyone.");
+    });
+    app.ui.confirm_stop_hosting = answer.is_none();
+    if answer == Some(true) {
+        app.stop_hosting();
+    }
 }
 
 #[cfg(test)]

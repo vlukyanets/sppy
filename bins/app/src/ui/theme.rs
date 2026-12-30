@@ -186,6 +186,35 @@ pub fn primary(text: impl Into<String>) -> egui::Button<'static> {
         .fill(ACCENT.gamma_multiply(0.85))
 }
 
+/// Asks before something that cannot be taken back: `about` says what, `action` is the
+/// button that does it, dimmed unless `enabled`. The answer, once there is one.
+pub fn confirm(
+    ctx: &egui::Context,
+    title: &str,
+    action: &str,
+    enabled: bool,
+    about: impl FnOnce(&mut egui::Ui),
+) -> Option<bool> {
+    let mut answer = None;
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            about(ui);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(enabled, primary(action)).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    answer
+}
+
 /// Background of the side and top panels: a shade darker than the content.
 pub fn panel_frame(ui: &egui::Ui, margin: Margin) -> egui::Frame {
     let fill = if ui.visuals().dark_mode { SIDE } else { ui.visuals().faint_bg_color };
