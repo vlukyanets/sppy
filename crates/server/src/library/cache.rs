@@ -64,7 +64,7 @@ impl FingerprintCache {
         let mut list: Vec<&Entry> = self.entries.values().collect();
         list.sort_by(|a, b| a.path.cmp(&b.path));
         let json = serde_json::to_vec(&list).expect("cache always serializes");
-        crate::tokens::write_private_atomic(&data_dir.join(FILE_NAME), &json)
+        sppy_common::file::replace_private_synced(&data_dir.join(FILE_NAME), &json)
     }
 
     fn entry(&self, path: &Path, size: u64, mtime: SystemTime) -> Option<&Entry> {

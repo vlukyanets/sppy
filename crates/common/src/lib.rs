@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod duration;
+pub mod file;
 pub mod folders;
 pub mod link;
 pub mod media;

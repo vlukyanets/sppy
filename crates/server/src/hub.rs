@@ -1331,11 +1331,13 @@ mod tests {
     fn a_slow_disk_does_not_hold_up_the_room() {
         let dir = tempfile::tempdir().unwrap();
         let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
-        // Whoever opens a named pipe to write waits until someone reads it.
-        let tmp = dir.path().join("state.tmp");
-        assert!(std::process::Command::new("mkfifo").arg(&tmp).status().unwrap().success());
         // Its tokens have just been made.
         slot.watch_files(false);
+        // A save looks at them first, and whoever reads a named pipe waits for a writer.
+        let file = dir.path().join(tokens::TOKENS_FILE);
+        let tokens = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
         slot.dirty = true;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1347,9 +1349,9 @@ mod tests {
             let _ = tx.send(slot);
         });
         let mut slot = rx.recv_timeout(Duration::from_secs(10)).expect("the save is waited for");
-        let _alone = failing_saves();
-        std::fs::File::open(&tmp).unwrap();
-        std::fs::remove_file(&tmp).unwrap();
+        std::fs::write(&file, &tokens).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, &tokens).unwrap();
         slot.save(20_000, false);
         assert!(dir.path().join("state.json").is_file());
         assert!(!slot.dirty);

@@ -36,7 +36,7 @@ impl LibraryKey {
                 let key = LibraryKey(rand::random());
                 fs::create_dir_all(data_dir)?;
                 let text = URL_SAFE_NO_PAD.encode(key.0);
-                crate::tokens::write_private_atomic(&path, text.as_bytes())?;
+                sppy_common::file::replace_private_synced(&path, text.as_bytes())?;
                 Ok(key)
             }
             Err(e) => Err(e.into()),

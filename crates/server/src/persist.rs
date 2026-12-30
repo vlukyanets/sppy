@@ -3,8 +3,9 @@
 use std::fs;
 use std::path::Path;
 
+use sppy_common::file::replace_private_synced;
+
 use crate::room::PersistedState;
-use crate::tokens::write_private_atomic;
 
 const FILE_NAME: &str = "state.json";
 
@@ -30,5 +31,5 @@ pub fn load_state(data_dir: &Path) -> Option<PersistedState> {
 pub fn save_state(data_dir: &Path, state: &PersistedState) -> std::io::Result<()> {
     fs::create_dir_all(data_dir)?;
     let json = serde_json::to_vec_pretty(state).expect("state always serializes");
-    write_private_atomic(&data_dir.join(FILE_NAME), &json)
+    replace_private_synced(&data_dir.join(FILE_NAME), &json)
 }
