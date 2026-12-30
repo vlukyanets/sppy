@@ -3,7 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use sppy_client_core::connection::{AuthToken, ConnEvent, SessionToken, spawn_connection};
+use sppy_client_core::connection::{AuthToken, ConnInput, SessionToken, spawn_connection};
 use sppy_client_core::link::ServerAddress;
 use sppy_proto::*;
 
@@ -17,7 +17,7 @@ fn pinned(addr: std::net::SocketAddr, pin: &str) -> ServerAddress {
     }
 }
 
-async fn next_event(h: &mut sppy_client_core::connection::ConnectionHandle) -> ConnEvent {
+async fn next_event(h: &mut sppy_client_core::connection::ConnectionHandle) -> ConnInput {
     tokio::time::timeout(Duration::from_secs(10), h.events.recv())
         .await
         .expect("timed out")
@@ -26,7 +26,7 @@ async fn next_event(h: &mut sppy_client_core::connection::ConnectionHandle) -> C
 
 async fn wait_connected(h: &mut sppy_client_core::connection::ConnectionHandle) -> Welcome {
     loop {
-        if let ConnEvent::Connected { welcome, .. } = next_event(h).await {
+        if let ConnInput::Connected { welcome, .. } = next_event(h).await {
             return welcome;
         }
     }
@@ -59,7 +59,7 @@ async fn progress_travels_with_the_ping() {
     let sources = vec![Source::Url { url: "https://example.org/a".into() }];
     h.tx.send(ClientMsg::command(1, Action::PlaylistAdd { sources, after: None })).unwrap();
     let run = loop {
-        if let ConnEvent::Message(ServerMsg::Playback(p)) = next_event(&mut h).await
+        if let ConnInput::Message(ServerMsg::Playback(p)) = next_event(&mut h).await
             && p.item_id.is_some()
         {
             break p.run;
@@ -73,7 +73,7 @@ async fn progress_travels_with_the_ping() {
         drift_ms: None,
     }));
     loop {
-        if let ConnEvent::Message(ServerMsg::ProgressBatch { entries }) = next_event(&mut h).await {
+        if let ConnInput::Message(ServerMsg::ProgressBatch { entries }) = next_event(&mut h).await {
             assert_eq!(entries[0].delivery, delivery);
             break;
         }
@@ -122,11 +122,11 @@ async fn bad_token_is_final() {
     let mut h = spawn_connection(addr, AuthToken::Invite("wrong".into()), "alice".into());
     loop {
         match next_event(&mut h).await {
-            ConnEvent::Rejected { code, .. } => {
+            ConnInput::Rejected { code, .. } => {
                 assert_eq!(code, ErrorCode::BadToken);
                 break;
             }
-            ConnEvent::Connected { .. } => panic!("must not connect"),
+            ConnInput::Connected { .. } => panic!("must not connect"),
             _ => {}
         }
     }
@@ -141,7 +141,7 @@ async fn reports_reconnecting_when_server_down() {
     let addr = pinned("127.0.0.1:9".parse().unwrap(), "nobody");
     let mut h = spawn_connection(addr, AuthToken::Invite("x".into()), "alice".into());
     match next_event(&mut h).await {
-        ConnEvent::Reconnecting { attempt, .. } => assert_eq!(attempt, 1),
+        ConnInput::Reconnecting { attempt, .. } => assert_eq!(attempt, 1),
         other => panic!("{other:?}"),
     }
 }
@@ -164,11 +164,11 @@ async fn nickname_held_by_a_dropped_session_is_retried() {
     let mut h = spawn_connection(addr, AuthToken::Invite(server.invite_token()), "alice".into());
     loop {
         match next_event(&mut h).await {
-            ConnEvent::Connected { welcome, .. } => {
+            ConnInput::Connected { welcome, .. } => {
                 assert_eq!(welcome.room.participants.len(), 1);
                 break;
             }
-            ConnEvent::Rejected { code, .. } => panic!("gave up with {code:?}"),
+            ConnInput::Rejected { code, .. } => panic!("gave up with {code:?}"),
             _ => {}
         }
     }
@@ -226,8 +226,8 @@ async fn a_join_refused_for_too_many_is_tried_again() {
         let mut h = spawn_connection(addr, invite, format!("guest {i}"));
         loop {
             match next_event(&mut h).await {
-                ConnEvent::Connected { .. } => break,
-                ConnEvent::Reconnecting { reason, refused: code, .. } => {
+                ConnInput::Connected { .. } => break,
+                ConnInput::Reconnecting { reason, refused: code, .. } => {
                     assert!(reason.contains("too many"), "{reason}");
                     assert_eq!(code, Some(ErrorCode::TooManyRequests));
                     refused = true;
@@ -253,10 +253,10 @@ async fn a_nickname_in_use_is_tried_again_and_named_as_the_reason() {
         spawn_connection(addr, AuthToken::Invite(server.invite_token()), "ann".into())
     };
     let mut first = join();
-    assert!(matches!(next_event(&mut first).await, ConnEvent::Connected { .. }));
+    assert!(matches!(next_event(&mut first).await, ConnInput::Connected { .. }));
     let mut second = join();
     match next_event(&mut second).await {
-        ConnEvent::Reconnecting { attempt: 1, refused, .. } => {
+        ConnInput::Reconnecting { attempt: 1, refused, .. } => {
             assert_eq!(refused, Some(ErrorCode::NicknameTaken));
         }
         other => panic!("{other:?}"),

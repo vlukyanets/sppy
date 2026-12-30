@@ -22,14 +22,7 @@ pub const DEFAULT_BACKOFF: [Duration; 5] = [
 /// Spec §5.3: progress is reported at most once per second.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(1000);
 
-pub use sppy_client_machine::io::{DownloadJob, Priority};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DownloadEvent {
-    Progress { file_id: FileId, bytes: u64, total: u64 },
-    Done { file_id: FileId },
-    Failed { file_id: FileId, attempts: u32 },
-}
+pub use sppy_client_machine::io::{DownloadInput, DownloadJob, Priority};
 
 /// `<dest>.part`
 pub fn part_path(dest: &Path) -> PathBuf {
@@ -50,7 +43,7 @@ pub struct Downloader {
 }
 
 impl Downloader {
-    pub fn spawn(client: reqwest::Client) -> (Downloader, mpsc::UnboundedReceiver<DownloadEvent>) {
+    pub fn spawn(client: reqwest::Client) -> (Downloader, mpsc::UnboundedReceiver<DownloadInput>) {
         Self::with_backoff(client, DEFAULT_BACKOFF.to_vec())
     }
 
@@ -59,7 +52,7 @@ impl Downloader {
     pub fn with_backoff(
         client: reqwest::Client,
         backoff: Vec<Duration>,
-    ) -> (Downloader, mpsc::UnboundedReceiver<DownloadEvent>) {
+    ) -> (Downloader, mpsc::UnboundedReceiver<DownloadInput>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         tokio::spawn(worker(client, backoff, rx, ev_tx));
@@ -90,7 +83,7 @@ async fn worker(
     client: reqwest::Client,
     backoff: Vec<Duration>,
     mut rx: mpsc::UnboundedReceiver<Cmd>,
-    ev_tx: mpsc::UnboundedSender<DownloadEvent>,
+    ev_tx: mpsc::UnboundedSender<DownloadInput>,
 ) {
     let mut queue: VecDeque<(DownloadJob, Priority)> = VecDeque::new();
     let mut active: Option<Active> = None;
@@ -168,7 +161,7 @@ async fn run_job(
     client: reqwest::Client,
     backoff: Vec<Duration>,
     job: DownloadJob,
-    ev_tx: mpsc::UnboundedSender<DownloadEvent>,
+    ev_tx: mpsc::UnboundedSender<DownloadInput>,
 ) {
     let limit = backoff.len().max(1) as u32;
     let on_disk = async || tokio::fs::metadata(part_path(&job.dest)).await.map_or(0, |m| m.len());
@@ -194,7 +187,7 @@ async fn run_job(
                 let line = format!("download of {} failed (attempt {attempts}): {e}", job.url);
                 tracing::warn!("{line}");
                 if attempts >= limit || matches!(e, Failure::Final(_)) {
-                    let _ = ev_tx.send(DownloadEvent::Failed { file_id: job.file_id, attempts });
+                    let _ = ev_tx.send(DownloadInput::Failed { file_id: job.file_id, attempts });
                     return;
                 }
                 tokio::time::sleep(backoff[attempts as usize - 1]).await;
@@ -203,7 +196,7 @@ async fn run_job(
     }
     let video = tokio::fs::metadata(&job.dest).await.map_or(job.max_bytes, |m| m.len());
     fetch_subtitles(&client, &job.subs, job.max_bytes.saturating_sub(video)).await;
-    let _ = ev_tx.send(DownloadEvent::Done { file_id: job.file_id });
+    let _ = ev_tx.send(DownloadInput::Done { file_id: job.file_id });
 }
 
 /// Total size from `Content-Range: bytes a-b/T` (or `bytes */T`).
@@ -255,7 +248,7 @@ impl std::fmt::Display for Failure {
 async fn download_once(
     client: &reqwest::Client,
     job: &DownloadJob,
-    ev_tx: &mpsc::UnboundedSender<DownloadEvent>,
+    ev_tx: &mpsc::UnboundedSender<DownloadInput>,
 ) -> Result<(), Failure> {
     let part = part_path(&job.dest);
     if let Some(dir) = job.dest.parent() {
@@ -279,7 +272,7 @@ async fn download_once(
         StatusCode::RANGE_NOT_SATISFIABLE if content_range_total(&resp) == Some(have) => {
             // The part file is already complete.
             finish(&part, job).await?;
-            let _ = ev_tx.send(DownloadEvent::Progress {
+            let _ = ev_tx.send(DownloadInput::Progress {
                 file_id: job.file_id.clone(),
                 bytes: have,
                 total: have,
@@ -331,7 +324,7 @@ async fn download_once(
         if last.elapsed() >= PROGRESS_INTERVAL {
             last = Instant::now();
             let _ =
-                ev_tx.send(DownloadEvent::Progress { file_id: job.file_id.clone(), bytes, total });
+                ev_tx.send(DownloadInput::Progress { file_id: job.file_id.clone(), bytes, total });
         }
     }
     file.flush().await.map_err(|e| e.to_string())?;
@@ -340,7 +333,7 @@ async fn download_once(
         return Err(format!("incomplete download: {bytes} of {total} bytes").into());
     }
     finish(&part, job).await?;
-    let _ = ev_tx.send(DownloadEvent::Progress { file_id: job.file_id.clone(), bytes, total });
+    let _ = ev_tx.send(DownloadInput::Progress { file_id: job.file_id.clone(), bytes, total });
     Ok(())
 }
 

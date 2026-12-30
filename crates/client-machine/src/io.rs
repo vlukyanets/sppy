@@ -71,7 +71,8 @@ pub enum Input {
 pub enum ConnInput {
     Connected {
         welcome: Welcome,
-        /// Back in the same seat with the session token, not a new join.
+        /// Back in the same seat with the session token (which the welcome replaces), not
+        /// a new join.
         resumed: bool,
     },
     Message(ServerMsg),
@@ -86,7 +87,7 @@ pub enum ConnInput {
         /// The server answered, but does not let us in yet; `None`: it was not reached.
         refused: Option<ErrorCode>,
     },
-    /// The server refused us for good; the connection stops.
+    /// The server refused us for good (bad token, version mismatch, …); the connection stops.
     Rejected {
         code: ErrorCode,
         message: String,
