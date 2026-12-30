@@ -5,6 +5,25 @@ use std::path::PathBuf;
 use sppy_common::config::ServerConfig;
 use sppy_server::{ServerError, ServerHandle};
 
+use crate::job::Job;
+
+/// The embedded server.
+#[derive(Default)]
+pub enum Hosting {
+    #[default]
+    Off,
+    /// `join`: its room is joined once it is up, unless its user went elsewhere meanwhile.
+    Starting {
+        job: Job<Result<ServerHandle, String>>,
+        join: bool,
+        /// Its other end goes once the server before this one has stopped.
+        before: tokio::sync::oneshot::Receiver<()>,
+    },
+    Running(ServerHandle),
+    /// It saves the room, and has the port and the room's files until it has stopped.
+    Stopping(tokio::task::JoinHandle<()>),
+}
+
 pub async fn become_host(
     cfg: ServerConfig,
     data_dir: PathBuf,

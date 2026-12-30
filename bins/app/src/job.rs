@@ -27,14 +27,18 @@ impl<T: Send + 'static> Job<T> {
         Job(rx)
     }
 
-    /// How the work in `slot` ended, once; the slot is empty then. `None` while it goes on
-    /// and when there is none.
+    /// How the work ended, once; `None` while it goes on.
+    pub fn poll(&self) -> Option<Result<T, Died>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(Ok(result)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Died)),
+        }
+    }
+
+    /// [`Job::poll`] for the work in `slot`, if there is any; once ended it leaves the slot.
     pub fn take(slot: &mut Option<Job<T>>) -> Option<Result<T, Died>> {
-        let ended = match slot.as_ref()?.0.try_recv() {
-            Ok(result) => Ok(result),
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(Died),
-        };
+        let ended = slot.as_ref()?.poll()?;
         *slot = None;
         Some(ended)
     }

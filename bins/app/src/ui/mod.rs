@@ -198,7 +198,7 @@ pub fn banners(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             });
         });
     }
-    if app.host.is_some() && app.config.host.media.is_empty() {
+    if app.host().is_some() && app.config.host.media.is_empty() {
         theme::callout(ui, theme::ACCENT, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Nothing is shared yet: add a folder in Settings → My media folders.");
