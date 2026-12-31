@@ -246,7 +246,7 @@ fn cards(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot, edited: &mut Edi
     player::ytdlp_card(ui, &mut c.player.ytdlp, &mut edited.ytdlp_options);
     folders::card(ui, edited, app.picker.is_free(), snap.local.indexed_files, &mut asked);
     if snap.is_host
-        && app.host().is_none()
+        && !app.in_own_room()
         && let Some(server) = &snap.server_folders
     {
         folders::server_folders(&mut app.ui.room, &send, ui, server, snap.connected());
