@@ -402,6 +402,41 @@ async fn mpv_does_not_ask_a_proxy_for_what_is_on_this_computer() {
     assert_eq!(asked.await.expect("nobody was asked"), "the relay");
 }
 
+/// The player is tried again and again: each time a file would stay until sppy is closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_mpv_that_hangs_up_at_once_leaves_no_socket() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (mpv, told) = (dir.path().join("mpv"), dir.path().join("told"));
+    // It tells the test where to listen, and the test plays the rest of it.
+    let script = format!(
+        "#!/bin/sh\nfor a; do case $a in --input-ipc-server=*) printf %s \"${{a#*=}}\" \
+         >'{0}.new'; mv '{0}.new' '{0}';; esac; done\nexec sleep 60\n",
+        told.display()
+    );
+    std::fs::write(&mpv, script).unwrap();
+    std::fs::set_permissions(&mpv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = MpvConfig { headless: true, path: mpv, ..MpvConfig::default() };
+    let launched = tokio::spawn(async move { MpvLauncher::new(cfg).launch().await.map(drop) });
+    let hung_up = async {
+        let socket = loop {
+            match std::fs::read_to_string(&told) {
+                Ok(path) => break std::path::PathBuf::from(path),
+                Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        };
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        drop(listener.accept().await.unwrap());
+        socket
+    };
+    let socket = tokio::time::timeout(Duration::from_secs(10), hung_up).await.expect("no launch");
+    assert!(launched.await.unwrap().is_err(), "it hung up");
+    let left = socket.exists();
+    let _ = std::fs::remove_file(&socket);
+    assert!(!left, "{} is left", socket.display());
+}
+
 /// Subtitles come from the server, one after another. The room does not wait for them, nor
 /// does mpv leave a command undone meanwhile.
 #[tokio::test]

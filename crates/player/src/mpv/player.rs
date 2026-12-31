@@ -193,6 +193,15 @@ fn remove_socket(path: &IpcPath) {
     let _ = path;
 }
 
+/// Removes the socket when dropped, however far the launch has come: a killed mpv leaves it.
+struct SocketFile(IpcPath);
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        remove_socket(&self.0);
+    }
+}
+
 fn secs_to_ms(v: &Value) -> Option<u64> {
     v.as_f64().filter(|s| s.is_finite() && *s >= 0.0).map(|s| (s * 1000.0).round() as u64)
 }
@@ -227,6 +236,7 @@ impl MpvPlayer {
             super::ipc::cleanup_stale_sockets(&std::env::temp_dir());
         }
         let ipc_path = new_ipc_path();
+        let socket = SocketFile(ipc_path.clone());
         let mut command = process::command(&cfg.path);
         command.args(cfg.args(&ipc_path));
         let mut child = process::spawn(command, "mpv", &cfg.path)?;
@@ -255,10 +265,9 @@ impl MpvPlayer {
         let turn: Arc<tokio::sync::Mutex<()>> = Arc::default();
         tokio::spawn(pump(ipc.clone(), raw_events, tx.clone(), loading.clone(), turn.clone()));
 
-        let socket = ipc_path.clone();
         let kill = process::watch(child, move |code| {
             let _ = tx.send((None, PlayerEvent::Exited { code }));
-            remove_socket(&socket);
+            drop(socket);
         });
         Ok(MpvPlayer {
             ipc,
