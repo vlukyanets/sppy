@@ -65,18 +65,11 @@ fn folder_names(m: &ServerMsg) -> Vec<String> {
     }
 }
 
-fn library_roots(m: &ServerMsg) -> Option<Vec<String>> {
-    match m {
-        ServerMsg::Library { roots } => Some(
-            roots
-                .iter()
-                .map(|r| match r {
-                    LibraryNode::Dir { name, .. } | LibraryNode::File { name, .. } => name.clone(),
-                })
-                .collect(),
-        ),
-        _ => None,
-    }
+fn root_names(roots: &[LibraryNode]) -> Vec<String> {
+    let name = |root: &LibraryNode| match root {
+        LibraryNode::Dir { name, .. } | LibraryNode::File { name, .. } => name.clone(),
+    };
+    roots.iter().map(name).collect()
 }
 
 #[tokio::test]
@@ -95,7 +88,7 @@ async fn host_adds_and_removes_folders_and_the_config_keeps_them() {
     let m = h.recv_until(is_folders).await;
     assert_eq!(folder_names(&m), ["Movies".to_owned(), series_name.clone()]);
     let both = vec!["Movies".to_owned(), series_name.clone()];
-    h.recv_until(|m| library_roots(m).as_ref() == Some(&both)).await;
+    h.library_until(|roots| root_names(roots) == both).await;
 
     let text = std::fs::read_to_string(&s.config_file).unwrap();
     assert!(text.starts_with("# keep me\nstall_hold_secs = 7\n"), "{text}");
@@ -108,7 +101,7 @@ async fn host_adds_and_removes_folders_and_the_config_keeps_them() {
     let m = h.recv_until(is_folders).await;
     assert_eq!(folder_names(&m), std::slice::from_ref(&series_name));
     let only = vec![series_name];
-    h.recv_until(|m| library_roots(m).as_ref() == Some(&only)).await;
+    h.library_until(|roots| root_names(roots) == only).await;
     let saved = ServerConfig::from_toml(&std::fs::read_to_string(&s.config_file).unwrap()).unwrap();
     assert_eq!(saved.media.len(), 1);
     s.server.shutdown().await;
@@ -244,7 +237,7 @@ async fn the_embedding_app_replaces_the_folders_directly() {
     server.set_media_folders(vec![MediaRoot { name: "TV".into(), path: series.path().into() }]);
     let m = h.recv_until(is_folders).await;
     assert_eq!(folder_names(&m), ["TV".to_owned()]);
-    h.recv_until(|m| library_roots(m) == Some(vec!["TV".to_owned()])).await;
+    h.library_until(|roots| root_names(roots) == ["TV"]).await;
     assert!(!dir.path().join("server.toml").exists(), "nothing written without a config file");
     server.shutdown().await;
 }

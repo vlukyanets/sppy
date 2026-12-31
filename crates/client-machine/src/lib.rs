@@ -80,6 +80,7 @@ impl ClientMachine {
             Input::Located { epoch, .. }
             | Input::Fingerprinted { epoch, .. }
             | Input::SubtitlesFetched { epoch, .. }
+            | Input::LibraryFetched { epoch, .. }
                 if epoch != self.epoch => {}
             Input::Located { item_id, purpose, found, .. } => {
                 self.on_located(item_id, purpose, found)
@@ -88,6 +89,7 @@ impl ClientMachine {
                 self.on_fingerprinted(item_id, path, result)
             }
             Input::SubtitlesFetched { item_id, .. } => self.on_subtitles_fetched(item_id),
+            Input::LibraryFetched { list, .. } => self.on_library_fetched(list),
             Input::LocalScanned { files } => self.on_local_scanned(files),
             Input::CacheUsed { bytes } => self.local.cache_used_bytes = bytes,
             Input::Tick => self.on_tick(),
@@ -107,7 +109,7 @@ impl ClientMachine {
             playlist: c.playlist.clone(),
             playback: c.playback.clone(),
             progress: c.progress.clone(),
-            library: c.library.clone(),
+            library: c.library.roots.clone(),
             invite_token: c.invite_token.clone(),
             server_folders: c.server_folders.clone(),
             player_open: self.player.is_open(),

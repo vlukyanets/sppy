@@ -422,7 +422,7 @@ client.toml. Refused by a newer server, they show a *Get the latest sppy* link i
    With `sppy-server`: `sppy-server rotate-cert` prints links with a new pin; the server
    still answers the old ones until restarted, and after the restart only the new ones
    connect (the old ones say the certificate does not match).
-4. `curl -v http://<address>:8740/ws` and `curl -v http://<address>:8740/media/x` get the
+4. `curl -v http://<address>:8740/ws`, `…/library` and `…/media/x` get the
    connection closed with no answer: nothing is served without TLS.
    `public_address = "sppy://<name>"` in `server.toml` → `sppy-server` prints links to
    this machine's address and a note that public_address is not an address.

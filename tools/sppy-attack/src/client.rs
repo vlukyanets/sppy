@@ -121,8 +121,8 @@ fn script() -> Vec<(&'static str, Message)> {
         ("a binary frame", Message::binary(vec![0xFFu8; 4096])),
         ("deeply nested JSON", Message::text("[".repeat(200_000))),
         (
-            "a library a thousand folders deep",
-            text(&ServerMsg::Library { roots: vec![deep_library(1000)] }),
+            "a library that never comes, by a very long name",
+            text(&ServerMsg::Library { version: "x".repeat(1 << 20) }),
         ),
         (
             "an invite token with a path in it",
@@ -134,20 +134,6 @@ fn script() -> Vec<(&'static str, Message)> {
         ),
     ]);
     steps
-}
-
-fn deep_library(depth: usize) -> LibraryNode {
-    let mut node = LibraryNode::File {
-        file_id: FileId("../../evil".into()),
-        name: "deep.mkv".into(),
-        size: u64::MAX,
-        fingerprint: None,
-        subtitles: vec![],
-    };
-    for _ in 0..depth {
-        node = LibraryNode::Dir { name: "d".into(), children: vec![node] };
-    }
-    node
 }
 
 /// Listen on `listen` and treat every app that connects with the hostile script. Over TLS

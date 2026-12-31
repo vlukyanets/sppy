@@ -10,7 +10,9 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use sppy_common::link::ServerAddress;
-use sppy_proto::{Auth, ClientMsg, PROTOCOL_VERSION, ServerMsg, Welcome};
+use sppy_proto::{
+    Auth, ClientMsg, FileId, LibraryList, LibraryNode, PROTOCOL_VERSION, ServerMsg, Welcome,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -187,6 +189,30 @@ impl Target {
         let n = tokio::time::timeout(ANSWER, s.read(&mut buf)).await.unwrap_or(Ok(0)).unwrap_or(0);
         let text = String::from_utf8_lossy(&buf[..n]).into_owned();
         Ok(text.lines().next().unwrap_or_default().to_owned())
+    }
+
+    /// The first file of the server's library.
+    pub async fn library_file(&self, token: &str) -> Result<Option<FileId>> {
+        fn first(nodes: &[LibraryNode]) -> Option<FileId> {
+            nodes.iter().find_map(|n| match n {
+                LibraryNode::File { file_id, .. } => Some(file_id.clone()),
+                LibraryNode::Dir { children, .. } => first(children),
+            })
+        }
+        let mut s = self.stream().await?;
+        // HTTP/1.0: the answer comes in one piece, up to the end of the connection.
+        let request = format!("GET /library HTTP/1.0\r\nAuthorization: Bearer {token}\r\n\r\n");
+        s.write_all(request.as_bytes()).await?;
+        let mut answer = Vec::new();
+        tokio::time::timeout(ANSWER, s.read_to_end(&mut answer)).await??;
+        let body = answer.windows(4).position(|w| w == b"\r\n\r\n").map(|at| &answer[at + 4..]);
+        let json = body
+            .and_then(|b| miniz_oxide::inflate::decompress_to_vec_zlib(b).ok())
+            .ok_or_else(|| {
+                let status = String::from_utf8_lossy(&answer);
+                anyhow!("no library came: {}", status.lines().next().unwrap_or("no answer"))
+            })?;
+        Ok(first(&serde_json::from_slice::<LibraryList>(&json)?.roots))
     }
 }
 

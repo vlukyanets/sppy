@@ -403,7 +403,7 @@ pub async fn values(t: &Target) -> Result<Report> {
 /// file (the player names it after its URL).
 pub async fn titles(t: &Target) -> Result<Report> {
     let mut r = Report::new("titles", "titles and lengths a player reports");
-    let (mut ws, _) = t.join("titler").await?;
+    let (mut ws, welcome) = t.join("titler").await?;
     let (mut watcher, _) = t.join("titler-watch").await?;
     let (item, run) = match current_link(&mut ws, &unique_link("titles")).await {
         Ok(started) => started,
@@ -463,12 +463,8 @@ pub async fn titles(t: &Target) -> Result<Report> {
     }
     remove(&mut ws, item).await;
 
-    // A library file's title: the player would report its URL. The server sends the library
-    // once, on join, and the wait for the link above skipped it: come in anew
-    // (under another name: the server may not have seen the first one leave yet).
-    leave(ws).await;
-    let (mut ws, _) = t.join("titler-file").await?;
-    match library_file(&mut ws).await? {
+    // A library file's title: the player would report its URL.
+    match library_file(t, &mut ws, &welcome.session_token).await? {
         Some(file_item) => {
             let run = select(&mut ws, file_item).await?;
             let secret = "media?t=0123456789-leaked-token";
@@ -507,19 +503,8 @@ pub async fn titles(t: &Target) -> Result<Report> {
 }
 
 /// The first file of the library, added to the playlist: its item.
-async fn library_file(ws: &mut net::Ws) -> Result<Option<ItemId>> {
-    fn first(nodes: &[sppy_proto::LibraryNode]) -> Option<sppy_proto::FileId> {
-        nodes.iter().find_map(|n| match n {
-            sppy_proto::LibraryNode::File { file_id, .. } => Some(file_id.clone()),
-            sppy_proto::LibraryNode::Dir { children, .. } => first(children),
-        })
-    }
-    let Some(ServerMsg::Library { roots }) =
-        until(ws, |m| matches!(m, ServerMsg::Library { .. })).await
-    else {
-        return Ok(None);
-    };
-    let Some(file_id) = first(&roots) else { return Ok(None) };
+async fn library_file(t: &Target, ws: &mut net::Ws, token: &str) -> Result<Option<ItemId>> {
+    let Some(file_id) = t.library_file(token).await? else { return Ok(None) };
     let source = Source::File { file_id };
     send(
         ws,

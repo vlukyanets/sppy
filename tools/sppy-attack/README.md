@@ -48,7 +48,7 @@ its two halves, for two servers at the same time. One at a time: `sppy-attack <a
 | `never-there` | a guest always catching up with the room that waits, and never there (`--host-link` as for `lag`) | a stop ends by itself; *Start without them* and *Don't wait* work; the third one is told to who controls the room |
 | `fake-stall` | a guest pretending to buffer, shortly again and again, then for ever | short ones stop nobody; started without them, the room is not held by the same stall |
 | `ghosts` | three guests who hold up a start and vanish without a Bye | the item starts |
-| `media` | `/media` without or with a wrong token, made-up ids, a range past the end, 50 downloads | nothing without a token |
+| `media` | `/media` without or with a wrong token, `/library` without one, made-up ids, a range past the end, 50 downloads | nothing without a token |
 | `pending` | WebSockets that never say Hello | 32 per address, closed after 5 s (or sooner, to make way for newer ones) |
 | `slowloris` | requests whose headers never end | closed after 10 s |
 | `conn-flood` | 300 idle TCP connections | 32 per address (64 once they show a token) |
@@ -92,6 +92,6 @@ Join the `sppys://127.0.0.1:18799/any-token#<pin>` link it prints (it makes a ce
 of its own at every start) from the app. The fake server answers with a
 welcome full of tricky values, then sends links the player could read differently, paths
 up, a 1 MB chat line, lines that pass for two people, unknown and broken messages, a
-library a thousand folders deep, positions past 2^63 ms; then it answers pings with a
+library that never comes, positions past 2^63 ms; then it answers pings with a
 clock past 2^63 ms. The app should not crash or hang, should ask before
 opening any of the links and refuse the ones that are not plain http(s).

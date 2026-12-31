@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use tokio::task::JoinHandle;
@@ -151,6 +151,8 @@ pub struct Relay {
     /// Other programs on this computer do not know the random key, so they cannot fetch
     /// the server's media with this participant's token.
     pub base: String,
+    /// The server itself, for the app's own requests.
+    pub(crate) upstream: Upstream,
     task: JoinHandle<()>,
 }
 
@@ -160,12 +162,32 @@ impl Drop for Relay {
     }
 }
 
-struct Upstream {
+/// The server, asked with the pin check and the session token.
+#[derive(Clone)]
+pub(crate) struct Upstream {
     base: String,
-    /// `/<key>`, the start of every path the relay answers.
-    prefix: String,
     token: SessionToken,
     client: reqwest::Client,
+}
+
+impl Upstream {
+    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let out = self.client.request(method, format!("{}{path}", self.base));
+        match self.token.get() {
+            Some(token) => out.bearer_auth(token),
+            None => out,
+        }
+    }
+
+    pub(crate) fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        self.request(Method::GET, path)
+    }
+}
+
+struct Relaying {
+    upstream: Upstream,
+    /// `/<key>`, the start of every path the relay answers.
+    prefix: String,
 }
 
 /// Relay to `upstream` (`https://host:port`), whose certificate has `pin` (with no pin, one
@@ -190,14 +212,15 @@ pub fn start(upstream: String, pin: Option<&str>, token: SessionToken) -> std::i
     let prefix = format!("/{}", random_key()?);
     let base = format!("http://{}{prefix}", listener.local_addr()?);
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    let state = Arc::new(Upstream { base: upstream, prefix, token, client });
+    let upstream = Upstream { base: upstream, token, client };
+    let state = Arc::new(Relaying { upstream: upstream.clone(), prefix });
     let app = axum::Router::new().fallback(forward).with_state(state);
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             tracing::debug!("media relay stopped: {e}");
         }
     });
-    Ok(Relay { base, task })
+    Ok(Relay { base, upstream, task })
 }
 
 /// 128 random bits, hex.
@@ -207,15 +230,12 @@ fn random_key() -> std::io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-async fn forward(State(up): State<Arc<Upstream>>, req: Request) -> Response {
+async fn forward(State(up): State<Arc<Relaying>>, req: Request) -> Response {
     let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
     let Some(path) = path.strip_prefix(up.prefix.as_str()).filter(|p| p.starts_with('/')) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mut out = up.client.request(req.method().clone(), format!("{}{path}", up.base));
-    if let Some(token) = up.token.get() {
-        out = out.bearer_auth(token);
-    }
+    let mut out = up.upstream.request(req.method().clone(), path);
     for name in REQUEST_HEADERS {
         if let Some(v) = req.headers().get(&name) {
             out = out.header(name, v);

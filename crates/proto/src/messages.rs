@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
 use crate::ids::{ParticipantId, ReqId, RunId};
-use crate::library::{FolderAdding, LibraryNode, MediaFolder};
+use crate::library::{FolderAdding, MediaFolder};
 use crate::notice::NoticeAction;
 use crate::state::{ChatMessage, Item, PlaybackState, ProgressEntry, Report, RoomState, Telemetry};
 
@@ -199,8 +199,11 @@ pub enum ServerMsg {
         req_id: ReqId,
         code: ErrorCode,
     },
+    /// Which library there is (on join and after every change), to be fetched as a
+    /// [`crate::LibraryList`] unless the client has this version: it can take megabytes, and
+    /// what the room says must not wait behind it.
     Library {
-        roots: Vec<LibraryNode>,
+        version: String,
     },
     InviteToken {
         token: String,

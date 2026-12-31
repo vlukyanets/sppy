@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 
 use crate::clock::ServerClock;
 use crate::library::{FingerprintCache, LibraryKey, OutsideLinks, is_empty};
+use crate::listing::Listing;
 use crate::looks::{Looks, Seen};
 use crate::media::SharedMedia;
 use crate::room::{Effect, FileInfo, JoinRequest, JoinRole, Joined, Room, RoomConfig};
@@ -213,12 +214,8 @@ impl RoomSlot {
     }
 
     fn send(&mut self, to: ParticipantId, msg: ServerMsg) {
-        self.send_encoded(to, Encoded::new(&msg));
-    }
-
-    fn send_encoded(&mut self, to: ParticipantId, msg: Encoded) {
         if let Some((_, out)) = self.conns.get(&to)
-            && out.try_send(msg).is_err()
+            && out.try_send_msg(&msg).is_err()
         {
             self.overflowed.push(to);
         }
@@ -226,11 +223,8 @@ impl RoomSlot {
 
     /// To everyone in the room but `except`.
     fn broadcast(&mut self, msg: &ServerMsg, except: Option<ParticipantId>) {
-        self.broadcast_encoded(&Encoded::new(msg), except);
-    }
-
-    /// Everyone's copy shares the buffer.
-    fn broadcast_encoded(&mut self, encoded: &Encoded, except: Option<ParticipantId>) {
+        // Encoded once: everyone's copy shares the buffer.
+        let encoded = Encoded::new(msg);
         for (pid, (_, out)) in self.conns.iter().filter(|(pid, _)| Some(**pid) != except) {
             if out.try_send(encoded.clone()).is_err() {
                 self.overflowed.push(*pid);
@@ -430,8 +424,6 @@ pub struct Hub {
     /// For rooms added while the server runs (`sppy-server room add`).
     room_config: RoomConfig,
     media: Arc<SharedMedia>,
-    /// The library as it was last sent. It can take megabytes: made once for everyone.
-    library_msg: Option<Encoded>,
     folders: Folders,
     scanner: Scanner,
     scan_generation: u64,
@@ -468,23 +460,6 @@ pub struct Hub {
     self_tx: mpsc::UnboundedSender<HubInput>,
     /// When the rooms folder was last looked at for new rooms.
     rooms_looked_up: Option<u64>,
-}
-
-/// The library for the clients. One larger than they take would have them all leave the room,
-/// again and again: they get an empty one then, and the room goes on.
-fn encode_library(roots: Vec<LibraryNode>, max_bytes: usize) -> Encoded {
-    let msg = Encoded::new(&ServerMsg::Library { roots });
-    let bytes = msg.text().len();
-    if bytes <= max_bytes {
-        return msg;
-    }
-    tracing::error!(
-        "the shared folders hold too many files to show: the list takes {} MiB, at most {} MiB \
-         are possible. Share fewer folders.",
-        bytes >> 20,
-        max_bytes >> 20
-    );
-    Encoded::new(&ServerMsg::Library { roots: Vec::new() })
 }
 
 /// Before a scan that missed something is made again.
@@ -541,7 +516,6 @@ impl Hub {
             data_dir,
             room_config,
             media,
-            library_msg: None,
             folders,
             scanner,
             scan_generation: 0,
@@ -850,8 +824,8 @@ impl Hub {
                             }
                         }
                         // The server sends all state first: nobody asks for it.
-                        let library = self.library_msg();
-                        self.slots[room].send_encoded(participant_id, library);
+                        let version = self.library_version();
+                        self.slots[room].send(participant_id, ServerMsg::Library { version });
                     }
                     Err(code) => {
                         let message = reject_message(&code);
@@ -1129,7 +1103,7 @@ impl Hub {
             let mut lib = self.media.library.write().expect("library lock");
             lib.keep_roots(&self.folders.roots).then(|| (lib.file_infos(), lib.tree()))
         };
-        // The folders first: the scan sends the library again only if it finds it changed.
+        // The folders first: the scan tells of the library again only if it finds it changed.
         self.tell_folders();
         if let Some((infos, tree)) = left {
             self.publish_library(self.clock.now_ms(), infos, tree);
@@ -1147,26 +1121,34 @@ impl Hub {
 
     /// Every room learns the library changed.
     fn publish_library(&mut self, now: u64, infos: Vec<FileInfo>, tree: Vec<LibraryNode>) {
-        let msg = encode_library(tree, sppy_proto::MAX_SERVER_MESSAGE_BYTES);
-        // A folder that is not there has the library scanned again and again.
-        let same = self.library_msg.as_ref().is_some_and(|sent| sent.text() == msg.text());
+        let before = self.media.listing().map(|l| l.version.clone());
+        let version = self.list(tree);
         for slot in &mut self.slots {
             let effects = slot.room.set_library(now, infos.clone());
             slot.apply(effects);
-            if !same {
-                slot.broadcast_encoded(&msg, None);
+            // A folder that is not there has the library scanned again and again.
+            if before.as_ref() != Some(&version) {
+                slot.broadcast(&ServerMsg::Library { version: version.clone() }, None);
             }
         }
-        self.library_msg = Some(msg);
     }
 
-    /// The library as those who join get it.
-    fn library_msg(&mut self) -> Encoded {
-        let msg = self.library_msg.take().unwrap_or_else(|| {
+    /// Have the clients get `tree` as the library: its version.
+    fn list(&self, tree: Vec<LibraryNode>) -> String {
+        let listing = Listing::new(tree);
+        let version = listing.version.clone();
+        let mut current = self.media.listing.write().expect("listing lock");
+        if current.as_ref().is_none_or(|l| l.version != version) {
+            *current = Some(Arc::new(listing));
+        }
+        version
+    }
+
+    fn library_version(&self) -> String {
+        self.media.listing().map(|l| l.version.clone()).unwrap_or_else(|| {
             let tree = self.media.library.read().expect("library lock").tree();
-            encode_library(tree, sppy_proto::MAX_SERVER_MESSAGE_BYTES)
-        });
-        self.library_msg.insert(msg).clone()
+            self.list(tree)
+        })
     }
 
     fn folders_msg(&self) -> ServerMsg {
@@ -1190,7 +1172,7 @@ impl Hub {
         ServerMsg::MediaFolders { folders, editable: self.folders.editable, adding }
     }
 
-    /// Keep the `/media` token set equal to the sessions of all rooms.
+    /// Keep the set of tokens accepted for downloads equal to the sessions of all rooms.
     fn sync_sessions(&self) {
         let current = self.slots.iter().enumerate().flat_map(|(room, slot)| {
             slot.room.session_tokens().map(move |(token, pid)| (token, (room, pid)))
@@ -1594,10 +1576,20 @@ mod tests {
         (hub, rx)
     }
 
+    /// Whatever is waiting for a participant now.
+    async fn waiting(rx: &mut crate::outbound::Inbound) -> Vec<ServerMsg> {
+        let mut out = Vec::new();
+        let soon = std::time::Duration::from_millis(10);
+        while let Ok(Some(sent)) = tokio::time::timeout(soon, rx.recv()).await {
+            out.push(sppy_proto::decode_server(sent.text().as_str()).unwrap());
+        }
+        out
+    }
+
     async fn seated(hub: &mut Hub, auth: Auth, conn_id: u64) -> (Seat, crate::outbound::Inbound) {
         let (out, sent) = crate::outbound::channel();
         let (reply, seat) = oneshot::channel();
-        hub.handle(HubInput::Join { auth, nickname: format!("p{conn_id}"), conn_id, out, reply });
+        hub.handle(HubInput::Join { auth, nickname: "a".into(), conn_id, out, reply });
         (seat.await.unwrap().expect("joined"), sent)
     }
 
@@ -1990,15 +1982,6 @@ mod tests {
         };
         let (new, mut new_rx) = enter(Auth::Resume { session_token }, 2);
         assert_eq!(new.await.unwrap().unwrap().pid, old.pid);
-        // Whatever is waiting for it now.
-        async fn waiting(rx: &mut crate::outbound::Inbound) -> Vec<ServerMsg> {
-            let mut out = Vec::new();
-            let soon = std::time::Duration::from_millis(10);
-            while let Ok(Some(sent)) = tokio::time::timeout(soon, rx.recv()).await {
-                out.push(sppy_proto::decode_server(sent.text().as_str()).unwrap());
-            }
-            out
-        }
         waiting(&mut new_rx).await;
 
         hub.handle(HubInput::Msg { seat: old, msg: ClientMsg::Chat { text: "stale".into() } });
@@ -2015,42 +1998,23 @@ mod tests {
         assert!(hub.slots[MAIN].conns.contains_key(&old.pid));
     }
 
-    /// The library may take megabytes: it is made once for everyone, those who join later
-    /// included, and sent again only when it has changed.
+    /// A folder that is not there has the library scanned again and again: with nothing
+    /// changed nobody has to fetch it anew.
     #[tokio::test]
-    async fn the_library_is_made_once_and_sent_when_it_changes() {
-        use futures_util::FutureExt;
+    async fn the_library_is_told_on_joining_and_when_it_changes() {
         let (mut hub, _self_rx) = test_hub(0);
-        let library = |sent: &mut crate::outbound::Inbound| {
-            let mut found = Vec::new();
-            while let Some(Some(msg)) = sent.recv().now_or_never() {
-                let text = msg.text().clone();
-                if matches!(sppy_proto::decode_server(text.as_str()), Ok(ServerMsg::Library { .. }))
-                {
-                    found.push(text);
-                }
-            }
-            found
-        };
         let dir = |name: &str| vec![LibraryNode::Dir { name: name.into(), children: vec![] }];
+        let version = |hub: &Hub| hub.media.listing().unwrap().version.clone();
+        let told = |hub: &Hub| ServerMsg::Library { version: version(hub) };
         hub.publish_library(0, vec![], dir("Films"));
-        let (_, mut a) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
-        let (_, mut b) = seated(&mut hub, Auth::Invite { token: "i".into() }, 2).await;
-        let (to_a, to_b) = (library(&mut a), library(&mut b));
-        assert!(to_a.len() == 1 && to_a[0].contains("Films"), "{to_a:?}");
-        assert_eq!(to_a[0].as_str().as_ptr(), to_b[0].as_str().as_ptr(), "one buffer");
+        let (_, mut rx) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+        assert!(waiting(&mut rx).await.contains(&told(&hub)), "on joining");
+        let films = version(&hub);
         hub.publish_library(1, vec![], dir("Films"));
-        assert!(library(&mut a).is_empty(), "nothing new");
+        assert_eq!(waiting(&mut rx).await, [], "nothing new");
         hub.publish_library(2, vec![], dir("Series"));
-        assert!(library(&mut a)[0].contains("Series") && library(&mut b)[0].contains("Series"));
-    }
-
-    #[test]
-    fn a_library_no_client_would_take_is_not_sent() {
-        let roots = vec![LibraryNode::Dir { name: "x".repeat(1000), children: vec![] }];
-        let size = |max| encode_library(roots.clone(), max).text().len();
-        assert!(size(2000) > 1000);
-        assert!(size(1000) < 100, "an empty one instead");
+        assert_ne!(version(&hub), films);
+        assert_eq!(waiting(&mut rx).await, [told(&hub)]);
     }
 
     /// A participant whose messages pile up unread is let go: the room counts it as

@@ -119,19 +119,21 @@ pub async fn ws_over(
 pub struct TestClient {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_req: u32,
+    addr: SocketAddr,
+    session_token: String,
 }
 
 impl TestClient {
     pub async fn connect_raw(addr: SocketAddr) -> TestClient {
         let (ws, _) = ws_over(addr, TcpStream::connect(addr).await.unwrap()).await.unwrap();
-        TestClient { ws, next_req: 1 }
+        TestClient { ws, next_req: 1, addr, session_token: String::new() }
     }
 
     /// [`Self::connect_raw`] from another local address (`127.0.0.<n>`), as a second
     /// machine would.
     pub async fn connect_raw_from(addr: SocketAddr, n: u8) -> TestClient {
         let (ws, _) = ws_over(addr, tcp_from(addr, n).await).await.unwrap();
-        TestClient { ws, next_req: 1 }
+        TestClient { ws, next_req: 1, addr, session_token: String::new() }
     }
 
     /// A WebSocket handshake from `127.0.0.<n>`: the HTTP status the server answers with.
@@ -155,9 +157,12 @@ impl TestClient {
 
     /// Connect and expect a Welcome.
     pub async fn join(addr: SocketAddr, auth: Auth, nickname: &str) -> (TestClient, Welcome) {
-        let (c, first) = Self::hello(addr, auth, nickname).await;
+        let (mut c, first) = Self::hello(addr, auth, nickname).await;
         match first {
-            ServerMsg::Welcome(w) => (c, w),
+            ServerMsg::Welcome(w) => {
+                c.session_token = w.session_token.clone();
+                (c, w)
+            }
             other => panic!("expected Welcome, got {other:?}"),
         }
     }
@@ -209,6 +214,30 @@ impl TestClient {
                 return m;
             }
         }
+    }
+
+    /// The library once it is one that `pred` takes: fetched whenever the server tells of it.
+    pub async fn library_until(
+        &mut self,
+        pred: impl Fn(&[LibraryNode]) -> bool,
+    ) -> Vec<LibraryNode> {
+        loop {
+            self.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await;
+            let roots = self.fetch_library().await.roots;
+            if pred(&roots) {
+                return roots;
+            }
+        }
+    }
+
+    pub async fn fetch_library(&self) -> LibraryList {
+        let url = format!("https://{}/library", self.addr);
+        let answer = https().get(url).bearer_auth(&self.session_token).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.headers()["content-encoding"], "deflate");
+        let packed = answer.bytes().await.unwrap();
+        let json = miniz_oxide::inflate::decompress_to_vec_zlib(&packed).unwrap();
+        serde_json::from_slice(&json).unwrap()
     }
 
     /// Drain messages until the socket closes; returns everything received.

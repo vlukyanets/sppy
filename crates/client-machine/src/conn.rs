@@ -7,8 +7,8 @@ use std::sync::Arc;
 use sppy_common::link::{ServerAddress, parse_address};
 use sppy_common::weblink::WebLink;
 use sppy_proto::{
-    Action, ClientMsg, CloseReason, Event, Item, LibraryNode, ParticipantId, PlaybackState,
-    ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Source, Welcome,
+    Action, ClientMsg, CloseReason, Event, Item, LibraryList, LibraryNode, ParticipantId,
+    PlaybackState, ProgressEntry, ReqId, Right, RoomState, RunId, ServerMsg, Source, Welcome,
 };
 
 use crate::ClientMachine;
@@ -26,6 +26,20 @@ pub fn local_connect_addr(listen: SocketAddr) -> SocketAddr {
         ip => ip,
     };
     SocketAddr::new(ip, listen.port())
+}
+
+/// The server's library: the room tells which one there is, it is fetched beside that.
+#[derive(Debug, Default)]
+pub(crate) struct Library {
+    pub roots: Option<Arc<Vec<LibraryNode>>>,
+    /// Which one `roots` is.
+    version: String,
+    /// The one the server told of last.
+    told: String,
+    fetching: bool,
+    /// The server told of one since that fetch began. Without that, what comes may still be
+    /// another one than `told`: a newer one, the news of which is on its way.
+    told_meanwhile: bool,
 }
 
 /// The connection and everything the server told on it. All of it belongs to one server:
@@ -49,7 +63,7 @@ pub(crate) struct Conn {
     pub playlist: Arc<Vec<Item>>,
     pub playback: Option<PlaybackState>,
     pub progress: HashMap<ParticipantId, ProgressEntry>,
-    pub library: Option<Arc<Vec<LibraryNode>>>,
+    pub library: Library,
     pub invite_token: Option<String>,
     pub server_folders: Option<ServerFolders>,
     /// Whom the server says keep holding the room up, and in which run of an item. Asked
@@ -241,6 +255,34 @@ impl ClientMachine {
         self.on_joined();
     }
 
+    /// Fetch the library told of, unless I have it. One that changes meanwhile does not end
+    /// the fetch: on a slow link one that changes often would never come.
+    fn fetch_library(&mut self) {
+        let library = &mut self.conn.library;
+        let known = library.roots.is_some() && library.version == library.told;
+        if !library.fetching && !known {
+            library.fetching = true;
+            library.told_meanwhile = false;
+            self.out.push(Effect::FetchLibrary { epoch: self.epoch });
+        }
+    }
+
+    pub(crate) fn on_library_fetched(&mut self, list: Option<LibraryList>) {
+        let library = &mut self.conn.library;
+        library.fetching = false;
+        match list {
+            Some(mut list) => {
+                received::library(&mut list);
+                library.version = list.version;
+                library.roots = Some(Arc::new(list.roots));
+            }
+            None => self.emit(UiEvent::Error("The server's library cannot be read".into())),
+        }
+        if self.conn.library.told_meanwhile {
+            self.fetch_library();
+        }
+    }
+
     /// The hint about who keeps holding the room up, for as long as it is about this item
     /// and there is something I can do about it.
     pub(crate) fn delay_hint(&self) -> Option<DelayHint> {
@@ -333,7 +375,11 @@ impl ClientMachine {
                 self.osd(&text);
                 self.emit(UiEvent::Error(text));
             }
-            ServerMsg::Library { roots } => self.conn.library = Some(Arc::new(roots)),
+            ServerMsg::Library { version } => {
+                self.conn.library.told = version;
+                self.conn.library.told_meanwhile = true;
+                self.fetch_library();
+            }
             ServerMsg::InviteToken { token } => {
                 let before = self.conn.invite_token.replace(token);
                 if before.is_some() && before != self.conn.invite_token {

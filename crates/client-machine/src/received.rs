@@ -6,9 +6,9 @@ use std::collections::HashSet;
 
 use sppy_common::text::one_line;
 use sppy_proto::{
-    ChatMessage, Event, FolderAdding, Item, LibraryNode, MAX_CHAT_CHARS, MAX_NICKNAME_CHARS,
-    NoticeAction, PlaybackState, PlayerReport, RoomState, ServerMsg, Stage, Subtitle, Wait,
-    Welcome,
+    ChatMessage, Event, FolderAdding, Item, LibraryList, LibraryNode, MAX_CHAT_CHARS,
+    MAX_NICKNAME_CHARS, NoticeAction, PlaybackState, PlayerReport, RoomState, ServerMsg, Stage,
+    Subtitle, Wait, Welcome,
 };
 
 /// The server's or another player's explanation of a failure.
@@ -77,12 +77,17 @@ fn item(item: &mut Item) {
     subtitles(&mut item.subtitles);
 }
 
-fn library(nodes: &mut [LibraryNode]) {
+pub(crate) fn library(list: &mut LibraryList) {
+    cut(&mut list.version, MAX_TOKEN_CHARS);
+    nodes(&mut list.roots);
+}
+
+fn nodes(nodes: &mut [LibraryNode]) {
     for node in nodes {
         match node {
             LibraryNode::Dir { name: n, children } => {
                 name(n);
-                library(children);
+                self::nodes(children);
             }
             LibraryNode::File { name: n, subtitles: s, .. } => {
                 name(n);
@@ -120,7 +125,7 @@ pub(crate) fn server_msg(msg: &mut ServerMsg) {
         ServerMsg::Playlist { items } => items.iter_mut().for_each(item),
         ServerMsg::ItemChanged { item: i } => item(i),
         ServerMsg::Event(Event::Chat(c)) => chat(c),
-        ServerMsg::Library { roots } => library(roots),
+        ServerMsg::Library { version } => cut(version, MAX_TOKEN_CHARS),
         ServerMsg::MediaFolders { folders, adding, .. } => {
             for f in folders {
                 // A folder is removed by its name: it stays as it is.

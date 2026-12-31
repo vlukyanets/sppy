@@ -1,4 +1,5 @@
-//! `GET /media/{file_id}` and `GET /media/{file_id}/sub/{index}` with Range support.
+//! `GET /media/{file_id}` and `GET /media/{file_id}/sub/{index}` with Range support, and
+//! `GET /library`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -8,6 +9,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
+use tokio::sync::OwnedSemaphorePermit;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -25,6 +27,47 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then_some(token.trim())
 }
 
+/// Let a participant's request in: what counts it among their downloads, or the refusal.
+fn admit(state: &AppState, req: &Request) -> Result<OwnedSemaphorePermit, StatusCode> {
+    let session = bearer(req.headers())
+        .and_then(|t| state.media.session(t))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if let Some(place) = req.extensions().get::<Place>() {
+        place.promote();
+    }
+    if let Some(holder) = req.extensions().get::<Holder>() {
+        holder.set(session.present);
+    }
+    session.downloads.try_acquire_owned().map_err(|_| StatusCode::TOO_MANY_REQUESTS)
+}
+
+/// How much of the library a connection takes at a time: whoever reads nothing has the server
+/// keep a few of these for them, the rest is shared.
+const LIBRARY_CHUNK: usize = 64 << 10;
+
+pub async fn library(State(state): State<AppState>, req: Request) -> Response {
+    let download = match admit(&state, &req) {
+        Ok(download) => download,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let Some(listing) = state.media.listing() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut rest = listing.packed().await;
+    let headers = [
+        (header::CONTENT_TYPE, "application/json".to_owned()),
+        (header::CONTENT_ENCODING, "deflate".to_owned()),
+        (header::CONTENT_LENGTH, rest.len().to_string()),
+    ];
+    let chunks = std::iter::from_fn(move || {
+        // Counted until the last of it is sent, or given up.
+        let _ = &download;
+        let chunk = rest.split_to(rest.len().min(LIBRARY_CHUNK));
+        (!chunk.is_empty()).then_some(Ok::<_, std::convert::Infallible>(chunk))
+    });
+    (headers, Body::from_stream(futures_util::stream::iter(chunks))).into_response()
+}
+
 async fn serve(
     state: &AppState,
     file_id: &str,
@@ -32,17 +75,9 @@ async fn serve(
     companion: bool,
     req: Request,
 ) -> Response {
-    let Some(session) = bearer(req.headers()).and_then(|t| state.media.session(t)) else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    if let Some(place) = req.extensions().get::<Place>() {
-        place.promote();
-    }
-    if let Some(holder) = req.extensions().get::<Holder>() {
-        holder.set(session.present);
-    }
-    let Ok(download) = session.downloads.try_acquire_owned() else {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    let download = match admit(state, &req) {
+        Ok(download) => download,
+        Err(refusal) => return refusal.into_response(),
     };
     let Some((path, places)) = state.media.resolve(file_id, sub, companion) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -126,6 +161,7 @@ pub async fn subtitle_companion(
 #[cfg(test)]
 mod tests {
     use sppy_common::config::MediaRoot;
+    use sppy_proto::ParticipantId;
 
     use super::*;
     use crate::library::OutsideLinks;
@@ -166,5 +202,35 @@ mod tests {
         drop(hanging);
         assert_eq!(body.next().await.unwrap().unwrap(), "gone");
         assert_eq!(ask(&gone, 30_000).await.status(), StatusCode::OK);
+    }
+
+    /// Someone who asks for the library again and again, reading nothing, is held to the
+    /// downloads a participant may have.
+    #[tokio::test]
+    async fn a_library_being_sent_counts_among_the_downloads() {
+        let (hub, _requests) = tokio::sync::mpsc::unbounded_channel();
+        let state = AppState {
+            hub,
+            clock: crate::clock::ServerClock::new(),
+            ping_timeout_ms: 10_000,
+            next_conn_id: Default::default(),
+            media: Default::default(),
+        };
+        let who = (0, ParticipantId(1));
+        state.media.sessions.write().unwrap().replace([("token", who)].into_iter());
+        let listing = crate::listing::Listing::new(vec![]);
+        *state.media.listing.write().unwrap() = Some(std::sync::Arc::new(listing));
+        let ask = async || {
+            let req = Request::builder().header(header::AUTHORIZATION, "Bearer token");
+            library(State(state.clone()), req.body(Body::empty()).unwrap()).await
+        };
+        let mut unread = Vec::new();
+        for _ in 0..crate::MAX_DOWNLOADS {
+            unread.push(ask().await);
+        }
+        assert!(unread.iter().all(|r| r.status() == StatusCode::OK));
+        assert_eq!(ask().await.status(), StatusCode::TOO_MANY_REQUESTS);
+        unread.pop();
+        assert_eq!(ask().await.status(), StatusCode::OK, "one given up makes room");
     }
 }

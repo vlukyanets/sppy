@@ -182,12 +182,89 @@ fn a_relay_that_cannot_start_is_an_error() {
     assert_eq!(emitted(&effects), [UiEvent::Error("Cannot relay the media: busy".into())]);
 }
 
+/// The library that was asked for has come.
+fn fetched(h: &mut Harness, version: &str, roots: Vec<LibraryNode>) -> Vec<Effect> {
+    let list = Some(LibraryList { version: version.into(), roots });
+    h.input(Input::LibraryFetched { list, epoch: h.m.epoch() })
+}
+
+fn told(h: &mut Harness, version: &str) -> Vec<Effect> {
+    h.msg(ServerMsg::Library { version: version.into() })
+}
+
+#[test]
+fn the_library_is_fetched_when_it_is_another_one() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let fetch = [Effect::FetchLibrary { epoch: h.m.epoch() }];
+    assert_eq!(told(&mut h, "1"), fetch);
+    assert!(h.snap().library.is_none(), "still on its way");
+    assert_eq!(fetched(&mut h, "1", vec![]), []);
+    assert!(h.snap().library.is_some());
+    // Over a slow link it is not fetched again after each reconnect.
+    h.conn(ConnInput::Disconnected { reason: "lost".into() });
+    h.conn(ConnInput::Connected { welcome: empty_welcome(), resumed: true });
+    assert_eq!(told(&mut h, "1"), []);
+    assert_eq!(told(&mut h, "2"), fetch);
+    assert!(h.snap().library.is_some(), "the one before is shown meanwhile");
+}
+
+/// One that changes faster than it comes is still shown.
+#[test]
+fn a_library_that_changes_while_it_is_fetched_is_fetched_once_more() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let fetch = [Effect::FetchLibrary { epoch: h.m.epoch() }];
+    told(&mut h, "1");
+    assert_eq!(told(&mut h, "2"), [], "one at a time");
+    assert_eq!(told(&mut h, "3"), []);
+    assert_eq!(fetched(&mut h, "1", vec![]), fetch);
+    assert!(h.snap().library.is_some(), "shown all the same");
+    assert_eq!(fetched(&mut h, "3", vec![]), []);
+    // It was already the next one, of which the room tells only now.
+    assert_eq!(told(&mut h, "4"), fetch);
+    assert_eq!(fetched(&mut h, "5", vec![]), []);
+    assert_eq!(told(&mut h, "5"), []);
+}
+
+/// The version is made of what is in it: a file that comes and goes brings the first one back.
+#[test]
+fn a_library_that_changes_and_changes_back_while_it_is_fetched_is_the_one_shown() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    let fetch = [Effect::FetchLibrary { epoch: h.m.epoch() }];
+    assert_eq!(told(&mut h, "1"), fetch);
+    told(&mut h, "2");
+    told(&mut h, "1");
+    // Asked for while it was the second one.
+    assert_eq!(fetched(&mut h, "2", vec![]), fetch);
+    assert_eq!(fetched(&mut h, "1", vec![]), []);
+}
+
+#[test]
+fn a_library_that_cannot_be_read_is_told_and_the_next_one_is_fetched() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    told(&mut h, "1");
+    let epoch = h.m.epoch();
+    let effects = h.input(Input::LibraryFetched { list: None, epoch });
+    assert!(matches!(&effects[..], [Effect::Emit(UiEvent::Error(_))]), "{effects:?}");
+    assert_eq!(told(&mut h, "2"), [Effect::FetchLibrary { epoch }]);
+    // What the server before still sends does not count on the next one.
+    h.ui(UiCommand::Disconnect);
+    h.connected(empty_welcome());
+    let list = Some(LibraryList { version: "2".into(), roots: vec![] });
+    h.input(Input::LibraryFetched { list, epoch });
+    assert!(h.snap().library.is_none());
+}
+
 #[test]
 fn the_library_folders_and_invite_arrive_without_asking() {
     let mut h = Harness::new();
     h.connected(empty_welcome());
     let roots = vec![LibraryNode::Dir { name: "Movies".into(), children: vec![] }];
-    h.msg(ServerMsg::Library { roots: roots.clone() });
+    h.msg(ServerMsg::Library { version: "1".into() });
+    fetched(&mut h, "1", roots.clone());
     h.msg(ServerMsg::InviteToken { token: "new".into() });
     h.msg(ServerMsg::MediaFolders {
         folders: vec![],
@@ -253,7 +330,8 @@ fn an_item_change_replaces_the_item() {
 fn disconnect_forgets_the_server() {
     let mut h = Harness::new();
     h.connected(welcome(vec![file_item(1, None)], playback(Some(1), 0, 0, true)));
-    h.msg(ServerMsg::Library { roots: vec![] });
+    h.msg(ServerMsg::Library { version: "1".into() });
+    fetched(&mut h, "1", vec![]);
     h.msg(ServerMsg::InviteToken { token: "t".into() });
     h.input(Input::Clock(Some(250)));
     let effects = h.ui(UiCommand::Disconnect);
