@@ -497,8 +497,7 @@ impl Room {
         let starting = is_starting(&self.stage);
         // A file that has played is there: the room stays with it, as when everyone closes the
         // player. A link may have died for good.
-        if !starting && matches!(self.current_item().map(|i| &i.source), Some(Source::File { .. }))
-        {
+        if !starting && self.current_item().is_some_and(|i| i.source.file_id().is_some()) {
             return false;
         }
         let failed = |m: &&Member| matches!(m.info.status, PlayerReport::Failed { .. });

@@ -37,9 +37,9 @@ A quick Windows check for crates without TLS:
 
 | Crate | Role | May depend on |
 |---|---|---|
-| `crates/proto` (`sppy-proto`) | Wire types and messages, serde only | — |
+| `crates/proto` (`sppy-proto`) | Wire types and messages, serde only; a plain room for tests (feature `samples`) | — |
 | `crates/sync` (`sppy-sync`) | Clock estimate, drift controller, echo filter. Pure | — |
-| `crates/common` (`sppy-common`) | Server config, shared folders, links, media extensions, fingerprint, natural sort | proto |
+| `crates/common` (`sppy-common`) | Server config, shared folders, links, media extensions, fingerprint | proto |
 | `crates/server` (`sppy-server`) | Room state machine, hub, HTTP (`/ws`, `/media`), library | proto, common |
 | `crates/player-types` (`sppy-player-types`) | Plain player types: what to open, what a player reports, the commands it takes | — |
 | `crates/player` (`sppy-player`) | `trait Player`, mpv over JSON IPC, `FakePlayer` (feature `fake`) | player-types |

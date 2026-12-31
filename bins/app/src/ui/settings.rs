@@ -227,14 +227,8 @@ fn ytdlp_card(ui: &mut egui::Ui, y: &mut YtDlpConfig, options_text: &mut String)
             }
             ui.end_row();
             ui.label("Quality");
-            egui::ComboBox::from_id_salt("ytdlp-height")
-                .selected_text(height_text(y.max_height))
-                .show_ui(ui, |ui| {
-                    for h in MAX_HEIGHTS {
-                        ui.selectable_value(&mut y.max_height, h, height_text(h));
-                    }
-                })
-                .response
+            let list = egui::ComboBox::from_id_salt("ytdlp-height");
+            theme::choice(ui, list, &mut y.max_height, &MAX_HEIGHTS, height_text)
                 .on_hover_text("A lower cap helps a slow connection or computer");
             ui.end_row();
             let label = ui.label("Options");
@@ -273,14 +267,8 @@ fn player_card(
         form(ui, "player-choice", |ui| {
             let label = ui.label("Player");
             let mut kind = p.kind();
-            egui::ComboBox::from_id_salt("player-kind")
-                .selected_text(kind.name())
-                .show_ui(ui, |ui| {
-                    for k in PlayerKind::ALL {
-                        ui.selectable_value(&mut kind, k, k.name());
-                    }
-                })
-                .response
+            let list = egui::ComboBox::from_id_salt("player-kind");
+            theme::choice(ui, list, &mut kind, &PlayerKind::ALL, |k| k.name())
                 .labelled_by(label.id);
             if kind != p.kind() {
                 p.set_kind(kind);
@@ -293,14 +281,9 @@ fn player_card(
         ui.add_space(8.0);
         form(ui, "player-shared", |ui| {
             ui.label("Catching up");
-            egui::ComboBox::from_id_salt("catch-up")
-                .selected_text(catch_up_text(p.catch_up))
-                .show_ui(ui, |ui| {
-                    for m in [CatchUp::Speed, CatchUp::Jumps, CatchUp::Off] {
-                        ui.selectable_value(&mut p.catch_up, m, catch_up_text(m));
-                    }
-                })
-                .response
+            let list = egui::ComboBox::from_id_salt("catch-up");
+            let ways = [CatchUp::Speed, CatchUp::Jumps, CatchUp::Off];
+            theme::choice(ui, list, &mut p.catch_up, &ways, catch_up_text)
                 .on_hover_text(catch_up_hint(p.catch_up));
             ui.end_row();
             let label = ui.label("Audio languages");

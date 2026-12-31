@@ -10,7 +10,7 @@ use sppy_proto::Fingerprint;
 const FILE_NAME: &str = "library-cache.json";
 /// Entries kept for files the library does not have now.
 const MAX_ABSENT: usize = 10_000;
-/// Raise when `sppy_common::duration` learns to read more files: the ones it found no
+/// Raise when `super::duration` learns to read more files: the ones it found no
 /// duration in before are read again.
 const DURATION_PARSER: u32 = 1;
 
@@ -64,7 +64,7 @@ impl FingerprintCache {
         let mut list: Vec<&Entry> = self.entries.values().collect();
         list.sort_by(|a, b| a.path.cmp(&b.path));
         let json = serde_json::to_vec(&list).expect("cache always serializes");
-        crate::tokens::write_private_atomic(&data_dir.join(FILE_NAME), &json)
+        sppy_common::file::replace_private_synced(&data_dir.join(FILE_NAME), &json)
     }
 
     fn entry(&self, path: &Path, size: u64, mtime: SystemTime) -> Option<&Entry> {

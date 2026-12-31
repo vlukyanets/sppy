@@ -1,12 +1,12 @@
 //! Host and invite tokens, stored in `<data_dir>/tokens.toml` (spec §4.2).
 
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
+use sppy_common::file::replace_private_synced;
 
 use crate::error::ServerError;
 
@@ -83,25 +83,8 @@ pub fn token_eq(a: &str, b: &str) -> bool {
 fn save(data_dir: &Path, tokens: &Tokens) -> Result<(), ServerError> {
     fs::create_dir_all(data_dir)?;
     let text = toml::to_string(tokens).expect("tokens always serialize");
-    write_private_atomic(&data_dir.join(TOKENS_FILE), text.as_bytes())?;
+    replace_private_synced(&data_dir.join(TOKENS_FILE), text.as_bytes())?;
     Ok(())
-}
-
-/// Write via a temp file + rename; on Unix the file is created with mode 0600.
-pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, path)
 }
 
 #[cfg(test)]

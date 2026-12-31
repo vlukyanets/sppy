@@ -77,20 +77,15 @@ impl MpvConfig {
     }
 }
 
-/// Launches mpv processes. Clones share the configuration, so the app can change the mpv path
-/// or arguments for the next launch (see [`MpvLauncher::set_config`]).
+/// Launches mpv processes.
 #[derive(Debug, Clone, Default)]
 pub struct MpvLauncher {
-    cfg: Arc<Mutex<MpvConfig>>,
+    cfg: MpvConfig,
 }
 
 impl MpvLauncher {
     pub fn new(cfg: MpvConfig) -> Self {
-        MpvLauncher { cfg: Arc::new(Mutex::new(cfg)) }
-    }
-
-    pub fn set_config(&self, cfg: MpvConfig) {
-        *self.cfg.lock().expect("mpv config") = cfg;
+        MpvLauncher { cfg }
     }
 }
 
@@ -98,8 +93,7 @@ impl PlayerLauncher for MpvLauncher {
     type P = MpvPlayer;
 
     async fn launch(&self) -> PlayerResult<MpvPlayer> {
-        let cfg = self.cfg.lock().expect("mpv config").clone();
-        MpvPlayer::launch(&cfg).await
+        MpvPlayer::launch(&self.cfg).await
     }
 }
 

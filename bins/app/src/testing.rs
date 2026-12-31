@@ -86,27 +86,15 @@ fn build(config: ClientConfig, update_url: String, updates: bool) -> TestApp {
 /// In a room as its host with the id `me`, with `other` (id 2).
 pub fn in_room(me: u64, other: &str) -> Snapshot {
     let person = |id, nickname: &str| Participant {
-        id: ParticipantId(id),
-        nickname: nickname.into(),
         is_host: id == me,
         can_control: true,
-        waited_for: true,
-        connected: true,
         status: PlayerReport::Ready,
-        ready: false,
+        ..samples::participant(id, nickname)
     };
     Snapshot {
         connection: ConnState::Connected,
         me: Some(ParticipantId(me)),
-        room: Some(RoomState {
-            room_id: RoomId::main(),
-            participants: vec![person(me, "me"), person(2, other)],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::default(),
-            ready_check: false,
-            repeat: Repeat::Off,
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        }),
+        room: Some(samples::room(vec![person(me, "me"), person(2, other)])),
         ..Snapshot::default()
     }
 }

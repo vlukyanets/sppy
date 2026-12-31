@@ -157,8 +157,7 @@ fn room_name(room: &sppy_proto::RoomState) -> Option<&str> {
 }
 
 pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    let online = matches!(snap.connection, ConnState::Connected | ConnState::Reconnecting { .. });
-    if !online {
+    if !snap.connection.in_room() {
         return;
     }
     let mut invite = Invite::of(app, snap);
@@ -446,23 +445,13 @@ pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapsh
     if !app.ui.confirm_stop_hosting {
         return;
     }
-    egui::Window::new("Stop hosting")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.label("Others are in your room. Stopping the server disconnects everyone.");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.add(theme::primary("Stop hosting")).clicked() {
-                    app.ui.confirm_stop_hosting = false;
-                    app.stop_hosting();
-                }
-                if ui.button("Cancel").clicked() {
-                    app.ui.confirm_stop_hosting = false;
-                }
-            });
-        });
+    let answer = theme::confirm(ctx, "Stop hosting", "Stop hosting", true, |ui| {
+        ui.label("Others are in your room. Stopping the server disconnects everyone.");
+    });
+    app.ui.confirm_stop_hosting = answer.is_none();
+    if answer == Some(true) {
+        app.stop_hosting();
+    }
 }
 
 #[cfg(test)]
@@ -539,15 +528,7 @@ mod tests {
         use sppy_proto::*;
         for (id, named) in [(RoomId("movies".into()), true), (RoomId::main(), false)] {
             let mut app = testing::app(testing::config());
-            let room = RoomState {
-                room_id: id,
-                participants: vec![],
-                control_mode: ControlMode::Everyone,
-                lag_policy: LagPolicy::default(),
-                ready_check: false,
-                repeat: Repeat::Off,
-                settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-            };
+            let room = RoomState { room_id: id, ..samples::room(vec![]) };
             let snap = Snapshot {
                 connection: ConnState::Connected,
                 room: Some(room),

@@ -140,6 +140,13 @@ pub enum ConnState {
     Rejected(ErrorCode),
 }
 
+impl ConnState {
+    /// Whether I am in a room, be it that the connection is just being made again.
+    pub fn in_room(&self) -> bool {
+        matches!(self, ConnState::Connected | ConnState::Reconnecting { .. })
+    }
+}
+
 /// The room's last jump, which can be taken back for a while ([`UiCommand::UndoSeek`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct UndoSeek {
@@ -242,26 +249,10 @@ mod tests {
     use super::*;
 
     fn snap(mode: ControlMode, is_host: bool, can_control: bool) -> Snapshot {
+        let me = Participant { is_host, can_control, ..samples::participant(2, "me") };
         Snapshot {
             me: Some(ParticipantId(2)),
-            room: Some(RoomState {
-                room_id: RoomId::main(),
-                participants: vec![Participant {
-                    id: ParticipantId(2),
-                    nickname: "me".into(),
-                    is_host,
-                    can_control,
-                    waited_for: true,
-                    connected: true,
-                    status: PlayerReport::Loading,
-                    ready: false,
-                }],
-                control_mode: mode,
-                lag_policy: sppy_proto::LagPolicy::default(),
-                ready_check: false,
-                repeat: Default::default(),
-                settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-            }),
+            room: Some(RoomState { control_mode: mode, ..samples::room(vec![me]) }),
             ..Snapshot::default()
         }
     }

@@ -5,6 +5,8 @@ mod ids;
 mod library;
 mod messages;
 mod notice;
+#[cfg(feature = "samples")]
+pub mod samples;
 mod state;
 
 pub use action::*;

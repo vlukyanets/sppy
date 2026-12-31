@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use sppy_player_types::PlayerEvent;
-use sppy_proto::{FileId, ItemId, Repeat, Source};
+use sppy_proto::{FileId, ItemId, Repeat};
 
 use crate::ClientMachine;
 use crate::io::{Effect, Located, Priority, Purpose};
@@ -119,11 +119,7 @@ impl ClientMachine {
             self.settings.prefetch_next && self.settings.mode == crate::api::DeliveryMode::Preload;
         // Without a current item (the player is closed) nobody knows yet what is next.
         if self.items.current.is_some() {
-            let next = self.next_item().filter(|_| on).map(|n| &n.source);
-            let wanted = match next {
-                Some(Source::File { file_id }) => Some(file_id),
-                _ => None,
-            };
+            let wanted = self.next_item().filter(|_| on).and_then(|n| n.source.file_id());
             if self.items.ahead.fetching.as_ref() != wanted {
                 self.stop_prefetch();
             }
@@ -139,9 +135,7 @@ impl ClientMachine {
         }
         let Some(next) = self.next_item().cloned() else { return };
         let asked = (next.item_id, next.fingerprint.is_some(), self.local.indexed_files);
-        if matches!(next.source, Source::File { .. })
-            && self.items.ahead.asked.replace(asked) != Some(asked)
-        {
+        if next.source.file_id().is_some() && self.items.ahead.asked.replace(asked) != Some(asked) {
             let request = self.locate_request(&next);
             self.out.push(Effect::Locate {
                 item_id: next.item_id,
@@ -167,7 +161,7 @@ impl ClientMachine {
 
     pub(crate) fn on_next_located(&mut self, id: ItemId, found: Located) {
         let Some(next) = self.next_item().filter(|n| n.item_id == id).cloned() else { return };
-        let Source::File { file_id } = &next.source else { return };
+        let Some(file_id) = next.source.file_id() else { return };
         if found.local.is_some() {
             self.stop_prefetch();
             return;
@@ -188,14 +182,7 @@ impl ClientMachine {
 
     /// Library files of the playlist: they survive "Clear cache".
     fn playlist_files(&self) -> HashSet<FileId> {
-        self.conn
-            .playlist
-            .iter()
-            .filter_map(|i| match &i.source {
-                Source::File { file_id } => Some(file_id.clone()),
-                Source::Url { .. } => None,
-            })
-            .collect()
+        self.conn.playlist.iter().filter_map(|i| i.source.file_id().cloned()).collect()
     }
 
     /// The files of the current item and the next one: they stay whatever the cache's limit.
@@ -211,10 +198,7 @@ impl ClientMachine {
             .flatten()
             .filter_map(at)
             .flat_map(|pos| list.get(pos).into_iter().chain(next(pos)))
-            .filter_map(|i| match &i.source {
-                Source::File { file_id } => Some(file_id.clone()),
-                Source::Url { .. } => None,
-            })
+            .filter_map(|i| i.source.file_id().cloned())
             .collect()
     }
 

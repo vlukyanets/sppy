@@ -13,8 +13,7 @@ use crate::ClientMachine;
 use crate::api::{DeliveryMode, LinkQuestion, UiEvent};
 use crate::io::{DownloadInput, DownloadJob, Effect, LocateRequest, Located, Priority, Purpose};
 use crate::media::{
-    Resolved, companion_url, file_url, is_vobsub, order_subtitles, plays_unasked, stream_source,
-    subtitle_url,
+    companion_url, file_url, is_vobsub, link_source, order_subtitles, plays_unasked, subtitle_url,
 };
 
 /// How long the player may still open an item after the command to failed.
@@ -444,15 +443,12 @@ impl ClientMachine {
             self.items.current = None;
             return;
         };
-        let Some(base) = self.media_base() else {
+        if self.media_base().is_none() {
             self.items.current = None;
             return;
-        };
+        }
         let previous = self.items.current.take().filter(|c| c.id == id);
-        let file_id = match &item.source {
-            Source::File { file_id } => Some(file_id.clone()),
-            Source::Url { .. } => None,
-        };
+        let file_id = item.source.file_id().cloned();
         let subtitles = order_subtitles(&item.subtitles, &self.settings.languages.subtitles);
         self.items.current = Some(Current {
             id,
@@ -492,15 +488,12 @@ impl ClientMachine {
                     self.ask_link(link);
                     return;
                 }
-                match stream_source(&base, &item) {
-                    Resolved::Stream { media, subtitles } => {
-                        self.load(media, subtitles, Delivery::Stream)
-                    }
-                    Resolved::Rejected { reason } => {
+                match link_source(url) {
+                    Ok(media) => self.load(media, Vec::new(), Delivery::Stream),
+                    Err(reason) => {
                         self.emit(UiEvent::Error(reason.clone()));
                         self.fail(reason);
                     }
-                    other => unreachable!("a link resolves to a stream or nothing: {other:?}"),
                 }
             }
         }
@@ -540,10 +533,7 @@ impl ClientMachine {
     }
 
     pub(crate) fn locate_request(&self, item: &Item) -> LocateRequest {
-        let file_id = match &item.source {
-            Source::File { file_id } => Some(file_id.clone()),
-            Source::Url { .. } => None,
-        };
+        let file_id = item.source.file_id().cloned();
         let subtitles = order_subtitles(&item.subtitles, &self.settings.languages.subtitles);
         let subtitle_paths = file_id
             .as_ref()

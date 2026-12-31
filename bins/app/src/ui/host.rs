@@ -63,18 +63,11 @@ fn host_controls(ui: &mut egui::Ui, room: &RoomState) -> Vec<UiCommand> {
             egui::Grid::new("host-controls").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 let mut mode = room.control_mode;
                 row_label(ui, "Control");
-                egui::ComboBox::from_id_salt("control-mode")
+                let list = egui::ComboBox::from_id_salt("control-mode")
                     .width(ui.available_width())
-                    .truncate()
-                    .selected_text(mode_text(mode))
-                    .show_ui(ui, |ui| {
-                        for m in
-                            [ControlMode::Everyone, ControlMode::HostOnly, ControlMode::Selected]
-                        {
-                            ui.selectable_value(&mut mode, m, mode_text(m));
-                        }
-                    })
-                    .response
+                    .truncate();
+                let modes = [ControlMode::Everyone, ControlMode::HostOnly, ControlMode::Selected];
+                theme::choice(ui, list, &mut mode, &modes, mode_text)
                     .on_hover_text("Who may play, pause, seek and change the playlist");
                 if mode != room.control_mode {
                     sent.push(UiCommand::SetControlMode(mode));
@@ -141,21 +134,9 @@ mod tests {
     /// The margin the harness puts around the UI on every side.
     const HARNESS_MARGIN: f32 = 8.0;
 
-    fn room() -> RoomState {
-        RoomState {
-            room_id: RoomId::main(),
-            participants: vec![],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::CatchUpAlone,
-            ready_check: false,
-            repeat: Repeat::Off,
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        }
-    }
-
     /// The controls in a panel whose content is `width` wide.
     fn controls(width: f32) -> Harness<'static, Vec<UiCommand>> {
-        let room = room();
+        let room = samples::room(vec![]);
         let mut h =
             Harness::builder().with_size([width + 2.0 * HARNESS_MARGIN, 200.0]).build_ui_state(
                 move |ui, sent: &mut Vec<UiCommand>| {

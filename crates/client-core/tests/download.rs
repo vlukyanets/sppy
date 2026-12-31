@@ -10,7 +10,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use sppy_client_core::download::{DownloadEvent, DownloadJob, Downloader, Priority};
+use sppy_client_core::download::{DownloadInput, DownloadJob, Downloader, Priority};
 use sppy_proto::FileId;
 use tokio::sync::mpsc;
 use tower::ServiceExt;
@@ -83,12 +83,12 @@ fn fast() -> Vec<Duration> {
 }
 
 async fn until_final(
-    rx: &mut mpsc::UnboundedReceiver<DownloadEvent>,
-) -> (DownloadEvent, Vec<DownloadEvent>) {
+    rx: &mut mpsc::UnboundedReceiver<DownloadInput>,
+) -> (DownloadInput, Vec<DownloadInput>) {
     let mut seen = Vec::new();
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
-        if matches!(ev, DownloadEvent::Done { .. } | DownloadEvent::Failed { .. }) {
+        if matches!(ev, DownloadInput::Done { .. } | DownloadInput::Failed { .. }) {
             return (ev, seen);
         }
         seen.push(ev);
@@ -107,12 +107,12 @@ async fn a_file_arrives_whole_with_progress_and_subtitles() {
     j.subs = vec![(format!("http://{addr}/full"), subtitle.clone())];
     dl.enqueue(j, Priority::Current);
     let (ev, seen) = until_final(&mut rx).await;
-    assert_eq!(ev, DownloadEvent::Done { file_id: FileId("a".into()) });
+    assert_eq!(ev, DownloadInput::Done { file_id: FileId("a".into()) });
     assert_eq!(std::fs::read(&dest).unwrap(), data);
     assert!(!dest.with_extension("part").exists());
     assert_eq!(std::fs::read(&subtitle).unwrap(), data);
     let last = seen.iter().rev().find_map(|e| match e {
-        DownloadEvent::Progress { bytes, total, .. } => Some((*bytes, *total)),
+        DownloadInput::Progress { bytes, total, .. } => Some((*bytes, *total)),
         _ => None,
     });
     assert_eq!(last, Some((300_000, 300_000)), "final progress is always reported: {seen:?}");
@@ -128,7 +128,7 @@ async fn resumes_partial_with_range() {
     let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
     dl.enqueue(job("a", format!("http://{addr}/f"), dest.clone()), Priority::Current);
     let (ev, _) = until_final(&mut rx).await;
-    assert!(matches!(ev, DownloadEvent::Done { .. }));
+    assert!(matches!(ev, DownloadInput::Done { .. }));
     assert_eq!(srv.ranges.lock().unwrap()[0].as_deref(), Some("bytes=80000-"));
     assert_eq!(std::fs::read(&dest).unwrap(), data);
 }
@@ -143,7 +143,7 @@ async fn restarts_when_server_ignores_range() {
     let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
     dl.enqueue(job("a", format!("http://{addr}/full"), dest.clone()), Priority::Current);
     let (ev, _) = until_final(&mut rx).await;
-    assert!(matches!(ev, DownloadEvent::Done { .. }));
+    assert!(matches!(ev, DownloadInput::Done { .. }));
     assert_eq!(std::fs::read(&dest).unwrap(), data);
 }
 
@@ -155,7 +155,7 @@ async fn retries_then_succeeds() {
     let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
     dl.enqueue(job("a", format!("http://{addr}/f"), dir.path().join("a")), Priority::Current);
     let (ev, _) = until_final(&mut rx).await;
-    assert!(matches!(ev, DownloadEvent::Done { .. }));
+    assert!(matches!(ev, DownloadInput::Done { .. }));
 }
 
 #[tokio::test]
@@ -165,7 +165,7 @@ async fn fails_after_5_attempts() {
     let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
     dl.enqueue(job("a", format!("http://{addr}/f"), dir.path().join("a")), Priority::Current);
     let (ev, _) = until_final(&mut rx).await;
-    assert_eq!(ev, DownloadEvent::Failed { file_id: FileId("a".into()), attempts: 5 });
+    assert_eq!(ev, DownloadInput::Failed { file_id: FileId("a".into()), attempts: 5 });
     assert_eq!(srv.ranges.lock().unwrap().len(), 5);
 }
 
@@ -181,8 +181,8 @@ async fn current_priority_before_prefetch() {
     dl.pause_for_test(false);
     let (first, _) = until_final(&mut rx).await;
     let (second, _) = until_final(&mut rx).await;
-    assert_eq!(first, DownloadEvent::Done { file_id: FileId("c".into()) });
-    assert_eq!(second, DownloadEvent::Done { file_id: FileId("p".into()) });
+    assert_eq!(first, DownloadInput::Done { file_id: FileId("c".into()) });
+    assert_eq!(second, DownloadInput::Done { file_id: FileId("p".into()) });
 }
 
 fn files(dir: &Path) -> Vec<(String, u64)> {
@@ -204,7 +204,7 @@ async fn stops_when_the_server_sends_more_than_announced() {
     j.total_hint = Some(100_000);
     dl.enqueue(j, Priority::Current);
     let (last, _) = until_final(&mut rx).await;
-    assert!(matches!(last, DownloadEvent::Failed { .. }), "{last:?}");
+    assert!(matches!(last, DownloadInput::Failed { .. }), "{last:?}");
     assert!(!dir.path().join("a").exists());
     assert!(files(dir.path()).iter().all(|(_, size)| *size <= 100_000), "{:?}", files(dir.path()));
 }
@@ -220,7 +220,7 @@ async fn a_file_of_a_wrong_size_is_refused_at_once() {
         (j.max_bytes, j.total_hint) = (max_bytes, total_hint);
         dl.enqueue(j, Priority::Current);
         let (last, _) = until_final(&mut rx).await;
-        assert_eq!(last, DownloadEvent::Failed { file_id: FileId("a".into()), attempts: 1 });
+        assert_eq!(last, DownloadInput::Failed { file_id: FileId("a".into()), attempts: 1 });
         assert!(!dir.path().join("a").exists() && !dir.path().join("a.part").exists());
         assert_eq!(srv.ranges.lock().unwrap().len(), 1, "a size refusal is not retried");
     }
@@ -243,7 +243,7 @@ async fn a_part_of_what_the_file_held_before_is_not_finished_into_a_mix() {
     j.hash = Some(fingerprint.hash);
     dl.enqueue(j, Priority::Current);
     let (last, _) = until_final(&mut rx).await;
-    assert!(matches!(last, DownloadEvent::Done { .. }), "{last:?}");
+    assert!(matches!(last, DownloadInput::Done { .. }), "{last:?}");
     assert_eq!(std::fs::read(&dest).unwrap(), data, "fetched afresh, not a mix");
 }
 
@@ -257,7 +257,7 @@ async fn an_endless_subtitle_is_cut_off_and_removed() {
     j.subs = vec![(format!("http://{addr}/endless"), dir.path().join("a.sub0.srt"))];
     dl.enqueue(j, Priority::Current);
     let (last, _) = until_final(&mut rx).await;
-    assert_eq!(last, DownloadEvent::Done { file_id: FileId("a".into()) });
+    assert_eq!(last, DownloadInput::Done { file_id: FileId("a".into()) });
     assert!(dir.path().join("a").exists(), "the video itself is fine");
     let left: Vec<_> = files(dir.path()).into_iter().filter(|(n, _)| n.contains(".sub0")).collect();
     assert!(left.is_empty(), "nothing of the subtitle is left: {left:?}");
@@ -278,7 +278,7 @@ async fn an_items_subtitles_together_stay_within_the_cache_limit() {
         .collect();
     dl.enqueue(j, Priority::Current);
     let (last, _) = until_final(&mut rx).await;
-    assert_eq!(last, DownloadEvent::Done { file_id: FileId("a".into()) });
+    assert_eq!(last, DownloadInput::Done { file_id: FileId("a".into()) });
     let on_disk = files(&out);
     assert!(on_disk.iter().map(|(_, size)| size).sum::<u64>() <= 1_000, "{on_disk:?}");
     assert!(on_disk.iter().all(|(name, _)| !name.ends_with(".part")), "{on_disk:?}");
@@ -325,7 +325,7 @@ async fn a_download_that_gets_on_is_not_given_up() {
     let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
     dl.enqueue(job("a", url, dest.clone()), Priority::Current);
     let (ev, _) = until_final(&mut rx).await;
-    assert_eq!(ev, DownloadEvent::Done { file_id: FileId("a".into()) });
+    assert_eq!(ev, DownloadInput::Done { file_id: FileId("a".into()) });
     assert_eq!(std::fs::metadata(&dest).unwrap().len(), 100_000);
 }
 
@@ -342,6 +342,6 @@ async fn a_part_of_a_replaced_file_does_not_hide_that_it_gets_on() {
     let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
     dl.enqueue(job("a", url, dest.clone()), Priority::Current);
     let (ev, _) = until_final(&mut rx).await;
-    assert_eq!(ev, DownloadEvent::Done { file_id: FileId("a".into()) });
+    assert_eq!(ev, DownloadInput::Done { file_id: FileId("a".into()) });
     assert_eq!(std::fs::read(&dest).unwrap(), vec![1; 100_000]);
 }

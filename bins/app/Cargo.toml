@@ -45,6 +45,7 @@ winit.workspace = true
 winresource.workspace = true
 
 [dev-dependencies]
+sppy-proto = { workspace = true, features = ["samples"] }
 tempfile.workspace = true
 # eframe: the whole app in tests (no renderer, no screenshots).
 egui_kittest = { workspace = true, features = ["eframe"] }

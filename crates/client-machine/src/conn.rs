@@ -11,7 +11,7 @@ use sppy_proto::{
 };
 
 use crate::ClientMachine;
-use crate::api::{AuthToken, ConnState, DelayHint, ServerFolders, UiCommand, UiEvent};
+use crate::api::{AuthToken, ConnState, DelayHint, ServerFolders, UiEvent};
 use crate::io::{ConnInput, Effect};
 use crate::notice::{denied_text, nickname, osd_worthy, reject_text, render_notice};
 use crate::received;
@@ -94,80 +94,12 @@ impl ClientMachine {
         req
     }
 
-    /// Commands that only ask the server for something.
-    pub(crate) fn on_request_command(&mut self, cmd: UiCommand) {
-        match cmd {
-            UiCommand::Play => {
-                self.request(Action::Play { position_ms: None });
-            }
-            UiCommand::Pause => {
-                self.request(Action::Pause { position_ms: None });
-            }
-            UiCommand::SetSpeed(speed) => {
-                self.request(Action::SetSpeed { speed });
-            }
-            UiCommand::PlaylistAdd(sources) => {
-                self.own_links.extend(sources.iter().filter_map(|s| match s {
-                    Source::Url { url } => WebLink::parse(url),
-                    Source::File { .. } => None,
-                }));
-                self.request(Action::PlaylistAdd { sources, after: None });
-            }
-            UiCommand::PlaylistRemove(item_id) => {
-                self.request(Action::PlaylistRemove { item_id });
-            }
-            UiCommand::PlaylistMove { item_id, after } => {
-                self.request(Action::PlaylistMove { item_id, after });
-            }
-            UiCommand::PlaylistSelect(item_id) => {
-                self.request(Action::PlaylistSelect { item_id });
-            }
-            UiCommand::PlaylistShuffle => {
-                self.request(Action::PlaylistShuffle);
-            }
-            UiCommand::SetWatched(item_id, watched) => {
-                self.request(Action::SetWatched { item_id, watched });
-            }
-            UiCommand::SetRepeat(repeat) => {
-                self.request(Action::SetRepeat { repeat });
-            }
-            UiCommand::Chat(text) => self.send(ClientMsg::Chat { text }),
-            UiCommand::SetLagPolicy(policy) => {
-                self.request(Action::SetLagPolicy { policy });
-            }
-            UiCommand::SetReadyCheck(on) => {
-                self.request(Action::SetReadyCheck { on });
-            }
-            UiCommand::SetReady(ready) => self.reports.ready = ready,
-            UiCommand::SetControlMode(mode) => {
-                self.request(Action::SetControlMode { mode });
-            }
-            UiCommand::SetCanControl(participant_id, allowed) => {
-                self.request(Action::SetCanControl { participant_id, allowed });
-            }
-            UiCommand::Kick(participant_id) => {
-                self.request(Action::Kick { participant_id });
-            }
-            UiCommand::RotateInvite => {
-                self.request(Action::RotateInvite);
-            }
-            UiCommand::AddServerFolder { path, name } => {
-                self.request(Action::AddMediaFolder { path, name });
-            }
-            UiCommand::RemoveServerFolder { name } => {
-                self.request(Action::RemoveMediaFolder { name });
-            }
-            UiCommand::RescanLibrary => {
-                self.request(Action::RescanLibrary);
-            }
-            UiCommand::SetWait(participant_id, wait) => {
-                self.request(Action::SetWait { participant_id, wait });
-            }
-            UiCommand::StartWithoutWaiting => {
-                self.request(Action::StartWithoutWaiting);
-            }
-            _ => unreachable!("not a request: {cmd:?}"),
-        }
+    /// The links among `sources` are mine: they play without a question.
+    pub(crate) fn remember_own_links(&mut self, sources: &[Source]) {
+        self.own_links.extend(sources.iter().filter_map(|s| match s {
+            Source::Url { url } => WebLink::parse(url),
+            Source::File { .. } => None,
+        }));
     }
 
     pub(crate) fn connect(&mut self, address: &str, nickname: String) {

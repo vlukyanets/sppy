@@ -180,10 +180,56 @@ pub fn segmented<T: PartialEq + Copy>(
         .response
 }
 
+/// A drop-down list of `options`, each called what `text` says; `list` has its id and size.
+pub fn choice<T: PartialEq + Copy, S: Into<egui::WidgetText>>(
+    ui: &mut egui::Ui,
+    list: egui::ComboBox,
+    value: &mut T,
+    options: &[T],
+    text: impl Fn(T) -> S,
+) -> egui::Response {
+    list.selected_text(text(*value))
+        .show_ui(ui, |ui| {
+            for option in options {
+                ui.selectable_value(value, *option, text(*option));
+            }
+        })
+        .response
+}
+
 /// The main call to action (Play, Connect).
 pub fn primary(text: impl Into<String>) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.into()).color(Color32::WHITE))
         .fill(ACCENT.gamma_multiply(0.85))
+}
+
+/// Asks before something that cannot be taken back: `about` says what, `action` is the
+/// button that does it, dimmed unless `enabled`. The answer, once there is one.
+pub fn confirm(
+    ctx: &egui::Context,
+    title: &str,
+    action: &str,
+    enabled: bool,
+    about: impl FnOnce(&mut egui::Ui),
+) -> Option<bool> {
+    let mut answer = None;
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            about(ui);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(enabled, primary(action)).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    answer
 }
 
 /// Background of the side and top panels: a shade darker than the content.
@@ -238,7 +284,6 @@ pub fn card<R>(
     r
 }
 
-/// Secondary text that wraps.
 /// A checkbox that stands out: a bigger box with a border, for ticks that matter on their
 /// own (Ready). The plain box has no border and nearly vanishes on a card.
 pub fn tick(
@@ -258,6 +303,7 @@ pub fn tick(
     .inner
 }
 
+/// Secondary text that wraps.
 pub fn muted(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).color(MUTED)).wrap());
 }

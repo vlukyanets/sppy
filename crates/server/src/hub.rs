@@ -833,10 +833,7 @@ impl Hub {
                 }
             }
             HubInput::Msg { seat, msg } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if !slot.holds(seat) {
-                    return;
-                }
+                let Some(slot) = self.seated(seat) else { return };
                 let pid = seat.pid;
                 // The room checks its own requests; these are carried out here.
                 let (req_id, action) = match msg {
@@ -881,10 +878,7 @@ impl Hub {
                 }
             }
             HubInput::ProtocolError { seat } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if !slot.holds(seat) {
-                    return;
-                }
+                let Some(slot) = self.seated(seat) else { return };
                 let effects = slot.room.protocol_error(now, seat.pid);
                 if !effects.is_empty() {
                     tracing::warn!(
@@ -897,24 +891,17 @@ impl Hub {
                 slot.apply(effects);
             }
             HubInput::Spoke { seat } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if slot.holds(seat) {
-                    slot.room.confirm_session(seat.pid);
-                }
+                let Some(slot) = self.seated(seat) else { return };
+                slot.room.confirm_session(seat.pid);
             }
             HubInput::Disconnected { seat } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if slot.holds(seat) {
-                    slot.conns.remove(&seat.pid);
-                    let effects = slot.room.disconnected(now, seat.pid);
-                    slot.apply(effects);
-                }
+                let Some(slot) = self.seated(seat) else { return };
+                slot.conns.remove(&seat.pid);
+                let effects = slot.room.disconnected(now, seat.pid);
+                slot.apply(effects);
             }
             HubInput::Bye { seat } => {
-                let Some(slot) = self.slots.get_mut(seat.room) else { return };
-                if !slot.holds(seat) {
-                    return;
-                }
+                let Some(slot) = self.seated(seat) else { return };
                 slot.conns.remove(&seat.pid);
                 let effects = slot.room.leave(now, seat.pid);
                 slot.apply(effects);
@@ -1048,6 +1035,11 @@ impl Hub {
                 Err(e) => tracing::warn!("cannot open room {name}: {e}"),
             }
         }
+    }
+
+    /// The room `seat` is in, unless its connection is no longer its participant's.
+    fn seated(&mut self, seat: Seat) -> Option<&mut RoomSlot> {
+        self.slots.get_mut(seat.room).filter(|slot| slot.holds(seat))
     }
 
     /// The main room's host: changes the shared folders and rescans the library.
@@ -1331,11 +1323,13 @@ mod tests {
     fn a_slow_disk_does_not_hold_up_the_room() {
         let dir = tempfile::tempdir().unwrap();
         let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
-        // Whoever opens a named pipe to write waits until someone reads it.
-        let tmp = dir.path().join("state.tmp");
-        assert!(std::process::Command::new("mkfifo").arg(&tmp).status().unwrap().success());
         // Its tokens have just been made.
         slot.watch_files(false);
+        // A save looks at them first, and whoever reads a named pipe waits for a writer.
+        let file = dir.path().join(tokens::TOKENS_FILE);
+        let tokens = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
         slot.dirty = true;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1347,9 +1341,9 @@ mod tests {
             let _ = tx.send(slot);
         });
         let mut slot = rx.recv_timeout(Duration::from_secs(10)).expect("the save is waited for");
-        let _alone = failing_saves();
-        std::fs::File::open(&tmp).unwrap();
-        std::fs::remove_file(&tmp).unwrap();
+        std::fs::write(&file, &tokens).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, &tokens).unwrap();
         slot.save(20_000, false);
         assert!(dir.path().join("state.json").is_file());
         assert!(!slot.dirty);

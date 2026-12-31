@@ -453,10 +453,7 @@ impl Room {
 
     /// The current item's duration as the server read it from the file, if it could.
     fn server_duration(&self) -> Option<u64> {
-        match &self.current_item()?.source {
-            sppy_proto::Source::File { file_id } => self.catalog.get(file_id)?.duration_ms,
-            sppy_proto::Source::Url { .. } => None,
-        }
+        self.catalog.get(self.current_item()?.source.file_id()?)?.duration_ms
     }
 
     fn current_item(&self) -> Option<&Item> {

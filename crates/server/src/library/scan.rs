@@ -8,9 +8,10 @@ use std::{fs, io};
 
 use sppy_common::config::MediaRoot;
 use sppy_common::media::{is_subtitle, is_video};
-use sppy_common::natural::natural_cmp;
 use sppy_proto::{FileId, Fingerprint, LibraryNode, Subtitle};
 
+use super::duration::duration_ms;
+use super::natural::natural_cmp;
 use super::{FingerprintCache, LibraryKey, OutsideLinks, SharedPlaces};
 use crate::room::FileInfo;
 
@@ -31,7 +32,7 @@ pub struct LibraryFile {
     /// VobSub: subtitle index of an `.idx` → its `.sub` data file.
     pub subtitle_companions: HashMap<u32, PathBuf>,
     pub fingerprint: Option<Fingerprint>,
-    /// From the container header (see [`sppy_common::duration`]).
+    /// From the container header (see [`super::duration`]).
     pub duration_ms: Option<u64>,
 }
 
@@ -250,7 +251,7 @@ impl Library {
             }
             f.duration_ms = match cache.duration(&f.abs_path, f.size, f.mtime) {
                 Some(d) => d,
-                None => match sppy_common::duration::duration_ms(&f.abs_path) {
+                None => match duration_ms(&f.abs_path) {
                     Ok(d) => {
                         cache.set_duration(&f.abs_path, d);
                         read(cache.only(&f.abs_path));

@@ -16,8 +16,8 @@ use tokio::time::Instant;
 use crate::api::{Snapshot, UiCommand, UiEvent};
 use crate::cache::MediaCache;
 use crate::config::ClientConfig;
-use crate::connection::{ConnEvent, ConnectionHandle, spawn_connection_at};
-use crate::download::{DownloadEvent, Downloader};
+use crate::connection::{ConnectionHandle, spawn_connection_at};
+use crate::download::Downloader;
 use crate::local_index::LocalIndex;
 use crate::locate::Lookups;
 use crate::player_task::{COMMAND_TIMEOUT, PlayerTaskEvent, PlayerTaskHandle, spawn_player_task};
@@ -43,7 +43,7 @@ pub(crate) struct Runner<L: PlayerLauncher> {
     launched_tx: mpsc::UnboundedSender<PlayerResult<L::P>>,
     launched_rx: mpsc::UnboundedReceiver<PlayerResult<L::P>>,
     downloader: Downloader,
-    downloads: mpsc::UnboundedReceiver<DownloadEvent>,
+    downloads: mpsc::UnboundedReceiver<DownloadInput>,
     cache: Arc<MediaCache>,
     cache_limit_bytes: u64,
     http: reqwest::Client,
@@ -127,15 +127,7 @@ impl<L: PlayerLauncher> Runner<L> {
                 ev = next_conn_event(&mut self.conn) => self.on_conn_event(ev),
                 ev = next_player_event(&mut self.player_events) => self.on_player_event(ev),
                 Some(launched) = self.launched_rx.recv() => self.on_launched(launched),
-                Some(ev) = self.downloads.recv() => self.step(Input::Download(match ev {
-                    DownloadEvent::Progress { file_id, bytes, total } => {
-                        DownloadInput::Progress { file_id, bytes, total }
-                    }
-                    DownloadEvent::Done { file_id } => DownloadInput::Done { file_id },
-                    DownloadEvent::Failed { file_id, attempts } => {
-                        DownloadInput::Failed { file_id, attempts }
-                    }
-                })),
+                Some(ev) = self.downloads.recv() => self.step(Input::Download(ev)),
                 Some(files) = self.index.rx.recv() => self.step(Input::LocalScanned { files }),
                 Some(input) = self.results_rx.recv() => self.step(input),
                 _ = tick.tick() => self.step(Input::Tick),
@@ -166,27 +158,16 @@ impl<L: PlayerLauncher> Runner<L> {
         }
     }
 
-    fn on_conn_event(&mut self, ev: Option<ConnEvent>) {
-        let input = match ev {
-            None => {
-                self.conn = None;
-                ConnInput::Ended
+    fn on_conn_event(&mut self, ev: Option<ConnInput>) {
+        match &ev {
+            None => self.conn = None,
+            Some(ConnInput::Disconnected { reason }) => tracing::info!("disconnected: {reason}"),
+            Some(ConnInput::Reconnecting { attempt, reason, .. }) => {
+                tracing::debug!("reconnecting (attempt {attempt}): {reason}")
             }
-            Some(ConnEvent::Connected { welcome, resumed }) => {
-                ConnInput::Connected { welcome, resumed }
-            }
-            Some(ConnEvent::Message(msg)) => ConnInput::Message(msg),
-            Some(ConnEvent::Disconnected { reason }) => {
-                tracing::info!("disconnected: {reason}");
-                ConnInput::Disconnected { reason }
-            }
-            Some(ConnEvent::Reconnecting { attempt, reason, refused }) => {
-                tracing::debug!("reconnecting (attempt {attempt}): {reason}");
-                ConnInput::Reconnecting { attempt, reason, refused }
-            }
-            Some(ConnEvent::Rejected { code, message }) => ConnInput::Rejected { code, message },
-        };
-        self.step(Input::Conn(input));
+            Some(_) => {}
+        }
+        self.step(Input::Conn(ev.unwrap_or(ConnInput::Ended)));
     }
 
     fn on_player_event(&mut self, ev: Option<PlayerTaskEvent>) {
@@ -368,7 +349,7 @@ impl<L: PlayerLauncher> Runner<L> {
     }
 }
 
-async fn next_conn_event(conn: &mut Option<ConnectionHandle>) -> Option<ConnEvent> {
+async fn next_conn_event(conn: &mut Option<ConnectionHandle>) -> Option<ConnInput> {
     match conn {
         Some(c) => c.events.recv().await,
         None => std::future::pending().await,

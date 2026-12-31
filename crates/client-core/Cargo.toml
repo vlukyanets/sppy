@@ -27,6 +27,7 @@ tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+sppy-proto = { workspace = true, features = ["samples"] }
 hyper.workspace = true
 hyper-util.workspace = true
 tower.workspace = true

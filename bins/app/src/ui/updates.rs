@@ -162,23 +162,13 @@ pub fn confirm_dialog(app: &mut SppyApp, ctx: &egui::Context) {
         "sppy closes to install the update, and you leave the room. Join again once the new \
          version has started."
     };
-    egui::Window::new("Install the update")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.label(text);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.add(theme::primary("Close and install")).clicked() {
-                    app.ui.confirm_install = false;
-                    app.install_update(ctx, true);
-                }
-                if ui.button("Cancel").clicked() {
-                    app.ui.confirm_install = false;
-                }
-            });
-        });
+    let answer = theme::confirm(ctx, "Install the update", "Close and install", true, |ui| {
+        ui.label(text);
+    });
+    app.ui.confirm_install = answer.is_none();
+    if answer == Some(true) {
+        app.install_update(ctx, true);
+    }
 }
 
 #[cfg(test)]

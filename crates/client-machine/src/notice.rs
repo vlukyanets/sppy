@@ -434,25 +434,7 @@ mod tests {
     }
 
     fn room() -> RoomState {
-        let p = |id, nick: &str| Participant {
-            id: ParticipantId(id),
-            nickname: nick.into(),
-            is_host: false,
-            can_control: false,
-            waited_for: true,
-            connected: true,
-            status: PlayerReport::Loading,
-            ready: false,
-        };
-        RoomState {
-            room_id: RoomId::main(),
-            participants: vec![p(1, "alice"), p(2, "bob")],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::default(),
-            ready_check: false,
-            repeat: Default::default(),
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        }
+        samples::room(vec![samples::participant(1, "alice"), samples::participant(2, "bob")])
     }
 
     fn playlist() -> Vec<Item> {
@@ -568,29 +550,9 @@ mod v2_tests {
     }
 
     fn room() -> RoomState {
-        let p = |id, nick: &str, status| Participant {
-            id: ParticipantId(id),
-            nickname: nick.into(),
-            is_host: false,
-            can_control: false,
-            waited_for: true,
-            connected: true,
-            status,
-            ready: false,
-        };
-        RoomState {
-            room_id: RoomId::main(),
-            participants: vec![
-                p(1, "me", PlayerReport::Loading),
-                p(2, "yaroslav", PlayerReport::Stalled),
-                p(3, "ann", PlayerReport::Loading),
-            ],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::default(),
-            ready_check: false,
-            repeat: Default::default(),
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        }
+        let stalled =
+            Participant { status: PlayerReport::Stalled, ..samples::participant(2, "yaroslav") };
+        samples::room(vec![samples::participant(1, "me"), stalled, samples::participant(3, "ann")])
     }
 
     #[test]

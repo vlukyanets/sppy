@@ -177,11 +177,7 @@ pub fn change_media_in_file(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    std::fs::write(&tmp, new)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    Ok(crate::file::replace(path, new.as_bytes(), crate::file::Readers::AsBefore)?)
 }
 
 #[cfg(test)]
@@ -358,5 +354,22 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(ServerConfig::from_toml(&text).unwrap().media, [root("M", Path::new("/m"))]);
         assert!(!dir.path().join("sub/server.toml.tmp").exists());
+    }
+
+    /// The owner may have closed it to others.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_file_keeps_who_may_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server.toml");
+        for mode in [0o600, 0o640, 0o644] {
+            std::fs::write(&file, "").unwrap();
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+            let films = [root("Films", Path::new("/films"))];
+            change_media_in_file(&file, &[], &films).unwrap();
+            let now = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(now, mode, "{now:o}");
+        }
     }
 }

@@ -66,8 +66,8 @@ fn make(data_dir: &Path) -> Result<(Vec<u8>, Vec<u8>), ServerError> {
         .map_err(|e| ServerError::State(format!("cannot make a certificate: {e}")))?;
     let (cert, key) = (made.cert.der().to_vec(), made.signing_key.serialize_der());
     std::fs::create_dir_all(data_dir)?;
-    crate::tokens::write_private_atomic(&data_dir.join(KEY_FILE), &key)?;
-    crate::tokens::write_private_atomic(&data_dir.join(CERT_FILE), &cert)?;
+    sppy_common::file::replace_private_synced(&data_dir.join(KEY_FILE), &key)?;
+    sppy_common::file::replace_private_synced(&data_dir.join(CERT_FILE), &cert)?;
     Ok((cert, key))
 }
 

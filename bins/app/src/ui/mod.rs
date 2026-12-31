@@ -238,32 +238,11 @@ mod tests {
         other_connected: bool,
         me_waited_for: bool,
     ) -> Harness<'static, Vec<bool>> {
-        let me = Participant {
-            id: ParticipantId(1),
-            nickname: "me".into(),
-            is_host: false,
-            can_control: false,
-            waited_for: true,
-            connected: true,
-            status: PlayerReport::Ready,
-            ready,
-        };
-        let other = Participant {
-            id: ParticipantId(2),
-            nickname: "ann".into(),
-            connected: other_connected,
-            ready: false,
-            ..me.clone()
-        };
-        let room = RoomState {
-            room_id: RoomId::main(),
-            participants: vec![me, other],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::default(),
-            ready_check,
-            repeat: Repeat::Off,
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        };
+        let status = PlayerReport::Ready;
+        let me = Participant { status: status.clone(), ready, ..samples::participant(1, "me") };
+        let other =
+            Participant { status, connected: other_connected, ..samples::participant(2, "ann") };
+        let room = RoomState { ready_check, ..samples::room(vec![me, other]) };
         let waited = if me_waited_for { ParticipantId(1) } else { ParticipantId(2) };
         let wait = Wait { reason, waiting_for: vec![waited], then_play: true };
         let mut h = Harness::builder().with_size([300.0, 60.0]).build_ui_state(

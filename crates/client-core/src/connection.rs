@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use sppy_proto::{
-    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, Telemetry, Welcome,
-    decode_server, encode,
+    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, Telemetry, decode_server,
+    encode,
 };
 use sppy_sync::ClockEstimator;
 use tokio::sync::{mpsc, watch};
@@ -26,33 +26,7 @@ const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 const NICKNAME_RETRY: Duration = Duration::from_secs(90);
 
 pub use sppy_client_machine::api::AuthToken;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConnEvent {
-    Connected {
-        welcome: Welcome,
-        /// Back in the same seat with the session token (which the welcome replaces), not
-        /// a new join.
-        resumed: bool,
-    },
-    Message(ServerMsg),
-    /// A live connection dropped; reconnect attempts follow.
-    Disconnected {
-        reason: String,
-    },
-    /// About to retry (1-based attempt number).
-    Reconnecting {
-        attempt: u32,
-        reason: String,
-        /// The server answered, but does not let us in yet; `None`: it was not reached.
-        refused: Option<ErrorCode>,
-    },
-    /// The server refused us for good (bad token, version mismatch, …); the task stops.
-    Rejected {
-        code: ErrorCode,
-        message: String,
-    },
-}
+pub use sppy_client_machine::io::ConnInput;
 
 /// The session token media requests carry. The connection puts each new one in place
 /// before it says anything on the connection the welcome came on, which ends the token
@@ -77,7 +51,7 @@ pub struct ConnectionHandle {
     /// What the next ping tells of the item. Each value goes out once: the server would
     /// take an old drift told again for one measured now.
     pub telemetry: watch::Sender<Option<Telemetry>>,
-    pub events: mpsc::UnboundedReceiver<ConnEvent>,
+    pub events: mpsc::UnboundedReceiver<ConnInput>,
     pub clock: Arc<Mutex<ClockEstimator>>,
     pub epoch: Instant,
     pub session_token: SessionToken,
@@ -153,7 +127,7 @@ struct Ctx {
     nickname: String,
     out_rx: mpsc::UnboundedReceiver<ClientMsg>,
     telemetry: watch::Receiver<Option<Telemetry>>,
-    ev_tx: mpsc::UnboundedSender<ConnEvent>,
+    ev_tx: mpsc::UnboundedSender<ConnInput>,
     clock: Arc<Mutex<ClockEstimator>>,
     epoch: Instant,
     session: Option<String>,
@@ -182,7 +156,7 @@ impl Ctx {
                 Outcome::RetryNow => continue,
                 Outcome::Dropped(reason) => {
                     attempt = 0;
-                    if self.ev_tx.send(ConnEvent::Disconnected { reason: reason.clone() }).is_err()
+                    if self.ev_tx.send(ConnInput::Disconnected { reason: reason.clone() }).is_err()
                     {
                         return;
                     }
@@ -192,7 +166,7 @@ impl Ctx {
                 Outcome::Refused(code, reason) => (reason, Some(code)),
             };
             attempt += 1;
-            if self.ev_tx.send(ConnEvent::Reconnecting { attempt, reason, refused }).is_err() {
+            if self.ev_tx.send(ConnInput::Reconnecting { attempt, reason, refused }).is_err() {
                 return;
             }
             let delay = BACKOFF_MS[(attempt as usize - 1).min(BACKOFF_MS.len() - 1)];
@@ -263,7 +237,7 @@ impl Ctx {
                 // From before this connection: whoever is told of it tells anew.
                 self.telemetry.mark_unchanged();
                 *self.clock.lock().expect("clock") = ClockEstimator::new();
-                if self.ev_tx.send(ConnEvent::Connected { welcome: w, resumed }).is_err() {
+                if self.ev_tx.send(ConnInput::Connected { welcome: w, resumed }).is_err() {
                     return Outcome::UserQuit;
                 }
             }
@@ -282,14 +256,14 @@ impl Ctx {
                 }
                 let _ = self
                     .ev_tx
-                    .send(ConnEvent::Rejected { code: ErrorCode::NicknameTaken, message });
+                    .send(ConnInput::Rejected { code: ErrorCode::NicknameTaken, message });
                 return Outcome::Final;
             }
             Some(ServerMsg::Reject { code: ErrorCode::TooManyRequests, message }) => {
                 return Outcome::Refused(ErrorCode::TooManyRequests, message);
             }
             Some(ServerMsg::Reject { code, message }) => {
-                let _ = self.ev_tx.send(ConnEvent::Rejected { code, message });
+                let _ = self.ev_tx.send(ConnInput::Rejected { code, message });
                 return Outcome::Final;
             }
             _ => return Outcome::Failed("handshake failed".into()),
@@ -334,7 +308,7 @@ impl Ctx {
                             self.clock.lock().expect("clock").add_sample(client_time_ms, server_time_ms, now);
                         }
                         Ok(msg @ ServerMsg::Closing { reason }) => {
-                            let _ = self.ev_tx.send(ConnEvent::Message(msg));
+                            let _ = self.ev_tx.send(ConnInput::Message(msg));
                             return if reason == CloseReason::Kicked {
                                 Outcome::Final
                             } else {
@@ -342,7 +316,7 @@ impl Ctx {
                             };
                         }
                         Ok(msg) => {
-                            if self.ev_tx.send(ConnEvent::Message(msg)).is_err() {
+                            if self.ev_tx.send(ConnInput::Message(msg)).is_err() {
                                 return Outcome::UserQuit;
                             }
                         }

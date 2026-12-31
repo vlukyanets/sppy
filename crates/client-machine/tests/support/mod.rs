@@ -103,28 +103,11 @@ impl Harness {
 }
 
 pub fn participant(id: ParticipantId, nickname: &str, is_host: bool) -> Participant {
-    Participant {
-        id,
-        nickname: nickname.into(),
-        is_host,
-        can_control: true,
-        waited_for: true,
-        connected: true,
-        status: PlayerReport::Loading,
-        ready: false,
-    }
+    Participant { is_host, can_control: true, ..samples::participant(id.0, nickname) }
 }
 
 pub fn room() -> RoomState {
-    RoomState {
-        room_id: RoomId::main(),
-        participants: vec![participant(ME, "me", false), participant(OTHER, "bob", true)],
-        control_mode: ControlMode::Everyone,
-        lag_policy: LagPolicy::default(),
-        ready_check: false,
-        repeat: Default::default(),
-        settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-    }
+    samples::room(vec![participant(ME, "me", false), participant(OTHER, "bob", true)])
 }
 
 pub fn fp(n: u8) -> Fingerprint {

@@ -337,19 +337,9 @@ impl ClientConfig {
         let defaults = toml::Table::try_from(Self::default()).expect("the defaults serialize");
         strip_defaults(&mut table, &defaults);
         let text = toml::to_string_pretty(&table).expect("a toml table always serializes");
-        let tmp = path.with_extension("toml.tmp");
-        // Saved links may carry the host token: readable by this user only.
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let _ = std::fs::remove_file(&tmp);
-        std::io::Write::write_all(&mut options.open(&tmp).map_err(io)?, text.as_bytes())
-            .map_err(io)?;
-        std::fs::rename(&tmp, path).map_err(io)
+        // Saved links may carry the host token.
+        sppy_common::file::replace(path, text.as_bytes(), sppy_common::file::Readers::Owner)
+            .map_err(io)
     }
 }
 

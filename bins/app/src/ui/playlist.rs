@@ -212,14 +212,9 @@ fn playlist_controls(ui: &mut egui::Ui, room: &RoomState, items: usize) -> Optio
     let mut out = None;
     ui.horizontal(|ui| {
         let mut repeat = room.repeat;
-        egui::ComboBox::from_id_salt("repeat")
-            .selected_text(repeat_text(repeat))
-            .show_ui(ui, |ui| {
-                for r in [Repeat::Off, Repeat::All, Repeat::One] {
-                    ui.selectable_value(&mut repeat, r, repeat_text(r));
-                }
-            })
-            .response
+        let list = egui::ComboBox::from_id_salt("repeat");
+        let options = [Repeat::Off, Repeat::All, Repeat::One];
+        theme::choice(ui, list, &mut repeat, &options, repeat_text)
             .on_hover_text("What comes after an item played to its end");
         if repeat != room.repeat {
             out = Some(UiCommand::SetRepeat(repeat));
@@ -358,7 +353,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                             app.send(UiCommand::SetWatched(item.item_id, !item.watched));
                         }
                     }
-                    if matches!(item.source, Source::File { .. })
+                    if item.source.file_id().is_some()
                         && theme::icon(ui, "My file…", "Play my own copy of this file")
                     {
                         app.pick(ui.ctx(), Pick::Copy(item.item_id));
@@ -446,16 +441,7 @@ mod tests {
 
     /// A room with `items` links in its playlist.
     fn room(items: u64, repeat: Repeat) -> (RoomState, usize) {
-        let room = RoomState {
-            room_id: RoomId::main(),
-            participants: vec![],
-            control_mode: ControlMode::Everyone,
-            lag_policy: LagPolicy::default(),
-            ready_check: false,
-            repeat,
-            settings: RoomSettings { stall_hold_secs: 10, resume_buffer_secs: 10 },
-        };
-        (room, items as usize)
+        (RoomState { repeat, ..samples::room(vec![]) }, items as usize)
     }
 
     fn controls((room, items): (RoomState, usize)) -> Harness<'static, Vec<UiCommand>> {
@@ -484,18 +470,8 @@ mod tests {
 
     fn jumped(control: ControlMode) -> Snapshot {
         use sppy_client_core::api::UndoSeek;
-        let me = Participant {
-            id: ParticipantId(2),
-            nickname: "me".into(),
-            is_host: false,
-            can_control: false,
-            waited_for: true,
-            connected: true,
-            status: PlayerReport::Loading,
-            ready: false,
-        };
-        let room =
-            RoomState { participants: vec![me], control_mode: control, ..room(1, Repeat::Off).0 };
+        let me = samples::participant(2, "me");
+        let room = RoomState { control_mode: control, ..samples::room(vec![me]) };
         let playback = PlaybackState {
             run: RunId(1),
             item_id: Some(ItemId(1)),
