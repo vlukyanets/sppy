@@ -5,30 +5,29 @@ use sppy_client_core::api::ConnState;
 use sppy_client_core::update::{CURRENT, RELEASES_URL, Release, UpdateCheck};
 
 use super::theme;
-use crate::app::{InstallState, SppyApp};
+use crate::app::SppyApp;
+use crate::updates::{Install, Updates};
 
 /// "sppy 0.4.1 is available", until dismissed.
 pub fn banner(app: &mut SppyApp, ui: &mut egui::Ui) {
     // Refused by a newer server, the offer stands under the refusal instead.
-    if app.updater.is_none() || app.ui.update_dismissed || refused_as_older(app).is_some() {
+    if app.updates.updater.is_none() || app.updates.dismissed || refused_as_older(app).is_some() {
         return;
     }
-    let Some(UpdateCheck::Newer(release)) = &app.ui.update else { return };
+    let Some(UpdateCheck::Newer(release)) = &app.updates.found else { return };
     let release = release.clone();
     let mut install = false;
     theme::callout(ui, theme::ACCENT, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("sppy {} is available (you have {CURRENT}).", release.version));
-            install = install_controls(ui, &release, app.ui.install.as_ref());
-            let busy =
-                matches!(app.ui.install, Some(InstallState::Downloading | InstallState::Closing));
-            if !busy && ui.button("Dismiss").clicked() {
-                app.ui.update_dismissed = true;
+            install = install_controls(ui, &release, app.updates.install());
+            if !app.updates.install().busy() && ui.button("Dismiss").clicked() {
+                app.updates.dismissed = true;
             }
         });
     });
     if install {
-        app.install_update(ui.ctx(), false);
+        install_found(app, ui.ctx());
     }
 }
 
@@ -51,16 +50,16 @@ pub fn refused_as_older_offer(app: &mut SppyApp, ui: &mut egui::Ui) {
     if refused_as_older(app).is_none() {
         return;
     }
-    if app.updater.is_none() {
+    if app.updates.updater.is_none() {
         ui.hyperlink_to("Get the latest sppy", RELEASES_URL);
         return;
     }
     let (mut check, mut install) = (false, false);
-    ui.horizontal_wrapped(|ui| match (app.checking_for_updates(), &app.ui.update) {
+    ui.horizontal_wrapped(|ui| match (app.updates.checking(), &app.updates.found) {
         (true, _) => theme::muted(ui, "Checking for updates…"),
         (false, Some(UpdateCheck::Newer(release))) => {
             ui.label(format!("sppy {} is available.", release.version));
-            install = install_controls(ui, release, app.ui.install.as_ref());
+            install = install_controls(ui, release, app.updates.install());
         }
         (false, Some(UpdateCheck::UpToDate)) => theme::muted(
             ui,
@@ -77,11 +76,17 @@ pub fn refused_as_older_offer(app: &mut SppyApp, ui: &mut egui::Ui) {
         (false, None) => check = ui.add(theme::primary("Check for updates")).clicked(),
     });
     if check {
-        app.check_for_updates(ui.ctx());
+        app.updates.check(app.rt.handle(), ui.ctx());
     }
     if install {
-        app.install_update(ui.ctx(), false);
+        install_found(app, ui.ctx());
     }
+}
+
+/// Whoever is in a room is asked first.
+pub fn install_found(app: &mut SppyApp, ctx: &egui::Context) {
+    let in_a_room = app.in_a_room();
+    app.updates.install_found(app.rt.handle(), ctx, in_a_room);
 }
 
 /// What the Updates card asks for.
@@ -92,24 +97,19 @@ pub struct CardAction {
 }
 
 /// The Updates card of Settings.
-pub fn card(
-    ui: &mut egui::Ui,
-    check_updates: &mut bool,
-    checking: bool,
-    last: Option<&UpdateCheck>,
-    install: Option<&InstallState>,
-) -> CardAction {
+pub fn card(ui: &mut egui::Ui, check_updates: &mut bool, updates: &Updates) -> CardAction {
     let about = "Asks GitHub for the newest version; only this app's version is sent.";
+    let checking = updates.checking();
     let mut action = CardAction::default();
     theme::card(ui, "Updates", Some(about), |ui| {
         ui.checkbox(check_updates, "Check for updates when sppy starts");
         ui.horizontal_wrapped(|ui| {
             action.check_now = ui.add_enabled(!checking, egui::Button::new("Check now")).clicked();
-            match (checking, last) {
+            match (checking, &updates.found) {
                 (true, _) => theme::muted(ui, "Checking…"),
                 (false, Some(UpdateCheck::Newer(r))) => {
                     ui.label(format!("sppy {} is available.", r.version));
-                    action.install = install_controls(ui, r, install);
+                    action.install = install_controls(ui, r, updates.install());
                 }
                 (false, Some(UpdateCheck::UpToDate)) => {
                     theme::muted(ui, &format!("You have the latest version ({CURRENT})."))
@@ -126,22 +126,24 @@ pub fn card(
 
 /// The button that installs `release`, or how installing it goes; whether it was clicked.
 /// A release without an installer (or its checksums) can only be downloaded by hand.
-fn install_controls(ui: &mut egui::Ui, release: &Release, state: Option<&InstallState>) -> bool {
+fn install_controls(ui: &mut egui::Ui, release: &Release, state: &Install) -> bool {
     if release.installer.is_none() {
         ui.hyperlink_to("Download", &release.url);
         return false;
     }
     match state {
-        None => ui.add(theme::primary("Install and restart")).clicked(),
-        Some(InstallState::Downloading) => {
+        Install::No | Install::Asking { failed: None, .. } => {
+            ui.add(theme::primary("Install and restart")).clicked()
+        }
+        Install::Downloading { .. } => {
             theme::muted(ui, "Downloading the update…");
             false
         }
-        Some(InstallState::Closing) => {
+        Install::Closing => {
             theme::muted(ui, "Closing to install the update…");
             false
         }
-        Some(InstallState::Failed(e)) => {
+        Install::Failed(e) | Install::Asking { failed: Some(e), .. } => {
             ui.colored_label(super::RED, format!("Could not update: {e}"));
             let again = ui.button("Try again").clicked();
             ui.hyperlink_to("Download", &release.url);
@@ -152,7 +154,7 @@ fn install_controls(ui: &mut egui::Ui, release: &Release, state: Option<&Install
 
 /// Installing closes the app: asked once more while in a room.
 pub fn confirm_dialog(app: &mut SppyApp, ctx: &egui::Context) {
-    if !app.ui.confirm_install {
+    if !matches!(app.updates.install(), Install::Asking { .. }) {
         return;
     }
     let text = if app.host().is_some() {
@@ -165,9 +167,8 @@ pub fn confirm_dialog(app: &mut SppyApp, ctx: &egui::Context) {
     let answer = theme::confirm(ctx, "Install the update", "Close and install", true, |ui| {
         ui.label(text);
     });
-    app.ui.confirm_install = answer.is_none();
-    if answer == Some(true) {
-        app.install_update(ctx, true);
+    if let Some(yes) = answer {
+        app.updates.answer(app.rt.handle(), ctx, yes);
     }
 }
 
@@ -221,16 +222,20 @@ mod tests {
         app.wait_for_label("You have the latest version");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
+
     /// A release newer than this build whose installer is `msi`, checked by `sums` (made
     /// from the installer's name and contents); the update URL of the server holding them.
     fn release_with_installer(msi: &[u8], sums: impl FnOnce(&str, &[u8]) -> String) -> String {
-        use sppy_client_core::update::installer_name;
-        let name = installer_name("99.0.0");
+        release_of("99.0.0", msi, sums)
+    }
+
+    fn release_of(version: &str, msi: &[u8], sums: impl FnOnce(&str, &[u8]) -> String) -> String {
+        let name = sppy_client_core::update::installer_name(version);
         let sums = sums(&name, msi);
         let msi = msi.to_vec();
         let base = testing::http_files(|base| {
             let latest = format!(
-                r#"{{"tag_name":"v99.0.0","html_url":"{base}/page","assets":[
+                r#"{{"tag_name":"v{version}","html_url":"{base}/page","assets":[
                     {{"name":"{name}","browser_download_url":"{base}/msi"}},
                     {{"name":"SHA256SUMS","browser_download_url":"{base}/sums"}}]}}"#
             );
@@ -301,6 +306,80 @@ mod tests {
         app.harness.get_by_label("Close and install").click();
         app.wait_for_label("Closing to install the update");
         assert_eq!(app.launched.lock().unwrap().len(), 1);
+    }
+
+    /// Check for updates again, now at `url`, until the answer is in.
+    fn check_again(app: &mut testing::TestApp, url: String) {
+        let ctx = app.harness.ctx.clone();
+        let state = app.harness.state_mut();
+        state.updates.url = url;
+        state.updates.check(state.rt.handle(), &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.harness.state().updates.checking() {
+            assert!(std::time::Instant::now() < deadline, "the check goes on");
+            app.harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// What is installed is what the question was about, also when a check fails meanwhile.
+    #[test]
+    fn a_check_that_fails_meanwhile_does_not_make_the_button_do_nothing() {
+        let url = release_with_installer(b"the new installer", good_sums);
+        let mut app = testing::app_asking(checking_config(), url);
+        app.wait_for_label("sppy 99.0.0 is available");
+        app.show(testing::in_room(1, "bob"));
+        app.harness.get_by_label("Install and restart").click();
+        app.harness.run();
+        check_again(&mut app, "http://127.0.0.1:9/gone".into());
+        app.harness.get_by_label("Close and install").click();
+        app.harness.run();
+        app.wait_for_launch();
+    }
+
+    /// Not installing after all leaves what went wrong before, and the link to download it
+    /// by hand.
+    #[test]
+    fn a_failed_update_still_says_why_after_cancel() {
+        let url = release_with_installer(b"tampered", |name, _| good_sums(name, b"original"));
+        let mut app = testing::app_asking(checking_config(), url);
+        app.wait_for_label("sppy 99.0.0 is available");
+        app.harness.get_by_label("Install and restart").click();
+        app.wait_for_label("does not match SHA256SUMS");
+        app.show(testing::in_room(1, "bob"));
+        app.harness.get_by_label("Try again").click();
+        app.harness.run();
+        assert!(app.harness.query_by_label_contains("does not match SHA256SUMS").is_some());
+        app.harness.get_by_label("Cancel").click();
+        app.harness.run();
+        assert!(app.harness.query_by_label_contains("you leave the room").is_none());
+        assert!(app.harness.query_by_label_contains("does not match SHA256SUMS").is_some());
+        assert!(app.harness.query_by_label("Try again").is_some());
+        assert!(app.harness.query_by_label("Download").is_some());
+    }
+
+    /// An installer downloaded earlier is not run in place of a newer one found since.
+    #[test]
+    fn a_kept_download_is_not_installed_for_a_newer_release() {
+        let url = release_with_installer(b"the new installer", good_sums);
+        let mut app = testing::app_asking(checking_config(), url);
+        app.wait_for_label("sppy 99.0.0 is available");
+        let ctx = app.harness.ctx.clone();
+        super::install_found(app.harness.state_mut(), &ctx);
+        app.ends.state.send(testing::in_room(1, "bob")).unwrap();
+        app.wait_for_label("you leave the room");
+        app.harness.get_by_label("Cancel").click();
+        app.harness.run();
+
+        check_again(&mut app, release_of("99.0.1", b"a newer one still", good_sums));
+        app.wait_for_label("sppy 99.0.1 is available");
+        app.harness.get_by_label("Install and restart").click();
+        app.harness.run();
+        app.harness.get_by_label("Close and install").click();
+        app.harness.run();
+        app.wait_for_launch();
+        let launched = app.launched.lock().unwrap().clone();
+        assert_eq!(std::fs::read(&launched[0]).unwrap(), b"a newer one still");
     }
 
     /// A release without an installer (or without checksums) is only offered as a link.
@@ -396,7 +475,7 @@ mod tests {
         let mut app = testing::app_asking(checking_config(), url);
         app.wait_for_label("sppy 99.0.0 is available");
         let ctx = app.harness.ctx.clone();
-        app.harness.state_mut().install_update(&ctx, false);
+        super::install_found(app.harness.state_mut(), &ctx);
         app.ends.state.send(testing::in_room(1, "bob")).unwrap();
         app.wait_for_label("you leave the room");
         assert!(app.launched.lock().unwrap().is_empty());

@@ -15,6 +15,7 @@ mod picker;
 mod search;
 mod ui;
 mod updater;
+mod updates;
 
 #[cfg(test)]
 mod testing;
