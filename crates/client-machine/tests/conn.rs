@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use sppy_client_machine::api::{AuthToken, ConnState, DelayHint, UiCommand, UiEvent};
 use sppy_client_machine::io::{ConnInput, Effect, Input};
 use sppy_proto::*;
@@ -193,7 +195,11 @@ fn the_library_folders_and_invite_arrive_without_asking() {
         adding: FolderAdding::Anywhere,
     });
     let s = h.snap();
-    assert_eq!(s.library, Some(roots));
+    assert_eq!(s.library.as_deref(), Some(&roots));
+    // A snapshot is made at every step: a large library must not be copied each time.
+    let again = h.snap();
+    assert!(Arc::ptr_eq(&s.library.unwrap(), &again.library.unwrap()));
+    assert!(Arc::ptr_eq(&s.playlist, &again.playlist));
     assert_eq!(s.invite_token.as_deref(), Some("new"));
     assert!(s.server_folders.is_some_and(|f| f.editable));
 }
@@ -240,7 +246,7 @@ fn an_item_change_replaces_the_item() {
     let mut item = file_item(1, Some(fp(1)));
     item.title = "Renamed".into();
     h.msg(ServerMsg::ItemChanged { item: item.clone() });
-    assert_eq!(h.snap().playlist, [item]);
+    assert_eq!(*h.snap().playlist, [item]);
 }
 
 #[test]
@@ -261,7 +267,7 @@ fn disconnect_forgets_the_server() {
     assert!(s.playlist.is_empty() && s.progress.is_empty());
     // Another server: nothing of the first one goes with the new connection.
     h.ui(UiCommand::Connect { address: INVITE.into(), nickname: "me".into() });
-    assert_eq!(h.snap().playlist, []);
+    assert_eq!(*h.snap().playlist, []);
 }
 
 #[test]

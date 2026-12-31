@@ -121,7 +121,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             app.apply_media_folders(true);
         }
     });
-    let Some(roots) = snap.library.clone() else {
+    let Some(roots) = snap.library.as_deref() else {
         ui.weak("Loading…");
         return;
     };
@@ -136,12 +136,12 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         return;
     }
     if app.ui.library_query.trim().is_empty() {
-        for r in &roots {
+        for r in roots.iter() {
             node(app, ui, r, can_add, 0);
         }
         return;
     }
-    let hits = search(&roots, &app.ui.library_query);
+    let hits = search(roots, &app.ui.library_query);
     if hits.is_empty() {
         ui.weak("Nothing found.");
     }

@@ -432,6 +432,8 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -562,7 +564,7 @@ mod tests {
             fingerprint: None,
             watched: false,
         };
-        snap.playlist = vec![film(1), film(2)];
+        snap.playlist = vec![film(1), film(2)].into();
         app.show(snap);
         app
     }
@@ -610,7 +612,7 @@ mod tests {
     #[test]
     fn my_own_file_is_picked_while_the_room_goes_on() {
         let (mut app, mut snap) = films(2, ControlMode::Everyone);
-        snap.playlist[1].source = Source::File { file_id: FileId("f".into()) };
+        Arc::make_mut(&mut snap.playlist)[1].source = Source::File { file_id: FileId("f".into()) };
         let ask = |app: &mut crate::testing::TestApp, snap: &Snapshot| {
             app.show(snap.clone());
             let at = row(app, 2).center();
@@ -684,7 +686,7 @@ mod tests {
         app.harness.state_mut().ui.url = "https://example.org/new".into();
         let mut online = Snapshot {
             is_host: true,
-            library: Some(vec![]),
+            library: Some(Arc::default()),
             delay_hint: Some(DelayHint {
                 participant_id: ParticipantId(2),
                 nickname: "bob".into(),
@@ -763,7 +765,8 @@ mod tests {
         let first = snap.playlist[0].clone();
         snap.playlist = (1..=n)
             .map(|id| Item { item_id: ItemId(id), title: format!("Film {id}"), ..first.clone() })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         app.show(snap.clone());
         app.sent();
         (app, snap)
