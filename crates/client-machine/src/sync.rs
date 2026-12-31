@@ -44,8 +44,15 @@ const NO_LENGTH_MS: u64 = 5000;
 
 #[derive(Debug)]
 pub(crate) struct Follow {
+    // Of the player: a new one starts with new ones.
     echo: EchoFilter,
     controller: DriftController,
+    room: InRoom,
+}
+
+/// What is true in one room: gone as a whole when its server is left.
+#[derive(Debug, Default)]
+struct InRoom {
     /// A request of mine the room has not answered yet, and when it was made.
     awaiting: Option<(ReqId, u64)>,
     /// When the server last said something.
@@ -59,17 +66,26 @@ pub(crate) struct Follow {
     on_its_own: bool,
     /// When I was last told that I do not control the room ([`SAY_WHY_EVERY_MS`]).
     said_why_ms: Option<u64>,
-    pub undo: Option<UndoSeek>,
-    /// When the jump in `undo` happened.
-    undo_since: u64,
+    undo: Option<Undo>,
     /// I took a jump back to this position: its own notice offers no undo.
     undoing: Option<u64>,
-    /// The room waits for participants whose player stalled or is behind.
-    in_a_stop: bool,
+    /// While the room waits for participants whose player stalled or is behind.
+    stop: Option<Stop>,
+}
+
+#[derive(Debug)]
+struct Undo {
+    seek: UndoSeek,
+    /// When the jump happened.
+    since_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct Stop {
     /// For whom the room has stopped until they catch up, as far as they are not there yet.
-    pub laggards: Vec<ParticipantId>,
+    laggards: Vec<ParticipantId>,
     /// I am one of them, and my player plays on to where the room stands.
-    pub playing_on: bool,
+    playing_on: bool,
 }
 
 impl Follow {
@@ -77,18 +93,25 @@ impl Follow {
         Follow {
             echo: EchoFilter::new(ECHO_TIMEOUT_MS),
             controller: DriftController::new(params.clone()),
-            awaiting: None,
-            heard_ms: 0,
-            last_seek_ms: None,
-            held_seek: None,
-            on_its_own: false,
-            said_why_ms: None,
-            undo: None,
-            undo_since: 0,
-            undoing: None,
-            in_a_stop: false,
-            laggards: Vec::new(),
-            playing_on: false,
+            room: InRoom::default(),
+        }
+    }
+
+    pub fn undo(&self) -> Option<&UndoSeek> {
+        self.room.undo.as_ref().map(|u| &u.seek)
+    }
+
+    pub fn laggards(&self) -> &[ParticipantId] {
+        self.room.stop.as_ref().map_or(&[], |s| &s.laggards)
+    }
+
+    pub fn playing_on(&self) -> bool {
+        self.room.stop.as_ref().is_some_and(|s| s.playing_on)
+    }
+
+    fn stand_with_the_room(&mut self) {
+        if let Some(stop) = &mut self.room.stop {
+            stop.playing_on = false;
         }
     }
 }
@@ -144,16 +167,16 @@ impl ClientMachine {
     pub(crate) fn follow_on_load_issued(&mut self) {
         self.follow.echo.issued(self.now, PendingOp::Load);
         // Its user has not touched what is opened now.
-        self.follow.on_its_own = false;
+        self.follow.room.on_its_own = false;
     }
 
     pub(crate) fn follow_on_item_left(&mut self) {
-        self.follow.held_seek = None;
+        self.follow.room.held_seek = None;
     }
 
     /// A seek held back was one in the run before.
     pub(crate) fn follow_on_new_run(&mut self) {
-        self.follow.held_seek = None;
+        self.follow.room.held_seek = None;
     }
 
     /// Before an event that starts, stops or changes how the player moves, take its
@@ -181,7 +204,7 @@ impl ClientMachine {
                 }
                 m.arrived(ms, now);
                 // Not only on the next tick: every bit past the stop has to be taken back.
-                if self.follow.playing_on && !self.still_playing_on() {
+                if self.follow.playing_on() && !self.still_playing_on() {
                     self.follow_room();
                 }
                 return;
@@ -305,7 +328,7 @@ impl ClientMachine {
             self.say_why_not();
             // Playing on from where they jumped to would make the room wait for that.
             if let UserAction::Seek { .. } = action {
-                self.follow.playing_on = false;
+                self.follow.stand_with_the_room();
             }
             self.follow.controller.catch_up_now(now);
             self.follow_room();
@@ -315,12 +338,12 @@ impl ClientMachine {
         let offset = self.settings.offset_ms;
         let room = |p| sppy_sync::room_position(p, offset);
         // On its way to where the room stands, my player must not take it back.
-        let playing_on = self.follow.playing_on;
+        let playing_on = self.follow.playing_on();
         let here = |p| (!playing_on).then(|| room(p));
         let req = match action {
             UserAction::Pause { position_ms } => {
                 // It carries the position: a seek held back is no longer needed.
-                self.follow.held_seek = None;
+                self.follow.room.held_seek = None;
                 let position_ms = here(position_ms);
                 Some(self.request(Action::Pause { position_ms }))
             }
@@ -330,24 +353,24 @@ impl ClientMachine {
                 if let Some(text) = self.waiting_text() {
                     self.osd(&text);
                 }
-                self.follow.held_seek = None;
+                self.follow.room.held_seek = None;
                 let position_ms = here(position_ms);
                 Some(self.request(Action::Play { position_ms }))
             }
             UserAction::Seek { position_ms } => self.seek_room(room(position_ms)),
         };
         if let Some(req) = req {
-            self.follow.awaiting = Some((req, self.now));
+            self.follow.room.awaiting = Some((req, self.now));
         }
     }
 
     /// No server to ask, and what is known of the room gets old: taken after it, the player
     /// would undo again and again what its user does.
     fn leave_to_its_user(&mut self) {
-        self.follow.awaiting = None;
-        self.follow.held_seek = None;
-        self.follow.playing_on = false;
-        if !std::mem::replace(&mut self.follow.on_its_own, true) {
+        self.follow.room.awaiting = None;
+        self.follow.room.held_seek = None;
+        self.follow.stand_with_the_room();
+        if !std::mem::replace(&mut self.follow.room.on_its_own, true) {
             self.osd("No connection: this moves only your player, until the room is back");
             // In the middle of catching up it would keep that speed.
             let room_speed = self.conn.playback.as_ref().map_or(1.0, |p| p.speed);
@@ -359,13 +382,13 @@ impl ClientMachine {
 
     /// An action of the user's still on its way to the room will not get there.
     pub(crate) fn follow_on_connection_lost(&mut self) {
-        if self.follow.awaiting.is_some() || self.follow.held_seek.is_some() {
+        if self.follow.room.awaiting.is_some() || self.follow.room.held_seek.is_some() {
             self.leave_to_its_user();
         }
     }
 
     pub(crate) fn follow_on_server_heard(&mut self) {
-        self.follow.heard_ms = self.now;
+        self.follow.room.heard_ms = self.now;
     }
 
     fn controls_room(&self) -> bool {
@@ -375,10 +398,10 @@ impl ClientMachine {
 
     fn say_why_not(&mut self) {
         let now = self.now;
-        if self.follow.said_why_ms.is_some_and(|t| now.saturating_sub(t) < SAY_WHY_EVERY_MS) {
+        if self.follow.room.said_why_ms.is_some_and(|t| now.saturating_sub(t) < SAY_WHY_EVERY_MS) {
             return;
         }
-        self.follow.said_why_ms = Some(now);
+        self.follow.room.said_why_ms = Some(now);
         self.osd(NO_PERMISSION);
         // Not every player can show it.
         self.emit(UiEvent::Error(NO_PERMISSION.into()));
@@ -388,12 +411,12 @@ impl ClientMachine {
     /// position is held for a later tick, and a newer seek replaces it.
     pub(crate) fn seek_room(&mut self, position_ms: u64) -> Option<ReqId> {
         let now = self.now;
-        if self.follow.last_seek_ms.is_some_and(|t| now.saturating_sub(t) < SEEK_EVERY_MS) {
-            self.follow.held_seek = Some(position_ms);
+        if self.follow.room.last_seek_ms.is_some_and(|t| now.saturating_sub(t) < SEEK_EVERY_MS) {
+            self.follow.room.held_seek = Some(position_ms);
             return None;
         }
-        self.follow.held_seek = None;
-        self.follow.last_seek_ms = Some(now);
+        self.follow.room.held_seek = None;
+        self.follow.room.last_seek_ms = Some(now);
         Some(self.request(Action::Seek { position_ms }))
     }
 
@@ -401,7 +424,7 @@ impl ClientMachine {
     fn waiting_text(&self) -> Option<String> {
         let wait = self.conn.playback.as_ref()?.wait()?;
         let room = self.conn.room.as_ref()?;
-        Some(waiting_line(wait, room, &self.conn.progress, self.conn.me, &self.follow.laggards))
+        Some(waiting_line(wait, room, &self.conn.progress, self.conn.me, self.follow.laggards()))
     }
 
     /// The room plays, but not yet as far in as my negative offset: my player waits at
@@ -436,12 +459,12 @@ impl ClientMachine {
     pub(crate) fn follow_on_playback(&mut self) {
         // A seek still under way was not aimed at where the room is now.
         self.follow.controller.forget_seek();
-        if let (Some((req, _)), Some(pb)) = (self.follow.awaiting, &self.conn.playback)
+        if let (Some((req, _)), Some(pb)) = (self.follow.room.awaiting, &self.conn.playback)
             && let Some(cause) = pb.cause
             && Some(cause.participant_id) == self.conn.me
             && cause.req_id == req
         {
-            self.follow.awaiting = None;
+            self.follow.room.awaiting = None;
         }
         self.expire_undo();
         self.follow_a_stop();
@@ -450,7 +473,7 @@ impl ClientMachine {
     /// What was said while my connection was down is only in the Welcome. For a newcomer,
     /// participants may be numbered anew.
     pub(crate) fn follow_before_welcome(&mut self, room: &RoomState, resumed: bool) {
-        if std::mem::take(&mut self.follow.on_its_own) {
+        if std::mem::take(&mut self.follow.room.on_its_own) {
             self.follow.controller.catch_up_now(self.now);
             // Nor is an end its user went to one the room has come to.
             if let Some(m) = self.media_mut() {
@@ -460,49 +483,38 @@ impl ClientMachine {
         if resumed {
             self.follow_on_room(room);
         } else {
-            self.forget_the_stop();
+            self.follow.room.stop = None;
         }
-    }
-
-    fn forget_the_stop(&mut self) {
-        self.follow.laggards.clear();
-        self.follow.playing_on = false;
-        self.follow.in_a_stop = false;
     }
 
     /// The room stops for participants who are behind, or goes on.
     pub(crate) fn follow_a_stop(&mut self) {
         let wait = self.conn.playback.as_ref().and_then(|pb| pb.wait());
         let wait = wait.filter(|w| w.reason == WaitReason::Stalled);
-        let was_in_a_stop = std::mem::replace(&mut self.follow.in_a_stop, wait.is_some());
+        let before = self.follow.room.stop.take();
         let Some(wait) = wait else {
-            self.follow.laggards.clear();
             // It went on without me: it does not stop again for the same lag.
-            if std::mem::take(&mut self.follow.playing_on) {
+            if before.is_some_and(|stop| stop.playing_on) {
                 self.follow.controller.catch_up_now(self.now);
             }
             return;
         };
-        let me = self.conn.me;
         let named = |pid: &ParticipantId| wait.waiting_for.contains(pid);
-        if was_in_a_stop {
-            self.follow.laggards.retain(named);
-        } else {
+        let laggards: Vec<ParticipantId> = match (before, &self.conn.room) {
+            (Some(stop), _) => stop.laggards.into_iter().filter(named).collect(),
             // Waited for although their player has what it needs: they are behind.
-            self.follow.laggards = match &self.conn.room {
-                Some(room) if room.lag_policy == LagPolicy::FollowSlowest => room
-                    .participants
-                    .iter()
-                    .filter(|p| named(&p.id) && p.status == PlayerReport::Ready)
-                    .map(|p| p.id)
-                    .collect(),
-                _ => Vec::new(),
-            };
-        }
-        let mine = me.is_some_and(|me| self.follow.laggards.contains(&me));
-        self.follow.playing_on = mine
+            (None, Some(room)) if room.lag_policy == LagPolicy::FollowSlowest => room
+                .participants
+                .iter()
+                .filter(|p| named(&p.id) && p.status == PlayerReport::Ready)
+                .map(|p| p.id)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let playing_on = self.conn.me.is_some_and(|me| laggards.contains(&me))
             && self.still_playing_on()
             && self.behind_ms().is_some_and(|behind| behind > AS_GOOD_AS_THERE_MS);
+        self.follow.room.stop = Some(Stop { laggards, playing_on });
     }
 
     /// How far my player is behind the room; `None` if it is not.
@@ -526,16 +538,18 @@ impl ClientMachine {
         let status = |room: &RoomState, pid| {
             room.participants.iter().find(|p| p.id == pid).map(|p| p.status.clone())
         };
-        let Some(old) = &self.conn.room else { return };
-        self.follow.laggards.retain(|pid| {
+        let (Some(old), Some(stop)) = (&self.conn.room, &mut self.follow.room.stop) else {
+            return;
+        };
+        stop.laggards.retain(|pid| {
             status(old, *pid) != Some(PlayerReport::Stalled)
                 || status(new, *pid) == Some(PlayerReport::Stalled)
         });
     }
 
     pub(crate) fn follow_on_denied(&mut self, req: ReqId) {
-        if self.follow.awaiting.is_some_and(|(r, _)| r == req) {
-            self.follow.awaiting = None;
+        if self.follow.room.awaiting.is_some_and(|(r, _)| r == req) {
+            self.follow.room.awaiting = None;
         }
     }
 
@@ -576,18 +590,18 @@ impl ClientMachine {
         let now = self.now;
         // The right may be gone by now.
         if !self.controls_room() {
-            self.follow.held_seek = None;
+            self.follow.room.held_seek = None;
         }
-        if let Some(position_ms) = self.follow.held_seek
+        if let Some(position_ms) = self.follow.room.held_seek
             && let Some(req) = self.seek_room(position_ms)
         {
-            self.follow.awaiting = Some((req, now));
+            self.follow.room.awaiting = Some((req, now));
         }
-        let heard = self.follow.heard_ms;
-        if self.follow.awaiting.is_some_and(|(_, asked)| {
+        let heard = self.follow.room.heard_ms;
+        if self.follow.room.awaiting.is_some_and(|(_, asked)| {
             now > asked + if heard >= asked { AWAIT_REPLY_MS } else { AWAIT_SILENT_MS }
         }) {
-            self.follow.awaiting = None;
+            self.follow.room.awaiting = None;
         }
         self.follow_room();
     }
@@ -596,10 +610,10 @@ impl ClientMachine {
     /// starts, stops or jumps, as a start that waits for the next tick is up to a tick late.
     pub(crate) fn follow_room(&mut self) {
         let now = self.now;
-        if self.follow.awaiting.is_some()
-            || self.follow.on_its_own
+        if self.follow.room.awaiting.is_some()
+            || self.follow.room.on_its_own
             // The player is where the user took it, not yet where the room is.
-            || self.follow.held_seek.is_some()
+            || self.follow.room.held_seek.is_some()
             || !self.player.is_open()
         {
             return;
@@ -620,8 +634,10 @@ impl ClientMachine {
             .controller
             .set_room_waits(waits.then_some(FOLLOW_SLOWEST_MS + 1..=MAX_WAITED_LAG_MS));
         // Once there, or too far off, it stands with the room like any other.
-        self.follow.playing_on &= self.still_playing_on();
-        if self.follow.playing_on {
+        if !self.still_playing_on() {
+            self.follow.stand_with_the_room();
+        }
+        if self.follow.playing_on() {
             target.position_ms = observed.position_ms;
             target.playing = true;
         }
@@ -633,7 +649,7 @@ impl ClientMachine {
         }
         if catch_up != CatchUp::Off
             && target.playing
-            && !self.follow.playing_on
+            && !self.follow.playing_on()
             && now.saturating_sub(measured_at) >= DRIFT_REPORT_MS
             && let Some(m) = self.media_mut()
         {
@@ -678,48 +694,40 @@ impl ClientMachine {
         to_ms: u64,
     ) {
         let Some(item_id) = self.current_item_id() else { return };
-        if actor.is_some() && actor == self.conn.me && self.follow.undoing.take() == Some(to_ms) {
-            self.follow.undo = None;
+        if actor.is_some()
+            && actor == self.conn.me
+            && self.follow.room.undoing.take() == Some(to_ms)
+        {
+            self.follow.room.undo = None;
             return;
         }
         let by = match (&self.conn.room, actor) {
             (Some(room), Some(a)) => nickname(room, a),
             _ => "someone".into(),
         };
-        self.follow.undo = Some(UndoSeek { item_id, back_to_ms: from_ms, to_ms, by });
-        self.follow.undo_since = self.now;
+        let seek = UndoSeek { item_id, back_to_ms: from_ms, to_ms, by };
+        self.follow.room.undo = Some(Undo { seek, since_ms: self.now });
     }
 
     /// An undo is offered for a while, and only on the item it was made on.
     fn expire_undo(&mut self) {
         let current = self.current_item_id();
-        let stale = self.follow.undo.as_ref().is_some_and(|u| {
-            Some(u.item_id) != current
-                || self.now.saturating_sub(self.follow.undo_since) > UNDO_WINDOW_MS
+        self.follow.room.undo.take_if(|u| {
+            Some(u.seek.item_id) != current || self.now.saturating_sub(u.since_ms) > UNDO_WINDOW_MS
         });
-        if stale {
-            self.follow.undo = None;
-        }
     }
 
     pub(crate) fn undo_seek(&mut self) {
-        if let Some(undo) = self.follow.undo.take()
+        if let Some(Undo { seek: undo, .. }) = self.follow.room.undo.take()
             && Some(undo.item_id) == self.current_item_id()
         {
-            self.follow.undoing = Some(undo.back_to_ms);
+            self.follow.room.undoing = Some(undo.back_to_ms);
             let position_ms = undo.back_to_ms;
             self.request(Action::Seek { position_ms });
         }
     }
 
-    /// Item ids belong to one server.
     pub(crate) fn follow_forget_server(&mut self) {
-        self.follow.undo = None;
-        self.follow.undoing = None;
-        self.forget_the_stop();
-        self.follow.awaiting = None;
-        self.follow.held_seek = None;
-        self.follow.on_its_own = false;
-        self.follow.last_seek_ms = None;
+        self.follow.room = InRoom::default();
     }
 }

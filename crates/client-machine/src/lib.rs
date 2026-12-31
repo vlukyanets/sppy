@@ -118,9 +118,9 @@ impl ClientMachine {
             server_offset_ms: c.clock_offset,
             player_position_ms: self.loaded_media().map(|m| m.position(now_ms)),
             broken: self.broken(),
-            undo_seek: self.follow.undo.clone(),
+            undo_seek: self.follow.undo().cloned(),
             delay_hint: self.delay_hint(),
-            laggards: self.follow.laggards.clone(),
+            laggards: self.follow.laggards().to_vec(),
         }
     }
 
