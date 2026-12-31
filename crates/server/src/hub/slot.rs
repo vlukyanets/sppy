@@ -372,8 +372,6 @@ pub fn open_room(
 
 #[cfg(test)]
 pub mod tests {
-    use std::time::Duration;
-
     use sppy_proto::{RoomId, RoomSettings};
 
     use super::*;
@@ -493,7 +491,8 @@ pub mod tests {
             assert_eq!(slot.last_save_ms, Some(1_000), "two saves at once");
             let _ = tx.send(slot);
         });
-        let mut slot = rx.recv_timeout(Duration::from_secs(10)).expect("the save is waited for");
+        let mut slot =
+            rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the save is waited for");
         std::fs::write(&file, &tokens).unwrap();
         std::fs::remove_file(&file).unwrap();
         std::fs::write(&file, &tokens).unwrap();
