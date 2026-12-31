@@ -10,7 +10,9 @@
 
 # A static musl build: the server needs nothing from the system (no TLS, no user
 # lookups), so the image holds the program alone.
-FROM rust:1-alpine AS build
+# By digest, as the actions are: what is built from cannot change unseen. Dependabot
+# proposes newer ones.
+FROM rust:1-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS build
 WORKDIR /src
 COPY . .
 # The toolchain of this image, not the one rust-toolchain.toml would download.

@@ -16,9 +16,9 @@ on:
         type: string
         required: true
       latest:
-        description: "Also tag it latest (off for an older release)"
+        description: "Also tag it latest (only for the newest release)"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
