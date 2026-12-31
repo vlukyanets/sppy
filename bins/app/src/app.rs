@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use sppy_client_core::config::{ClientConfig, ClientPaths, SavedServer};
 use sppy_client_core::netaddr::{self, InviteHost, LocalIp};
-use sppy_client_core::update::UpdateCheck;
 use sppy_player::any::{AnyLauncher, PlayerSetup};
 use sppy_server::ServerHandle;
 use tokio::runtime::Runtime;
@@ -18,6 +17,7 @@ use crate::log::EventLog;
 pub use crate::log::{ChatLine, LogKind};
 use crate::picker::{Pick, Picker};
 use crate::ui;
+use crate::updates::Updates;
 
 const LOG_LINES: usize = 300;
 /// How many servers the join form remembers.
@@ -62,14 +62,6 @@ pub struct UiState {
     pub link_handler_error: Option<String>,
     /// Sync thresholds in client.toml that were set back to their defaults on start.
     pub config_problems: Vec<String>,
-    /// The last answer to "is there a newer sppy?".
-    pub update: Option<UpdateCheck>,
-    /// The banner about a newer version was closed.
-    pub update_dismissed: bool,
-    /// Installing the newer version, once asked to.
-    pub install: Option<InstallState>,
-    /// "Install" was clicked while in a room: asked once more, as it closes the app.
-    pub confirm_install: bool,
     /// The window with the licenses of the libraries inside sppy, while open.
     pub licenses: Option<ui::about::LicensesWindow>,
 }
@@ -104,14 +96,6 @@ pub struct KickQuestion {
     pub nickname: String,
     /// Also change the invite link, so that the old one no longer lets them back.
     pub new_link: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum InstallState {
-    Downloading,
-    /// The installer runs once this app has closed, then starts the new version.
-    Closing,
-    Failed(String),
 }
 
 /// The runtime. At its end it does not wait for a disk that does not answer, as a plain
@@ -160,19 +144,7 @@ pub struct SppyApp {
     pub picker: Picker,
     /// Invite links handed over by later starts of the app.
     links: std::sync::mpsc::Receiver<String>,
-    /// Where the update check asks (GitHub; tests put a local server here).
-    pub update_url: String,
-    update_check: Option<Job<UpdateCheck>>,
-    /// The check at start (when turned on) was made.
-    start_check_done: bool,
-    /// Only an install made by the Windows installer has one: elsewhere sppy neither
-    /// looks for updates nor installs them.
-    pub updater: Option<crate::updater::Updater>,
-    install_download: Option<Job<Result<std::path::PathBuf, String>>>,
-    /// Whether leaving the room for the update was agreed to before the download.
-    install_confirmed: bool,
-    /// Downloaded, but a room was joined meanwhile: kept until installing it is agreed to.
-    install_ready: Option<std::path::PathBuf>,
+    pub updates: Updates,
 }
 
 impl SppyApp {
@@ -227,10 +199,6 @@ impl SppyApp {
             link_handler: None,
             link_handler_error: None,
             config_problems: Vec::new(),
-            update: None,
-            update_dismissed: false,
-            install: None,
-            confirm_install: false,
             licenses: None,
         };
         let updater = crate::updater::detect(&paths.cache_dir);
@@ -247,15 +215,9 @@ impl SppyApp {
             hosting: Hosting::Off,
             picker: Picker::default(),
             links,
-            update_url: sppy_client_core::update::LATEST_RELEASE_URL.into(),
-            update_check: None,
-            start_check_done: false,
-            updater,
+            updates: Updates::new(updater),
             joined: None,
             to_remember: None,
-            install_download: None,
-            install_confirmed: false,
-            install_ready: None,
         }
     }
 
@@ -455,109 +417,11 @@ impl SppyApp {
         };
     }
 
-    /// Ask whether a newer sppy is out; the answer lands in `ui.update`.
-    pub fn check_for_updates(&mut self, ctx: &egui::Context) {
-        if self.update_check.is_some() || self.updater.is_none() {
-            return;
-        }
-        let url = self.update_url.clone();
-        self.update_check = Some(Job::start(self.rt.handle(), ctx, async move {
-            sppy_client_core::update::check(&url, sppy_client_core::update::CURRENT).await
-        }));
-    }
-
-    pub fn checking_for_updates(&self) -> bool {
-        self.update_check.is_some()
-    }
-
     /// Whether closing the app ends a room: this person's, or everyone's when hosting.
     pub fn in_a_room(&self) -> bool {
         use sppy_client_core::api::ConnState;
-        let connection = self.handle.state.borrow().connection.clone();
-        self.host().is_some() || connection == ConnState::Connecting || connection.in_room()
-    }
-
-    /// Download the newer version the check found and install it: the app closes, the
-    /// installer runs and starts the new version. In a room this asks first, unless
-    /// `confirmed`.
-    pub fn install_update(&mut self, ctx: &egui::Context, confirmed: bool) {
-        let Some(UpdateCheck::Newer(release)) = &self.ui.update else { return };
-        let (Some(installer), Some(updater)) = (release.installer.clone(), &self.updater) else {
-            return;
-        };
-        if self.install_download.is_some() {
-            return;
-        }
-        if !confirmed && self.in_a_room() {
-            self.ui.confirm_install = true;
-            return;
-        }
-        if let Some(msi) = self.install_ready.take() {
-            self.start_installer(ctx, Ok(msi));
-            return;
-        }
-        self.install_confirmed = confirmed;
-        let dir = updater.dir.clone();
-        self.install_download = Some(Job::start(self.rt.handle(), ctx, async move {
-            sppy_client_core::update::download_installer(&installer, &dir).await
-        }));
-        self.ui.install = Some(InstallState::Downloading);
-    }
-
-    fn poll_install(&mut self, ctx: &egui::Context) {
-        let Some(ended) = Job::take(&mut self.install_download) else { return };
-        let downloaded = ended.unwrap_or_else(|_| Err("the download stopped".to_owned()));
-        if let Ok(msi) = &downloaded
-            && !self.install_confirmed
-            && self.in_a_room()
-        {
-            self.install_ready = Some(msi.clone());
-            self.ui.install = None;
-            self.ui.confirm_install = true;
-            return;
-        }
-        self.start_installer(ctx, downloaded);
-    }
-
-    /// Run the downloaded installer and close, or say why not.
-    fn start_installer(
-        &mut self,
-        ctx: &egui::Context,
-        downloaded: Result<std::path::PathBuf, String>,
-    ) {
-        let started = downloaded.and_then(|msi| {
-            let updater = self.updater.as_ref().ok_or("this install does not update itself")?;
-            (updater.launch)(&msi).map_err(|e| format!("cannot start the installer: {e}"))?;
-            tracing::info!("installing {}; closing", msi.display());
-            Ok(())
-        });
-        self.ui.install = Some(match started {
-            Ok(()) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                InstallState::Closing
-            }
-            Err(e) => {
-                tracing::warn!("update failed: {e}");
-                InstallState::Failed(e)
-            }
-        });
-    }
-
-    fn poll_update(&mut self, ctx: &egui::Context) {
-        if !self.start_check_done {
-            self.start_check_done = true;
-            if self.config.check_updates {
-                self.check_for_updates(ctx);
-            }
-        }
-        self.poll_install(ctx);
-        let Some(ended) = Job::take(&mut self.update_check) else { return };
-        let found = ended.unwrap_or_else(|_| UpdateCheck::Failed("the check stopped".to_owned()));
-        if let UpdateCheck::Failed(e) = &found {
-            tracing::info!("update check failed: {e}");
-        }
-        self.ui.update = Some(found);
-        self.install_ready = None;
+        let connection = &self.handle.state.borrow().connection;
+        self.host().is_some() || *connection == ConnState::Connecting || connection.in_room()
     }
 
     pub fn host_starting(&self) -> bool {
@@ -691,7 +555,8 @@ impl eframe::App for SppyApp {
         {
             self.remember_server(&address);
         }
-        self.poll_update(ctx);
+        let in_a_room = self.in_a_room();
+        self.updates.poll(self.rt.handle(), ctx, self.config.check_updates, in_a_room);
         self.refresh_local_ips();
     }
 

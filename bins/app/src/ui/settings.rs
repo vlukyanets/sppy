@@ -475,7 +475,6 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     let mut pick_folder = false;
     let mut check_now = false;
     let mut install = false;
-    let checking = app.checking_for_updates();
     let screen = ctx.content_rect();
     egui::Window::new("Settings")
         .open(&mut open)
@@ -724,14 +723,8 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     );
                 });
 
-                if app.updater.is_some() {
-                    let action = super::updates::card(
-                        ui,
-                        &mut c.check_updates,
-                        checking,
-                        app.ui.update.as_ref(),
-                        app.ui.install.as_ref(),
-                    );
+                if app.updates.updater.is_some() {
+                    let action = super::updates::card(ui, &mut c.check_updates, &app.updates);
                     check_now = action.check_now;
                     install = action.install;
                 }
@@ -743,10 +736,10 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
         app.pick(ctx, Pick::Folder);
     }
     if check_now {
-        app.check_for_updates(ctx);
+        app.updates.check(app.rt.handle(), ctx);
     }
     if install {
-        app.install_update(ctx, false);
+        super::updates::install_found(app, ctx);
     }
     if reset {
         edited = Edited::new(&edited.config.with_default_settings());

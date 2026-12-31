@@ -69,8 +69,8 @@ fn build(config: ClientConfig, update_url: String, updates: bool) -> TestApp {
         .build_eframe(move |cc| {
             let update_dir = paths.cache_dir.join("update");
             let mut app = SppyApp::new(cc, rt, handle, launcher, config, paths, None);
-            app.update_url = update_url;
-            app.updater = updates.then(|| crate::updater::Updater {
+            app.updates.url = update_url;
+            app.updates.updater = updates.then(|| crate::updater::Updater {
                 dir: update_dir,
                 launch: Box::new(move |msi| {
                     record.lock().expect("not poisoned").push(msi.to_owned());
@@ -151,6 +151,16 @@ impl TestApp {
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.harness.query_by_label_contains(label).is_none() {
             assert!(Instant::now() < deadline, "timed out waiting for {label:?}");
+            self.harness.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Run frames until an installer is started.
+    pub fn wait_for_launch(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.launched.lock().expect("not poisoned").is_empty() {
+            assert!(Instant::now() < deadline, "no installer was started");
             self.harness.step();
             std::thread::sleep(Duration::from_millis(10));
         }
