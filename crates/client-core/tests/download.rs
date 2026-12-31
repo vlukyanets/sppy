@@ -345,3 +345,95 @@ async fn a_part_of_a_replaced_file_does_not_hide_that_it_gets_on() {
     assert_eq!(ev, DownloadInput::Done { file_id: FileId("a".into()) });
     assert_eq!(std::fs::read(&dest).unwrap(), vec![1; 100_000]);
 }
+
+/// Opens the pipe for whoever waits to write to it. Never waits itself: it is both ends.
+#[cfg(unix)]
+fn let_go(pipe: &Path) {
+    std::fs::OpenOptions::new().read(true).write(true).open(pipe).unwrap();
+}
+
+/// A server that, asked for the rest of a file, first adds `late` to the part of it here:
+/// the write of a try given up on because the disk did not answer comes through at last.
+async fn start_with_a_late_write(data: Vec<u8>, part: PathBuf, late: Vec<u8>) -> String {
+    let answer = async move |headers: axum::http::HeaderMap| {
+        let Some(range) = headers.get("range") else { return data.into_response() };
+        let from = range.to_str().unwrap()["bytes=".len()..].trim_end_matches('-');
+        let from: usize = from.parse().unwrap();
+        use std::io::Write;
+        let mut part = std::fs::OpenOptions::new().append(true).open(&part).unwrap();
+        part.write_all(&late).unwrap();
+        let range = format!("bytes {from}-{}/{}", data.len() - 1, data.len());
+        let range = [("content-range", range)];
+        (StatusCode::PARTIAL_CONTENT, range, data[from..].to_vec()).into_response()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/f", listener.local_addr().unwrap());
+    let app = Router::new().route("/f", get(answer));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// The fingerprint is of both ends of a file: a piece twice in the middle has the same.
+#[tokio::test]
+async fn a_write_that_comes_through_late_does_no_harm() {
+    let data = content(100_000);
+    // What it was to write, and more than the file has room for.
+    for late in [data[40_000..50_000].to_vec(), vec![9; 70_000]] {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("a");
+        let part = sppy_client_core::download::part_path(&dest);
+        std::fs::write(&part, &data[..40_000]).unwrap();
+        let url = start_with_a_late_write(data.clone(), part, late).await;
+        let (dl, mut rx) = Downloader::with_backoff(reqwest::Client::new(), fast());
+        dl.enqueue(job("a", url, dest.clone()), Priority::Current);
+        let (ev, _) = until_final(&mut rx).await;
+        assert!(matches!(ev, DownloadInput::Done { .. }), "{ev:?}");
+        assert!(std::fs::read(&dest).unwrap() == data, "the file is damaged");
+    }
+}
+
+/// Each would be waited for by itself, and the item with them.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_disk_that_does_not_answer_is_not_tried_for_every_subtitle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, srv) = start(dir.path(), &content(1_000), 0).await;
+    let subs: Vec<_> = (0..3).map(|i| dir.path().join(format!("a.sub{i}.srt"))).collect();
+    let pipes: Vec<_> = subs.iter().map(|sub| sppy_client_core::download::part_path(sub)).collect();
+    for pipe in &pipes {
+        assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+    }
+    let (dl, mut rx) =
+        Downloader::with_disk_wait(reqwest::Client::new(), fast(), Duration::from_millis(200));
+    let mut j = job("a", format!("http://{addr}/full"), dir.path().join("a"));
+    j.subs = subs.into_iter().map(|sub| (format!("http://{addr}/f"), sub)).collect();
+    dl.enqueue(j, Priority::Current);
+    let end = tokio::spawn(async move { until_final(&mut rx).await.0 }).await;
+    for pipe in pipes.iter().filter(|pipe| pipe.exists()) {
+        let_go(pipe);
+    }
+    assert_eq!(end.unwrap(), DownloadInput::Done { file_id: FileId("a".into()) });
+    assert_eq!(srv.ranges.lock().unwrap().len(), 1, "subtitles asked for");
+}
+
+/// A network drive whose server is gone never answers: the item would stay at downloading.
+/// Once the download has failed, it is streamed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_disk_that_does_not_answer_fails_the_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = content(50_000);
+    let (addr, _) = start(dir.path(), &data, 0).await;
+    let dest = dir.path().join("a");
+    // Whoever opens a named pipe to write waits for a reader.
+    let pipe = sppy_client_core::download::part_path(&dest);
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let (dl, mut rx) =
+        Downloader::with_disk_wait(reqwest::Client::new(), fast(), Duration::from_millis(200));
+    dl.enqueue(job("a", format!("http://{addr}/full"), dest), Priority::Current);
+    let end = tokio::spawn(async move { until_final(&mut rx).await.0 }).await;
+    // Lets go of the thread that waits, whatever came of it: the runtime would wait for it.
+    let_go(&pipe);
+    let ev = end.unwrap();
+    assert!(matches!(ev, DownloadInput::Failed { .. }), "{ev:?}");
+}
