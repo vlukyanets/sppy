@@ -22,8 +22,8 @@ impl Room {
     pub(super) fn delayed_by(&mut self, pid: ParticipantId) -> Vec<Effect> {
         // A host is always waited for: there is nothing to suggest.
         let Some(m) = self.member_mut(pid).filter(|m| !m.info.is_host) else { return Vec::new() };
-        m.delays += 1;
-        if m.delays < DELAYS_BEFORE_HINT || m.delays_told {
+        m.run.delays += 1;
+        if m.run.delays < DELAYS_BEFORE_HINT || m.run.delays_told {
             return Vec::new();
         }
         let action = NoticeAction::KeepsDelaying { participant_id: pid };
@@ -40,7 +40,7 @@ impl Room {
             .collect();
         // With nobody there to hear it, it is said at the next delay.
         if let Some(m) = self.member_mut(pid) {
-            m.delays_told = !told.is_empty();
+            m.run.delays_told = !told.is_empty();
         }
         told
     }
@@ -70,15 +70,5 @@ impl Room {
         }
         last.counted = true;
         self.delayed_by(alone)
-    }
-
-    /// Another item, or the same from the start: everyone begins anew.
-    pub(super) fn forget_delays(&mut self) {
-        self.last_one = None;
-        for m in &mut self.members {
-            m.delays = 0;
-            m.counted_stall = None;
-            m.delays_told = false;
-        }
     }
 }

@@ -41,24 +41,17 @@ impl Room {
             return Vec::new();
         }
         let mut laggards: Vec<(ParticipantId, u64)> = self
-            .progress
-            .values()
-            .filter(|e| Some(e.item_id) == self.item_id)
-            .filter(|e| {
-                self.member(e.participant_id)
-                    .and_then(|m| m.told_drift_at)
-                    .is_some_and(|t| now_ms.saturating_sub(t) <= LAG_IS_NEWS_MS)
+            .members
+            .iter()
+            .filter(|m| m.info.takes_part() && m.info.status == PlayerReport::Ready)
+            .filter(|m| {
+                m.run.told_drift_at.is_some_and(|t| now_ms.saturating_sub(t) <= LAG_IS_NEWS_MS)
             })
-            .filter(|e| {
-                self.counts(e.participant_id)
-                    && self
-                        .member(e.participant_id)
-                        .is_some_and(|m| m.info.status == PlayerReport::Ready)
-            })
-            .filter_map(|e| {
-                let behind = e.drift_ms.filter(|d| *d < 0)?.unsigned_abs();
+            .filter_map(|m| {
+                let drift_ms = m.run.progress.as_ref()?.drift_ms;
+                let behind = drift_ms.filter(|d| *d < 0)?.unsigned_abs();
                 (behind > FOLLOW_SLOWEST_MS && behind <= MAX_WAITED_LAG_MS)
-                    .then_some((e.participant_id, behind))
+                    .then_some((m.info.id, behind))
             })
             .collect();
         let Some(furthest) = laggards.iter().map(|(_, behind)| *behind).max() else {
@@ -101,7 +94,7 @@ impl Room {
         }
         // Whoever is still missing jumps now. If their player has really stalled, that
         // counts from here: the time so far was theirs to catch up in.
-        for since in self.stalled_since.values_mut() {
+        for since in self.members.iter_mut().filter_map(|m| m.run.stalled_since.as_mut()) {
             *since = now_ms;
         }
         self.end_wait(now_ms)

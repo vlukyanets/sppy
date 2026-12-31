@@ -2,8 +2,8 @@
 
 use sppy_common::weblink::WebLink;
 use sppy_proto::{
-    ErrorCode, FileId, Fingerprint, Item, ItemId, NoticeAction, ParticipantId, PlayerReport,
-    Repeat, ReqId, SkipReason, Source, Subtitle,
+    ErrorCode, FileId, Fingerprint, Item, ItemId, NoticeAction, ParticipantId, Repeat, ReqId,
+    SkipReason, Source, Subtitle,
 };
 
 /// Fisher–Yates with a small generator (splitmix64): enough for a playlist, no dependency.
@@ -276,14 +276,7 @@ impl Room {
         play: bool,
     ) -> Vec<Effect> {
         let (next, skipped) = self.playable_from(item_id);
-        // A closed player stays closed (and inactive) across item changes.
-        for m in self.members.iter_mut() {
-            m.info.ready = false;
-            if m.info.status != PlayerReport::Closed {
-                m.info.status = PlayerReport::Loading;
-            }
-        }
-        self.on_item_changed();
+        self.start_over();
         let ev = match next {
             Some(_) => StageEvent::Selected { waiting_for: self.counted(), play },
             None => StageEvent::Cleared,

@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 
 use sppy_proto::{
     Action, Cause, ChatMessage, ClientMsg, CloseReason, ControlMode, ErrorCode, Event, FileId,
-    Item, ItemId, LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState,
+    Item, ItemId, LagPolicy, NoticeAction, Participant, ParticipantId, PlaybackState, PlayerReport,
     ProgressEntry, Repeat, Report, ReqId, RoomId, RoomSettings, RoomState, RunId, ServerMsg, Stage,
     Welcome,
 };
@@ -118,12 +118,6 @@ struct Member {
     server_change_rate: TokenBucket,
     playback_rate: TokenBucket,
     report_rate: TokenBucket,
-    /// The last report over the limit: applied once the limit allows.
-    pending_report: Option<Report>,
-    /// Where the room was when their player reached the end, while it stands there. Counts
-    /// only without a server duration. Played again from earlier, the item is not over
-    /// before the room gets there.
-    ended_at: Option<u64>,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
     /// The item whose length this participant's player raised since it opened it (once
@@ -133,14 +127,44 @@ struct Member {
     /// item, however often its reports go back and forth).
     fell_back: Option<ItemId>,
     resume_rate: TokenBucket,
-    /// When their client last told how far they are from the room.
+    run: PerRun,
+}
+
+/// What the room knows of a participant in the current run of an item. The next one begins
+/// with nothing of it: whatever is only true of a run belongs here.
+#[derive(Debug, Clone, Default)]
+struct PerRun {
+    /// The last report over the limit: applied once the limit allows.
+    pending_report: Option<Report>,
+    /// Where the room was when their player reached the end, while it stands there. Counts
+    /// only without a server duration. Played again from earlier, the item is not over
+    /// before the room gets there.
+    ended_at: Option<u64>,
+    /// Since when their player has been buffering, as far as the room holds that against
+    /// them: not while they are away, nor once it was told to go on all the same.
+    stalled_since: Option<u64>,
+    /// How the item arrives, as their client last told.
+    progress: Option<ProgressEntry>,
+    /// When it did.
     told_drift_at: Option<u64>,
-    /// How often they held the room up during the current item.
+    /// How often they held the room up.
     delays: u32,
     /// Since when the stall last counted among them went on: one stall is one delay.
     counted_stall: Option<u64>,
-    /// Someone in control was told of them during the current item.
+    /// Someone in control was told of them.
     delays_told: bool,
+}
+
+impl Member {
+    /// Another item starts, or the same from the beginning. A closed player stays closed
+    /// (and inactive).
+    fn start_over(&mut self) {
+        self.run = PerRun::default();
+        self.info.ready = false;
+        if self.info.status != PlayerReport::Closed {
+            self.info.status = PlayerReport::Loading;
+        }
+    }
 }
 
 /// The whole pure state of the single room.
@@ -174,8 +198,6 @@ pub struct Room {
     /// The request behind the last change of the playback.
     cause: Option<Cause>,
     chat: VecDeque<ChatMessage>,
-    stalled_since: HashMap<ParticipantId, u64>,
-    progress: HashMap<ParticipantId, ProgressEntry>,
     progress_dirty: bool,
     /// See [`Room::check_slow_start`].
     last_one: Option<delays::LastOne>,
@@ -215,8 +237,6 @@ impl Room {
             speed: 1.0,
             cause: None,
             chat: VecDeque::new(),
-            stalled_since: HashMap::new(),
-            progress: HashMap::new(),
             progress_dirty: false,
             last_one: None,
             last_progress_ms: None,
@@ -433,22 +453,16 @@ impl Room {
     /// Every change of the playback state goes through here. Drift measured against the old
     /// state would be shown until the next measurement, so it is forgotten.
     fn playback_changed(&mut self) {
-        for e in self.progress.values_mut().filter(|e| e.drift_ms.is_some()) {
-            e.drift_ms = None;
-            self.progress_dirty = true;
+        for e in self.members.iter_mut().filter_map(|m| m.run.progress.as_mut()) {
+            self.progress_dirty |= e.drift_ms.take().is_some();
         }
     }
 
-    /// Hook for per-item state that must reset on item change (extended later).
-    fn on_item_changed(&mut self) {
-        self.stalled_since.clear();
-        self.forget_delays();
-        self.progress.clear();
+    /// Nothing known of the run before counts in the one that starts.
+    fn start_over(&mut self) {
+        self.members.iter_mut().for_each(Member::start_over);
         self.progress_dirty = false;
-        for m in &mut self.members {
-            m.ended_at = None;
-            m.pending_report = None;
-        }
+        self.last_one = None;
     }
 
     /// The current item's duration as the server read it from the file, if it could.
