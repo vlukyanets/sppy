@@ -73,7 +73,8 @@ Run each instance with its own home so they do not share config and cache:
    the files again and **Play**; B: **Disconnect** → B's player pauses, A's plays on.
    Connect B again.
 6. Chat in both directions; messages and notices also appear as OSD in mpv. B leaves and
-   joins another room → its chat has nothing of the first one. B connects to an address
+   joins another room → its chat has nothing of the first one, nor is a message or link B
+   had half typed there, or the search in the library. B connects to an address
    that does not answer (`sppys://192.0.2.1:8740/x`) → "Connecting…" with **Cancel**;
    after 10 s "Server unavailable" with **Disconnect**, also while B hosts a room. Restart
    sppy → the form offers the last server B was let into, not this address; with two or more,

@@ -6,7 +6,7 @@ use sppy_proto::{
 };
 
 use super::{GREEN, RED, YELLOW, theme};
-use crate::app::SppyApp;
+use crate::app::{KickQuestion, SppyApp};
 
 /// A word for the status pill, its colour, and the details behind it (shown on hover).
 pub fn status_text(s: &PlayerReport) -> (&'static str, egui::Color32, Option<&str>) {
@@ -158,7 +158,11 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                                         }
                                     }
                                     if ui.button("Remove from the room…").clicked() {
-                                        app.ui.confirm_kick = Some((p.id, p.nickname.clone()));
+                                        app.ui.room.confirm_kick = Some(KickQuestion {
+                                            id: p.id,
+                                            nickname: p.nickname.clone(),
+                                            new_link: false,
+                                        });
                                         ui.close();
                                     }
                                 });
@@ -212,40 +216,42 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     }
 }
 
-/// Confirmation before removing someone from the room, for as long as they are in it: the
-/// same id may be someone else's in the next room.
+/// Confirmation before removing someone from the room, for as long as they are in it: once
+/// the server has restarted, the same id may be someone else's.
 pub fn kick_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
-    let Some((pid, name)) = app.ui.confirm_kick.clone() else { return };
-    let here = snap
-        .room
-        .as_ref()
-        .is_some_and(|r| r.participants.iter().any(|p| p.id == pid && p.nickname == name));
+    let Some(mut kick) = app.ui.room.confirm_kick.take() else { return };
+    let here = snap.room.as_ref().is_some_and(|r| {
+        r.participants.iter().any(|p| p.id == kick.id && p.nickname == kick.nickname)
+    });
     if !here {
-        app.ui.confirm_kick = None;
         return;
     }
-    let new_link = &mut app.ui.kick_new_link;
     let answer = theme::confirm(ctx, "Remove participant", "Remove", snap.connected(), |ui| {
-        ui.label(format!("Remove {name} from the room?"));
-        ui.checkbox(new_link, "Also change the invite link").on_hover_text(
+        ui.label(format!("Remove {} from the room?", kick.nickname));
+        ui.checkbox(&mut kick.new_link, "Also change the invite link").on_hover_text(
             "Otherwise they can come back with the link they have. Those in the room stay; \
              others need the new link.",
         );
     });
-    if answer == Some(true) {
-        app.send(UiCommand::Kick(pid));
-        if app.ui.kick_new_link {
-            app.send(UiCommand::RotateInvite);
+    match answer {
+        Some(true) => {
+            app.send(UiCommand::Kick(kick.id));
+            if kick.new_link {
+                app.send(UiCommand::RotateInvite);
+            }
         }
-    }
-    if answer.is_some() {
-        app.ui.confirm_kick = None;
+        Some(false) => {}
+        None => app.ui.room.confirm_kick = Some(kick),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn remove_bob() -> KickQuestion {
+        KickQuestion { id: sppy_proto::ParticipantId(2), nickname: "bob".into(), new_link: false }
+    }
 
     /// A long failure message would push the rest of the line around: it goes into the
     /// hover text, the pill says only "failed".
@@ -265,7 +271,7 @@ mod tests {
         for new_link in [false, true] {
             let mut app = crate::testing::app(crate::testing::config());
             app.show(crate::testing::in_room(1, "bob"));
-            app.harness.state_mut().ui.confirm_kick = Some((ParticipantId(2), "bob".into()));
+            app.harness.state_mut().ui.room.confirm_kick = Some(remove_bob());
             app.harness.run();
             if new_link {
                 app.harness
@@ -287,10 +293,9 @@ mod tests {
     fn the_question_to_remove_someone_ends_with_them() {
         use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
-        use sppy_proto::ParticipantId;
         let mut app = crate::testing::app(crate::testing::config());
         app.show(crate::testing::in_room(1, "bob"));
-        app.harness.state_mut().ui.confirm_kick = Some((ParticipantId(2), "bob".into()));
+        app.harness.state_mut().ui.room.confirm_kick = Some(remove_bob());
         app.harness.run();
         app.harness.get_by_role_and_label(Role::Button, "Remove");
         app.show(crate::testing::in_room(1, "ann"));

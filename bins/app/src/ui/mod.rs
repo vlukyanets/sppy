@@ -595,3 +595,6 @@ mod link_tests {
         assert!(app.harness.query_by_label_contains("Always allow").is_none());
     }
 }
+
+#[cfg(test)]
+mod room_tests;

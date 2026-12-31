@@ -63,7 +63,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, connected: bool) {
         });
     ui.add_space(6.0);
     let r = ui.add(
-        egui::TextEdit::singleline(&mut app.ui.chat)
+        egui::TextEdit::singleline(&mut app.ui.room.chat)
             .hint_text("Message…")
             .char_limit(sppy_proto::MAX_CHAT_CHARS)
             .margin(egui::Margin::symmetric(10, 6))
@@ -72,11 +72,11 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, connected: bool) {
     ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Message"));
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         if connected {
-            let text = app.ui.chat.trim().to_owned();
+            let text = app.ui.room.chat.trim().to_owned();
             if !text.is_empty() {
                 app.send(UiCommand::Chat(text));
             }
-            app.ui.chat.clear();
+            app.ui.room.chat.clear();
         }
         r.request_focus();
     }
@@ -175,7 +175,7 @@ mod tests {
         field.focus();
         field.type_text(&"a".repeat(MAX_CHAT_CHARS + 100));
         app.harness.run();
-        assert_eq!(app.harness.state().ui.chat.chars().count(), MAX_CHAT_CHARS);
+        assert_eq!(app.harness.state().ui.room.chat.chars().count(), MAX_CHAT_CHARS);
     }
 
     /// The client drops what is sent without a connection: the text would be gone unseen.
@@ -194,12 +194,12 @@ mod tests {
         app.harness.key_press(egui::Key::Enter);
         app.harness.run();
         assert_eq!(app.sent(), []);
-        assert_eq!(app.harness.state().ui.chat, "wait for me");
+        assert_eq!(app.harness.state().ui.room.chat, "wait for me");
         app.show(online);
         app.harness.key_press(egui::Key::Enter);
         app.harness.run();
         assert_eq!(app.sent(), [UiCommand::Chat("wait for me".into())]);
-        assert_eq!(app.harness.state().ui.chat, "");
+        assert_eq!(app.harness.state().ui.room.chat, "");
     }
 
     /// The host's side panel is the fullest; the narrowest window and the one it starts with.

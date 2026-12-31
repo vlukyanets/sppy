@@ -150,13 +150,13 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     let can_add = snap.can_control() && snap.connected();
     ui.horizontal(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut app.ui.library_query)
+            egui::TextEdit::singleline(&mut app.ui.room.library_query)
                 .hint_text("Search")
                 .margin(egui::Margin::symmetric(8, 5))
                 .desired_width(280.0),
         );
-        if !app.ui.library_query.is_empty() && ui.button("✕").clicked() {
-            app.ui.library_query.clear();
+        if !app.ui.room.library_query.is_empty() && ui.button("✕").clicked() {
+            app.ui.room.library_query.clear();
         }
         if snap.is_host && ui.add_enabled(snap.connected(), egui::Button::new("Rescan")).clicked() {
             app.send(UiCommand::RescanLibrary);
@@ -178,12 +178,12 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         }
         return;
     }
-    if app.ui.library_query.trim().is_empty() {
-        app.ui.library_search = Default::default();
+    if app.ui.room.library_query.trim().is_empty() {
+        app.ui.room.library_search = Default::default();
         tree(app, ui, roots, can_add);
         return;
     }
-    let hits = app.ui.library_search.hits(roots, &app.ui.library_query);
+    let hits = app.ui.room.library_search.hits(roots, &app.ui.room.library_query);
     if hits.is_empty() {
         ui.weak("Nothing found.");
     }
@@ -332,7 +332,7 @@ mod tests {
     fn a_search_follows_the_words_and_the_library() {
         let mut app = library(vec![dir("Films", vec![file("a", "Alien"), file("b", "Brazil")])]);
         let shown = |app: &mut TestApp, query: &str| {
-            app.harness.state_mut().ui.library_query = query.into();
+            app.harness.state_mut().ui.room.library_query = query.into();
             app.harness.run();
             ["Alien", "Aliens", "Brazil"].map(|name| app.harness.query_by_label(name).is_some())
         };

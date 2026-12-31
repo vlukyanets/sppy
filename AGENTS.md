@@ -72,6 +72,9 @@ A quick Windows check for crates without TLS:
   themselves; they never trust each other.
 - The app keeps only visual state. Everything else goes through `UiCommand` /
   `UiEvent` / `Snapshot` of `client-core`; the UI thread never blocks.
+- State lives as long as what it is about: of a participant in one run of an item in
+  `PerRun` (the room), of one room in `InRoom` (`client-machine/src/sync.rs`) and `RoomUi`
+  (the app). Each is dropped as a whole; add a field there instead of resetting it by hand.
 - mpv is not bundled: users install it themselves.
 - The programs carry the license texts of the libraries inside them (`sppy-licenses`):
   its build script asks `cargo tree` and `cargo metadata` at every change of

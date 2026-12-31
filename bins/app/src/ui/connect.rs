@@ -88,7 +88,7 @@ fn mode_switch(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
 
 /// Which address goes into the invite link: one of this computer's, or one typed in.
 fn invite_host_choice(app: &mut SppyApp, ui: &mut egui::Ui) {
-    if app.ui.custom_host.is_some() {
+    if app.ui.room.custom_host.is_some() {
         custom_host_edit(app, ui);
         return;
     }
@@ -108,8 +108,8 @@ fn invite_host_choice(app: &mut SppyApp, ui: &mut egui::Ui) {
         .response
         .on_hover_text("Address put into the invite link: pick the one others can reach");
     if picked == other {
-        app.ui.custom_host = Some(app.config.host.public_address.clone().unwrap_or_default());
-        app.ui.focus_custom_host = true;
+        app.ui.room.custom_host = Some(app.config.host.public_address.clone().unwrap_or_default());
+        app.ui.room.focus_custom_host = true;
     } else if picked != chosen {
         let key = options[picked].key();
         app.change_config(|c| c.invite_host = Some(key.clone()));
@@ -118,11 +118,11 @@ fn invite_host_choice(app: &mut SppyApp, ui: &mut egui::Ui) {
 
 /// Text field for an address others reach this computer at (saved as the public address).
 fn custom_host_edit(app: &mut SppyApp, ui: &mut egui::Ui) {
-    let Some(text) = app.ui.custom_host.as_mut() else { return };
+    let Some(text) = app.ui.room.custom_host.as_mut() else { return };
     let edit = ui
         .add(egui::TextEdit::singleline(text).hint_text("host or host:port").desired_width(200.0));
     // Once: after that the keyboard is where the user clicked, in the chat for one.
-    if std::mem::take(&mut app.ui.focus_custom_host) {
+    if std::mem::take(&mut app.ui.room.focus_custom_host) {
         edit.request_focus();
     }
     let parsed = netaddr::parse_custom_host(text);
@@ -139,7 +139,7 @@ fn custom_host_edit(app: &mut SppyApp, ui: &mut egui::Ui) {
         ui.colored_label(super::RED, *e);
     }
     if cancel {
-        app.ui.custom_host = None;
+        app.ui.room.custom_host = None;
     } else if (ok || enter)
         && let Ok(host) = parsed
     {
@@ -147,7 +147,7 @@ fn custom_host_edit(app: &mut SppyApp, ui: &mut egui::Ui) {
             c.host.public_address = Some(host.clone());
             c.invite_host = Some(host.clone());
         });
-        app.ui.custom_host = None;
+        app.ui.room.custom_host = None;
     }
 }
 
@@ -196,7 +196,7 @@ fn room_buttons(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         if ui.button("Stop hosting").on_hover_text("Leave the room and stop your server").clicked()
         {
             if others_here(snap) {
-                app.ui.confirm_stop_hosting = true;
+                app.ui.room.confirm_stop_hosting = true;
             } else {
                 app.stop_hosting();
             }
@@ -259,7 +259,7 @@ impl Invite {
     /// Whether all of it fits into what is left of the row. An address being typed never
     /// does: it comes with buttons, and with what is wrong with it.
     fn fits(&self, app: &SppyApp, ui: &egui::Ui) -> bool {
-        if self.port.is_some() && app.ui.custom_host.is_some() {
+        if self.port.is_some() && app.ui.room.custom_host.is_some() {
             return false;
         }
         let text = |text: String| {
@@ -441,14 +441,14 @@ fn join_form(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
 /// Confirmation before stopping the server while others are watching.
 pub fn stop_hosting_dialog(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
     // The others may have left by themselves, or I another way.
-    app.ui.confirm_stop_hosting &= app.in_own_room() && others_here(snap);
-    if !app.ui.confirm_stop_hosting {
+    app.ui.room.confirm_stop_hosting &= app.in_own_room() && others_here(snap);
+    if !app.ui.room.confirm_stop_hosting {
         return;
     }
     let answer = theme::confirm(ctx, "Stop hosting", "Stop hosting", true, |ui| {
         ui.label("Others are in your room. Stopping the server disconnects everyone.");
     });
-    app.ui.confirm_stop_hosting = answer.is_none();
+    app.ui.room.confirm_stop_hosting = answer.is_none();
     if answer == Some(true) {
         app.stop_hosting();
     }
@@ -795,13 +795,13 @@ mod tests {
         app.harness.run();
         app.harness.event(egui::Event::Text("box.example".into()));
         app.harness.run();
-        let typed = |app: &testing::TestApp| app.harness.state().ui.custom_host.clone();
+        let typed = |app: &testing::TestApp| app.harness.state().ui.room.custom_host.clone();
         assert_eq!(typed(&app).as_deref(), Some("box.example"));
         app.harness.get_by_role_and_label(Role::TextInput, "Message").click();
         app.harness.run();
         app.harness.event(egui::Event::Text("hello".into()));
         app.harness.run();
-        assert_eq!(app.harness.state().ui.chat, "hello");
+        assert_eq!(app.harness.state().ui.room.chat, "hello");
         assert_eq!(typed(&app).as_deref(), Some("box.example"), "still open");
         app.harness.get_by_role_and_label(Role::Button, "OK").click();
         app.harness.run();
@@ -824,7 +824,7 @@ mod tests {
             assert!(!one_row || copy.right() < stop.left(), "{width}: {copy:?}, {stop:?}");
         }
         // An address being typed needs more room.
-        app.harness.state_mut().ui.custom_host = Some("not an address".into());
+        app.harness.state_mut().ui.room.custom_host = Some("not an address".into());
         app.harness.run();
         let rect = |label: &str| app.harness.get_by_label(label).rect();
         assert!(rect("Copy invite link").top() > rect("Stop hosting").bottom());
@@ -842,7 +842,8 @@ mod tests {
         for (connection, typed) in connections.iter().flat_map(|c| [(c, false), (c, true)]) {
             for width in [640.0, 800.0, 980.0] {
                 app.harness.set_size(egui::vec2(width, 420.0));
-                app.harness.state_mut().ui.custom_host = typed.then(|| "not an address".into());
+                app.harness.state_mut().ui.room.custom_host =
+                    typed.then(|| "not an address".into());
                 app.show(Snapshot { connection: connection.clone(), ..as_host("INVITE") });
                 let mut names = vec![
                     "Bartholomew the Third of Notting".to_owned(),

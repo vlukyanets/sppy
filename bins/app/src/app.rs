@@ -38,21 +38,14 @@ pub struct UiState {
     pub tab: Tab,
     /// Show notices (pauses, joins, …) in the chat panel.
     pub show_events: bool,
-    pub library_query: String,
-    pub library_search: crate::search::Search,
     pub last_error: Option<String>,
-    pub url: String,
-    pub chat: String,
-    /// The last frame was in a room.
-    pub was_in_room: bool,
+    pub room: RoomUi,
+    /// In the last frame a server had let me in, and there was a room to leave (also one
+    /// still being tried).
+    was_in_room: (bool, bool),
     pub settings_open: bool,
     /// What the Settings window shows, while it is open.
     pub settings: Option<ui::settings::Edited>,
-    pub confirm_kick: Option<(sppy_proto::ParticipantId, String)>,
-    /// Kick and also change the invite link, so that the old one no longer lets them back.
-    pub kick_new_link: bool,
-    /// "Stop hosting" was clicked while others are in the room.
-    pub confirm_stop_hosting: bool,
     /// The player could not start (shown as a banner with a Settings button).
     pub player_problem: Option<String>,
     /// [`Snapshot::broken`] as last shown.
@@ -60,14 +53,6 @@ pub struct UiState {
     /// This machine's addresses, refreshed while hosting or in the settings.
     pub local_ips: Vec<LocalIp>,
     local_ips_at: Option<Instant>,
-    /// A server folder about to stop being shared (asks first).
-    pub confirm_unshare: Option<String>,
-    pub server_folder_path: String,
-    pub server_folder_name: String,
-    /// The invite address being typed ("Other address…").
-    pub custom_host: Option<String>,
-    /// That field has just been opened: it gets the keyboard.
-    pub focus_custom_host: bool,
     /// Folders the core searches for local copies, as last sent to it.
     pub media_folders: Vec<std::path::PathBuf>,
     /// An invite link that arrived while in a room (it is also in `address`).
@@ -87,6 +72,38 @@ pub struct UiState {
     pub confirm_install: bool,
     /// The window with the licenses of the libraries inside sppy, while open.
     pub licenses: Option<ui::about::LicensesWindow>,
+}
+
+/// What was typed, asked and looked for in the room one is in. Gone with the room: whatever
+/// is about it belongs here.
+#[derive(Default)]
+pub struct RoomUi {
+    pub library_query: String,
+    pub library_search: crate::search::Search,
+    /// The link being typed to add.
+    pub url: String,
+    /// The message being typed.
+    pub chat: String,
+    pub confirm_kick: Option<KickQuestion>,
+    /// "Stop hosting" was clicked while others are in the room.
+    pub confirm_stop_hosting: bool,
+    /// A server folder about to stop being shared (asks first).
+    pub confirm_unshare: Option<String>,
+    pub server_folder_path: String,
+    pub server_folder_name: String,
+    /// The invite address being typed ("Other address…").
+    pub custom_host: Option<String>,
+    /// That field has just been opened: it gets the keyboard.
+    pub focus_custom_host: bool,
+}
+
+/// Asked before someone is removed from the room.
+#[derive(Debug, Clone)]
+pub struct KickQuestion {
+    pub id: sppy_proto::ParticipantId,
+    pub nickname: String,
+    /// Also change the invite link, so that the old one no longer lets them back.
+    pub new_link: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -196,26 +213,15 @@ impl SppyApp {
             log: EventLog::new(LOG_LINES),
             tab: Tab::Playlist,
             show_events: true,
-            library_query: String::new(),
-            library_search: Default::default(),
             last_error: None,
-            url: String::new(),
-            chat: String::new(),
-            was_in_room: false,
+            room: RoomUi::default(),
+            was_in_room: (false, false),
             settings_open: false,
             settings: None,
-            confirm_kick: None,
-            kick_new_link: false,
-            confirm_stop_hosting: false,
             player_problem: None,
             broken: None,
             local_ips: Vec::new(),
             local_ips_at: None,
-            custom_host: None,
-            focus_custom_host: false,
-            confirm_unshare: None,
-            server_folder_path: String::new(),
-            server_folder_name: String::new(),
             media_folders: config.media_folders(),
             invite_received: None,
             link_handler: None,
@@ -703,7 +709,13 @@ impl eframe::App for SppyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.snapshot();
         let ctx = ui.ctx().clone();
-        if std::mem::replace(&mut self.ui.was_in_room, snap.me.is_some()) && snap.me.is_none() {
+        let in_room = snap.connection.in_room();
+        let now = (snap.me.is_some(), in_room);
+        let before = std::mem::replace(&mut self.ui.was_in_room, now);
+        if (before.0 && !now.0) || (before.1 && !now.1) {
+            self.ui.room = RoomUi::default();
+            // With what Ctrl+Z would bring back into its fields.
+            ctx.data_mut(|d| d.remove_by_type::<egui::text_edit::TextEditState>());
             self.ui.log.leave_room();
             self.picker.leave_room();
             // The next room starts the player anew.
@@ -716,7 +728,6 @@ impl eframe::App for SppyApp {
         if let Some(why) = broken_before.filter(|_| snap.broken.is_none()) {
             self.ui.last_error.take_if(|e| e.ends_with(&why));
         }
-        let in_room = snap.connection.in_room();
         if !in_room {
             // There is no room to leave: the join form has the link.
             self.ui.invite_received = None;
