@@ -5,14 +5,13 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use sppy_proto::{
-    Auth, ClientMsg, CloseReason, ErrorCode, MAX_SERVER_MESSAGE_BYTES, PROTOCOL_VERSION, ServerMsg,
-    Telemetry, decode_server, encode,
+    Auth, ClientMsg, CloseReason, ErrorCode, PROTOCOL_VERSION, ServerMsg, Telemetry, decode_server,
+    encode,
 };
 use sppy_sync::ClockEstimator;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::link::ServerAddress;
 
@@ -199,16 +198,11 @@ impl Ctx {
                 pin,
             )))
         });
-        // A message comes in one frame, which would be held to 16 MiB: less than the library
-        // of a large collection takes.
-        let limits = WebSocketConfig::default()
-            .max_message_size(Some(MAX_SERVER_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_SERVER_MESSAGE_BYTES));
         let ws = match tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
             tokio_tungstenite::connect_async_tls_with_config(
                 self.addr.ws_url(),
-                Some(limits),
+                None,
                 true,
                 connector,
             ),

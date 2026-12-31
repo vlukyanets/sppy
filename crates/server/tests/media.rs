@@ -81,11 +81,7 @@ async fn the_join_brings_the_library_tree_and_items_get_metadata() {
     let (mut h, _) =
         TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
             .await;
-    let ServerMsg::Library { roots } =
-        h.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await
-    else {
-        unreachable!()
-    };
+    let roots = h.library_until(|_| true).await;
     let LibraryNode::Dir { name, children } = &roots[0] else { panic!() };
     assert_eq!(name, "Movies");
     assert!(
@@ -112,6 +108,26 @@ async fn the_join_brings_the_library_tree_and_items_get_metadata() {
     server.shutdown().await;
 }
 
+/// It tells what everyone may watch, no more than that, and only to who is in a room.
+#[tokio::test]
+async fn the_library_is_for_participants_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _media) = media_server(dir.path()).await;
+    let auth = Auth::Invite { token: server.invite_token() };
+    let (mut c, _) = TestClient::join(server.local_addr, auth, "g").await;
+    let told = c.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await;
+    let ServerMsg::Library { version } = told else { unreachable!() };
+    let list = c.fetch_library().await;
+    // The scan that hashes the files may have ended in between.
+    if list.version != version {
+        c.recv_until(|m| *m == ServerMsg::Library { version: list.version.clone() }).await;
+    }
+    let url = format!("https://{}/library", server.local_addr);
+    assert_eq!(https().get(&url).send().await.unwrap().status(), 401);
+    assert_eq!(https().get(&url).bearer_auth("wrong").send().await.unwrap().status(), 401);
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn rescan_by_host_finds_new_files_guest_denied() {
     let dir = tempfile::tempdir().unwrap();
@@ -127,13 +143,8 @@ async fn rescan_by_host_finds_new_files_guest_denied() {
     assert_eq!(m, ServerMsg::Denied { req_id: 9, code: ErrorCode::NotHost });
     std::fs::write(media.path().join("New.mp4"), b"new").unwrap();
     h.send(ClientMsg::command(1, Action::RescanLibrary)).await;
-    let found = |m: &ServerMsg| match m {
-        ServerMsg::Library { roots } => {
-            matches!(&roots[0], LibraryNode::Dir { children, .. } if children.len() == 2)
-        }
-        _ => false,
-    };
-    g.recv_until(found).await;
+    let found = |roots: &[LibraryNode]| matches!(&roots[0], LibraryNode::Dir { children, .. } if children.len() == 2);
+    g.library_until(found).await;
     server.shutdown().await;
 }
 
@@ -182,11 +193,7 @@ async fn subtitles_and_their_vobsub_data_are_served() {
     let (mut c, w) =
         TestClient::join(server.local_addr, Auth::Invite { token: server.invite_token() }, "g")
             .await;
-    let ServerMsg::Library { roots } =
-        c.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await
-    else {
-        unreachable!()
-    };
+    let roots = c.library_until(|_| true).await;
     let LibraryNode::Dir { children, .. } = &roots[0] else { panic!() };
     let LibraryNode::File { subtitles, .. } = &children[0] else { panic!() };
     assert_eq!(subtitles.len(), 1);

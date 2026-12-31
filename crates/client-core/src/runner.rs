@@ -49,6 +49,8 @@ pub(crate) struct Runner<L: PlayerLauncher> {
     http: reqwest::Client,
     /// Fetches the VobSub pairs of the current item.
     subtitles: Option<AbortHandle>,
+    /// Fetches the server's library.
+    library: Option<AbortHandle>,
     index: IndexTask,
     lookups: Lookups,
     /// What the tasks this runner started found.
@@ -105,6 +107,7 @@ impl<L: PlayerLauncher> Runner<L> {
             cache_limit_bytes,
             http,
             subtitles: None,
+            library: None,
             index: IndexTask::new(),
             lookups: Lookups::default(),
             results_tx,
@@ -268,6 +271,9 @@ impl<L: PlayerLauncher> Runner<L> {
                 self.conn = None;
                 self.relay = None;
                 self.stop_subtitles();
+                if let Some(fetching) = self.library.take() {
+                    fetching.abort();
+                }
             }
             Effect::LaunchPlayer => {
                 let (launcher, back) = (self.launcher.clone(), self.launched_tx.clone());
@@ -313,6 +319,17 @@ impl<L: PlayerLauncher> Runner<L> {
                     let _ = back.send(Input::SubtitlesFetched { item_id, epoch });
                 });
                 self.subtitles = Some(fetching.abort_handle());
+            }
+            Effect::FetchLibrary { epoch } => {
+                // Without the relay's client there is no way to the server; the relay's
+                // failure is told already.
+                let Some(server) = self.relay.as_ref().map(|r| r.upstream.clone()) else { return };
+                let back = self.give_back();
+                let fetching = tokio::spawn(async move {
+                    let list = crate::library::fetch(server).await;
+                    let _ = back.send(Input::LibraryFetched { list, epoch });
+                });
+                self.library = Some(fetching.abort_handle());
             }
             Effect::CancelSubtitles => self.stop_subtitles(),
             Effect::Fingerprint { item_id, path, epoch } => {

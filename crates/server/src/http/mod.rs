@@ -29,6 +29,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/ws", get(ws::upgrade))
+        .route("/library", get(media::library))
         .route("/media/{file_id}", get(media::file))
         .route("/media/{file_id}/sub/{index}", get(media::subtitle))
         .route("/media/{file_id}/sub/{index}/companion", get(media::subtitle_companion))

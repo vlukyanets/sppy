@@ -102,8 +102,8 @@ async fn the_library_is_shared_but_only_the_admin_changes_folders() {
     };
     let server = start_server(dir.path(), cfg).await;
     let (mut room_host, _) = TestClient::join(server.local_addr, host(&movies), "rh").await;
-    let lib = room_host.recv_until(|m| matches!(m, ServerMsg::Library { .. })).await;
-    assert!(matches!(lib, ServerMsg::Library { roots } if !roots.is_empty()), "shared library");
+    let library = room_host.library_until(|_| true).await;
+    assert!(!library.is_empty(), "shared library");
 
     let path = media.path().join("extra").to_string_lossy().into_owned();
     let req = room_host.req();
@@ -334,7 +334,7 @@ async fn a_room_added_while_the_server_runs_can_play_the_library() {
     // Once the scan is over it brings nothing any more.
     let main = Auth::Invite { token: server.invite_token() };
     let (mut c, _) = TestClient::join(server.local_addr, main, "main").await;
-    c.recv_until(|m| matches!(m, ServerMsg::Library { roots } if roots.iter().any(|r| format!("{r:?}").contains("Movie.mkv")))).await;
+    c.library_until(|roots| format!("{roots:?}").contains("Movie.mkv")).await;
     let late = rooms::add(dir.path(), "late").unwrap();
     let (mut c, w) = TestClient::join(server.local_addr, host(&late), "ann").await;
     assert_eq!(w.room.room_id, RoomId("late".into()));

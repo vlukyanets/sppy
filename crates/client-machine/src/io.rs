@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use sppy_common::link::ServerAddress;
 use sppy_player_types::{Capabilities, PlayerCmd, PlayerEvent, TrackLanguages};
 use sppy_proto::{
-    ClientMsg, ErrorCode, FileId, Fingerprint, ItemId, ServerMsg, Telemetry, Welcome,
+    ClientMsg, ErrorCode, FileId, Fingerprint, ItemId, LibraryList, ServerMsg, Telemetry, Welcome,
 };
 use sppy_sync::{CatchUp, SyncParams};
 
@@ -55,6 +55,11 @@ pub enum Input {
     },
     SubtitlesFetched {
         item_id: ItemId,
+        epoch: u64,
+    },
+    /// The library that `FetchLibrary` asked for; `None`: what came is no library.
+    LibraryFetched {
+        list: Option<LibraryList>,
         epoch: u64,
     },
     /// The local folders were scanned: this many media files.
@@ -208,6 +213,10 @@ pub enum Effect {
     FetchSubtitles {
         item_id: ItemId,
         files: Vec<(String, PathBuf)>,
+        epoch: u64,
+    },
+    /// Fetch the server's library, however often it takes. Asked for one at a time.
+    FetchLibrary {
         epoch: u64,
     },
     /// Nobody waits for what `FetchSubtitles` fetches any more.

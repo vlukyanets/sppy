@@ -83,10 +83,7 @@ async fn fingerprints_survive_a_restart_during_the_scan() {
     let (mut h, _) =
         TestClient::join(server.local_addr, Auth::Host { token: server.host_token.clone() }, "h")
             .await;
-    h.recv_until(|m| {
-        matches!(m, ServerMsg::Library { roots } if format!("{roots:?}").contains("Fingerprint"))
-    })
-    .await;
+    h.library_until(|roots| format!("{roots:?}").contains("Fingerprint")).await;
     let sources = vec![Source::File { file_id: id }];
     h.send(ClientMsg::command(1, Action::PlaylistAdd { sources, after: None })).await;
     let added =
@@ -122,10 +119,7 @@ async fn items_saved_with_ids_made_another_way_find_their_files() {
             .await;
     // Only an item with a fingerprint can be found again: add once the library has it.
     // The join brings the library; if the scan was not over yet, its own Library follows.
-    h.recv_until(|m| {
-        matches!(m, ServerMsg::Library { roots } if format!("{roots:?}").contains("Fingerprint"))
-    })
-    .await;
+    h.library_until(|roots| format!("{roots:?}").contains("Fingerprint")).await;
     let sources = vec![Source::File { file_id: old.clone() }];
     h.send(ClientMsg::command(1, Action::PlaylistAdd { sources, after: None })).await;
     h.recv_until(|m| matches!(m, ServerMsg::Playlist { items } if !items.is_empty())).await;

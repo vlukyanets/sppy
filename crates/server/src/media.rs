@@ -9,6 +9,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::disks::Disks;
 use crate::library::{Library, SharedPlaces};
+use crate::listing::Listing;
 
 /// Downloads one participant may have at once: each takes a connection and an open file, and
 /// a process may have only so many (1024 by default). A player needs a few: the film, its
@@ -21,7 +22,7 @@ type Who = (usize, ParticipantId);
 /// What a participant's tokens (a comeback brings a new one) have in common.
 #[derive(Clone)]
 struct Present {
-    /// Dropped with the last of the tokens: their connections to `/media` end.
+    /// Dropped with the last of the tokens: their downloads end.
     here: watch::Sender<()>,
     /// See [`MAX_DOWNLOADS`].
     downloads: Arc<Semaphore>,
@@ -35,7 +36,7 @@ pub struct Session {
     pub downloads: Arc<Semaphore>,
 }
 
-/// The session tokens accepted on `/media`.
+/// The session tokens accepted on `/media` and `/library`.
 #[derive(Default)]
 pub struct Sessions(HashMap<String, (Who, Present)>);
 
@@ -66,7 +67,9 @@ impl Sessions {
 #[derive(Default)]
 pub struct SharedMedia {
     pub library: RwLock<Library>,
-    /// Session tokens accepted on `/media` (kept in sync by the hub).
+    /// The library as the rooms were last told of it; `None`: nobody was yet.
+    pub listing: RwLock<Option<Arc<Listing>>>,
+    /// Session tokens accepted on `/media` and `/library` (kept in sync by the hub).
     pub sessions: RwLock<Sessions>,
     /// What the library's files are read with.
     pub disks: Disks,
@@ -76,6 +79,10 @@ impl SharedMedia {
     /// See [`Sessions::get`].
     pub fn session(&self, token: &str) -> Option<Session> {
         self.sessions.read().expect("sessions lock").get(token)
+    }
+
+    pub fn listing(&self) -> Option<Arc<Listing>> {
+        self.listing.read().expect("listing lock").clone()
     }
 
     /// Path of a library file, one of its subtitles, or a VobSub subtitle's `.sub` companion,

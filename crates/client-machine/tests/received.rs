@@ -3,7 +3,7 @@
 mod support;
 
 use sppy_client_machine::api::UiEvent;
-use sppy_client_machine::io::ConnInput;
+use sppy_client_machine::io::{ConnInput, Input};
 use sppy_proto::*;
 use support::*;
 
@@ -75,9 +75,11 @@ fn titles_and_the_library_are_cut() {
         fingerprint: None,
         subtitles: vec![],
     };
-    h.msg(ServerMsg::Library {
-        roots: vec![LibraryNode::Dir { name: long(), children: vec![file] }],
-    });
+    h.msg(ServerMsg::Library { version: long() });
+    let roots = vec![LibraryNode::Dir { name: long(), children: vec![file] }];
+    let list = LibraryList { version: long(), roots };
+    let effects = h.input(Input::LibraryFetched { list: Some(list), epoch: h.m.epoch() });
+    assert_eq!(effects, [], "cut alike, the versions are the same");
     let library = h.snap().library.expect("a library");
     let LibraryNode::Dir { name, children } = &library[0] else { panic!("not a folder") };
     plain_name(name);

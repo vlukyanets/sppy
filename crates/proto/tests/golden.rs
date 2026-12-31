@@ -302,21 +302,7 @@ fn server_samples() -> Vec<(&'static str, ServerMsg)> {
         ),
         ("Denied", ServerMsg::Denied { req_id: 4, code: ErrorCode::NotPermitted }),
         ("DeniedRunOver", ServerMsg::Denied { req_id: 5, code: ErrorCode::RunOver }),
-        (
-            "Library",
-            ServerMsg::Library {
-                roots: vec![LibraryNode::Dir {
-                    name: "Movies".into(),
-                    children: vec![LibraryNode::File {
-                        file_id: FileId("0123456789abcdef".into()),
-                        name: "Movie.mkv".into(),
-                        size: 1_000_000,
-                        fingerprint: None,
-                        subtitles: vec![],
-                    }],
-                }],
-            },
-        ),
+        ("Library", ServerMsg::Library { version: "0123abcd".into() }),
         ("InviteToken", ServerMsg::InviteToken { token: "tok".into() }),
         (
             "MediaFolders",
@@ -364,6 +350,21 @@ fn golden_server_messages() {
     for (name, msg) in server_samples() {
         insta::assert_json_snapshot!(format!("server_{name}"), msg);
     }
+}
+
+#[test]
+fn golden_library_list() {
+    let file = LibraryNode::File {
+        file_id: FileId("0123456789abcdef".into()),
+        name: "Movie.mkv".into(),
+        size: 1_000_000,
+        fingerprint: None,
+        subtitles: vec![],
+    };
+    let roots = vec![LibraryNode::Dir { name: "Movies".into(), children: vec![file] }];
+    let list = LibraryList { version: "0123abcd".into(), roots };
+    insta::assert_json_snapshot!("library_list", list);
+    assert_eq!(serde_json::from_str::<LibraryList>(&encode(&list)).unwrap(), list);
 }
 
 #[test]

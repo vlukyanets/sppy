@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::routing::get;
-use sppy_client_core::api::{ConnState, UiCommand, spawn_client};
+use sppy_client_core::api::{ConnState, UiCommand, UiEvent, spawn_client};
 use sppy_client_core::config::{ClientConfig, DeliveryMode};
 use sppy_player::fake::{FakeConfig, FakeLauncher};
 use sppy_proto::*;
@@ -32,6 +32,8 @@ struct Fake {
     /// How often such an answer was asked for, and how many are still being read.
     asked: Arc<AtomicUsize>,
     open: Arc<AtomicUsize>,
+    /// What `/library` answers; nothing: headers alone, and the rest never comes.
+    library: Arc<Vec<u8>>,
 }
 
 /// Counts an answer as being read until it is dropped.
@@ -40,6 +42,27 @@ struct Reading(Arc<AtomicUsize>);
 impl Drop for Reading {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Headers, and then nothing, for ever.
+fn never_ending(fake: &Fake) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use futures_util::StreamExt;
+    fake.asked.fetch_add(1, Ordering::SeqCst);
+    fake.open.fetch_add(1, Ordering::SeqCst);
+    let reading = Reading(fake.open.clone());
+    let never = futures_util::stream::pending::<Result<Vec<u8>, std::io::Error>>()
+        .inspect(move |_| _ = &reading);
+    axum::body::Body::from_stream(never).into_response()
+}
+
+async fn library_answer(fake: Fake) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if fake.library.is_empty() {
+        never_ending(&fake)
+    } else {
+        fake.library.to_vec().into_response()
     }
 }
 
@@ -81,6 +104,20 @@ async fn start_fake(welcome: ServerMsg, script: Vec<Message>) -> (String, Fake) 
 
 /// ...or, with `stall`, answers every other path with headers and then nothing, forever.
 async fn start_fake_with(welcome: ServerMsg, script: Vec<Message>, stall: bool) -> (String, Fake) {
+    let list = LibraryList { version: "1".into(), roots: deep_library(100) };
+    start_fake_library(welcome, script, stall, packed(&encode(&list))).await
+}
+
+fn packed(json: &str) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec_zlib(json.as_bytes(), 1)
+}
+
+async fn start_fake_library(
+    welcome: ServerMsg,
+    script: Vec<Message>,
+    stall: bool,
+    library: Vec<u8>,
+) -> (String, Fake) {
     let fake = Fake {
         script: Arc::new(script),
         welcome: Arc::new(welcome),
@@ -90,8 +127,9 @@ async fn start_fake_with(welcome: ServerMsg, script: Vec<Message>, stall: bool) 
         stall,
         asked: Default::default(),
         open: Default::default(),
+        library: Arc::new(library),
     };
-    let (f, media) = (fake.clone(), fake.clone());
+    let (f, media, lister) = (fake.clone(), fake.clone(), fake.clone());
     let app = axum::Router::new()
         .route(
             "/ws",
@@ -100,20 +138,15 @@ async fn start_fake_with(welcome: ServerMsg, script: Vec<Message>, stall: bool) 
                 async move { up.on_upgrade(move |ws| session(ws, f)) }
             }),
         )
+        .route("/library", get(move || library_answer(lister.clone())))
         .fallback(move || {
             let fake = media.clone();
             async move {
                 use axum::response::IntoResponse;
-                use futures_util::StreamExt;
                 if !fake.stall {
                     return "attacker-controlled bytes".into_response();
                 }
-                fake.asked.fetch_add(1, Ordering::SeqCst);
-                fake.open.fetch_add(1, Ordering::SeqCst);
-                let reading = Reading(fake.open.clone());
-                let never = futures_util::stream::pending::<Result<Vec<u8>, std::io::Error>>()
-                    .inspect(move |_| _ = &reading);
-                axum::body::Body::from_stream(never).into_response()
+                never_ending(&fake)
             }
         });
     let (addr, pin) = support::serve_tls(app).await;
@@ -223,7 +256,7 @@ fn hostile_script() -> Vec<Message> {
             req_id: u32::MAX,
             code: ErrorCode::MediaFolder { problem: MediaFolderProblem::CannotSave },
         }),
-        text(&ServerMsg::Library { roots: deep_library(100) }),
+        text(&ServerMsg::Library { version: "x".repeat(100_000) }),
         text(&ServerMsg::Room(room())),
         text(&ServerMsg::Playlist { items: big_playlist }),
         text(&ServerMsg::Pong { client_time_ms: u64::MAX, server_time_ms: 0 }),
@@ -308,10 +341,8 @@ async fn hostile_server_cannot_break_the_client() {
     assert!(panics.is_empty(), "panics: {panics:#?}");
 }
 
-/// Large, not hostile: the library of a collection of 60 000 files.
-#[tokio::test]
-async fn a_large_library_does_not_end_the_connection() {
-    let welcome = ServerMsg::Welcome(Welcome {
+fn quiet_welcome() -> ServerMsg {
+    ServerMsg::Welcome(Welcome {
         participant_id: ParticipantId(1),
         session_token: "s".into(),
         room: room(),
@@ -319,15 +350,70 @@ async fn a_large_library_does_not_end_the_connection() {
         playback: playback(None, 0, 0, 1.0),
         chat_history: vec![],
         motd: None,
-    });
-    let roots = vec![LibraryNode::Dir { name: "x".repeat(20 << 20), children: vec![] }];
-    let (link, fake) = start_fake(welcome, vec![text(&ServerMsg::Library { roots })]).await;
-    let launcher = FakeLauncher::new(FakeConfig::default());
-    let handle = spawn_client(ClientConfig::default(), launcher);
+    })
+}
+
+/// Join a server that tells of its library and answers `library` when asked for it.
+async fn join_with_library(library: Vec<u8>) -> (sppy_client_core::api::ClientHandle, Fake) {
+    let told = vec![text(&ServerMsg::Library { version: "1".into() })];
+    let (link, fake) = start_fake_library(quiet_welcome(), told, false, library).await;
+    let handle = spawn_client(ClientConfig::default(), FakeLauncher::new(FakeConfig::default()));
     handle.commands.send(UiCommand::Connect { address: link, nickname: "me".into() }).unwrap();
+    (handle, fake)
+}
+
+/// Large, not hostile: the library of a collection of 80 000 files.
+#[tokio::test]
+async fn a_large_library_is_shown() {
+    let roots = vec![LibraryNode::Dir { name: "x".repeat(20 << 20), children: vec![] }];
+    let list = LibraryList { version: "1".into(), roots };
+    let (handle, fake) = join_with_library(packed(&encode(&list))).await;
     eventually("the library", 20, || snap(&handle).library.is_some()).await;
     assert_eq!(snap(&handle).connection, ConnState::Connected);
     assert_eq!(fake.connections.load(Ordering::SeqCst), 1, "no reconnects");
+}
+
+/// On a slow link it takes longer than a connection may be silent: the room goes on meanwhile.
+#[tokio::test]
+async fn a_library_that_takes_long_holds_nothing_up() {
+    let chat = ServerMsg::Event(Event::Chat(ChatMessage {
+        from: ParticipantId(2),
+        nickname: "bob".into(),
+        text: "still here".into(),
+    }));
+    let told = vec![text(&ServerMsg::Library { version: "1".into() }), text(&chat)];
+    let (link, fake) = start_fake_library(quiet_welcome(), told, false, vec![]).await;
+    let mut handle =
+        spawn_client(ClientConfig::default(), FakeLauncher::new(FakeConfig::default()));
+    handle.commands.send(UiCommand::Connect { address: link, nickname: "me".into() }).unwrap();
+    eventually("the library is asked for", 10, || fake.open.load(Ordering::SeqCst) == 1).await;
+    let heard = async {
+        while !matches!(handle.events.recv().await, Ok(UiEvent::Chat(c)) if c.text == "still here")
+        {
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), heard).await.expect("the chat goes on");
+    let pings = fake.pings.load(Ordering::SeqCst);
+    eventually("pings go on", 10, || fake.pings.load(Ordering::SeqCst) > pings + 1).await;
+    assert_eq!(snap(&handle).connection, ConnState::Connected);
+    handle.commands.send(UiCommand::Disconnect).unwrap();
+    eventually("nobody fetches it any more", 10, || fake.open.load(Ordering::SeqCst) == 0).await;
+}
+
+/// Neither what is no library nor one nested deeper than the stack goes stops the client.
+#[tokio::test]
+async fn a_library_that_is_none_is_told() {
+    let nested = format!(r#"{{"version":"1","roots":{}"#, "[".repeat(1 << 20));
+    for library in [b"attacker-controlled bytes".to_vec(), packed(&nested)] {
+        let (handle, _fake) = join_with_library(library).await;
+        let mut events = handle.events.resubscribe();
+        let told = async {
+            while !matches!(events.recv().await, Ok(UiEvent::Error(e)) if e.contains("library")) {}
+        };
+        tokio::time::timeout(Duration::from_secs(10), told).await.expect("the failure is told");
+        assert!(snap(&handle).library.is_none());
+        assert_eq!(snap(&handle).connection, ConnState::Connected);
+    }
 }
 
 /// Times and positions near 2^63 ms, which no real room has: the client neither panics

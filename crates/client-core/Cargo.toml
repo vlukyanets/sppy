@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 reqwest.workspace = true
+miniz_oxide.workspace = true
 aws-lc-rs.workspace = true
 rustls.workspace = true
 axum.workspace = true

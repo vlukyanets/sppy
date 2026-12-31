@@ -6,6 +6,7 @@ pub mod cache;
 pub mod config;
 pub mod connection;
 pub mod download;
+mod library;
 pub mod link;
 pub mod local_index;
 mod locate;

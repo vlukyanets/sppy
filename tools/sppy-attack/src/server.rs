@@ -411,21 +411,11 @@ pub async fn spoof(t: &Target) -> Result<Report> {
 
 /// The first file of the server's library, added to the playlist by `ws`: its item and file.
 async fn add_library_file(
+    t: &Target,
     ws: &mut net::Ws,
+    token: &str,
 ) -> Result<Option<(sppy_proto::ItemId, sppy_proto::FileId)>> {
-    fn first(nodes: &[sppy_proto::LibraryNode]) -> Option<sppy_proto::FileId> {
-        nodes.iter().find_map(|n| match n {
-            sppy_proto::LibraryNode::File { file_id, .. } => Some(file_id.clone()),
-            sppy_proto::LibraryNode::Dir { children, .. } => first(children),
-        })
-    }
-    let file = loop {
-        match recv(ws).await? {
-            Some(ServerMsg::Library { roots }) => break first(&roots),
-            Some(_) => continue,
-            None => return Ok(None),
-        }
-    };
+    let file = t.library_file(token).await?;
     let Some(file_id) = file else { return Ok(None) };
     let add = ClientMsg::command(
         7,
@@ -457,7 +447,7 @@ pub async fn media(t: &Target) -> Result<Report> {
         Source::Url { .. } => None,
     });
     if file.is_none() {
-        file = add_library_file(&mut ws).await?.map(|(_, f)| f.0);
+        file = add_library_file(t, &mut ws, &token).await?.map(|(_, f)| f.0);
     }
     let Some(id) = file else {
         leave(ws).await;
@@ -472,6 +462,7 @@ pub async fn media(t: &Target) -> Result<Report> {
         ("a wrong token", format!("/media/{id} HTTP/1.1\r\nAuthorization: Bearer guess")),
         // The URL is not where the token goes: URLs land in titles and logs.
         ("the token in the URL", format!("/media/{id}?t={token} HTTP/1.1")),
+        ("the library without a token", "/library HTTP/1.1".to_owned()),
     ] {
         let status = t.get(&request).await.unwrap_or_default();
         r.line(format!("{what}: {status}"));

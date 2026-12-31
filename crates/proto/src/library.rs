@@ -51,6 +51,14 @@ impl Subtitle {
     }
 }
 
+/// What `GET /library` answers, as deflated JSON (zlib).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryList {
+    /// The one [`crate::ServerMsg::Library`] tells of, or a newer one.
+    pub version: String,
+    pub roots: Vec<LibraryNode>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum LibraryNode {
