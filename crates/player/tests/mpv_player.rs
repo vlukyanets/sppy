@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use sppy_player::mpv::{MpvConfig, MpvLauncher, MpvPlayer};
-use sppy_player::{MediaSource, Player, PlayerEvent, PlayerLauncher};
+use sppy_player::{MediaSource, Player, PlayerCmd, PlayerEvent, PlayerLauncher};
 
 const MEDIA: &str = "av://lavfi:testsrc=duration=10:size=320x240:rate=25";
 
@@ -35,8 +35,12 @@ async fn wait_for(
     .expect("event did not arrive in time")
 }
 
+fn load_cmd(media: MediaSource, subtitles: Vec<MediaSource>) -> PlayerCmd {
+    PlayerCmd::Load { media, subtitles }
+}
+
 async fn load(p: &mut MpvPlayer) -> PlayerEvent {
-    p.load(MediaSource::Url(MEDIA.into()), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Url(MEDIA.into()), vec![])).await.unwrap();
     wait_for(p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await
 }
 
@@ -56,23 +60,23 @@ fn make_clip(dir: &std::path::Path, secs: u32) -> Option<std::path::PathBuf> {
 async fn mpv_carries_out_seek_speed_and_osd() {
     let Some(mut p) = launch().await else { return };
     load(&mut p).await;
-    p.seek(5000).await.unwrap();
+    p.run(PlayerCmd::Seek(5000)).await.unwrap();
     let ev = wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
     let PlayerEvent::Seeked { position_ms } = ev else { unreachable!() };
     assert!((4_900..=5_100).contains(&position_ms), "{position_ms}");
-    p.set_speed(1.5).await.unwrap();
+    p.run(PlayerCmd::SetSpeed(1.5)).await.unwrap();
     wait_for(&mut p, 5, |e| *e == PlayerEvent::Speed(1.5)).await;
-    p.osd("hello", 1000).await.unwrap();
+    p.run(PlayerCmd::Osd { text: "hello".into(), duration_ms: 1000 }).await.unwrap();
 }
 
 #[tokio::test]
 async fn mpv_pause_event() {
     let Some(mut p) = launch().await else { return };
     load(&mut p).await;
-    p.play().await.unwrap();
+    p.run(PlayerCmd::Play).await.unwrap();
     wait_for(&mut p, 5, |e| *e == PlayerEvent::Pause(false)).await;
     wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms >= 300)).await;
-    p.pause().await.unwrap();
+    p.run(PlayerCmd::Pause).await.unwrap();
     let mut before = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -93,9 +97,9 @@ async fn mpv_pause_event() {
 async fn mpv_eof_without_pause() {
     let Some(mut p) = launch().await else { return };
     load(&mut p).await;
-    p.seek(9_500).await.unwrap();
+    p.run(PlayerCmd::Seek(9_500)).await.unwrap();
     wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
-    p.play().await.unwrap();
+    p.run(PlayerCmd::Play).await.unwrap();
     // keep-open must not pause at the end (that would look like a user pause).
     let ev =
         wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::Eof | PlayerEvent::Pause(true))).await;
@@ -117,7 +121,7 @@ async fn mpv_says_when_ytdlp_is_missing() {
     let mut p = MpvLauncher::new(cfg).launch().await.expect("launch mpv");
     // yt-dlp is started before anything is fetched: no network needed.
     let link = "https://www.youtube.com/watch?v=sppytest000";
-    p.load(MediaSource::Link(link.into()), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Link(link.into()), vec![])).await.unwrap();
     let ev = wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
     assert!(
         matches!(&ev, PlayerEvent::LoadFailed { message } if message.contains("yt-dlp is not installed")),
@@ -144,7 +148,7 @@ async fn mpv_opens_non_utf8_path() {
     let Some(clip) = make_clip(dir.path(), 2) else { return };
     let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"film-\xff.mkv"));
     std::fs::rename(&clip, &odd).unwrap();
-    p.load(MediaSource::Path(odd), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Path(odd), vec![])).await.unwrap();
     let ev = wait_for(&mut p, 10, |e| {
         matches!(e, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. })
     })
@@ -161,9 +165,12 @@ async fn mpv_opens_a_file_with_its_duration_and_first_subtitle() {
     std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:03,000\nhello\n").unwrap();
     let other = dir.path().join("b.srt");
     std::fs::write(&other, "1\n00:00:00,000 --> 00:00:03,000\nother\n").unwrap();
-    p.load(MediaSource::Path(clip), vec![MediaSource::Path(srt.clone()), MediaSource::Path(other)])
-        .await
-        .unwrap();
+    p.run(load_cmd(
+        MediaSource::Path(clip),
+        vec![MediaSource::Path(srt.clone()), MediaSource::Path(other)],
+    ))
+    .await
+    .unwrap();
     let ev = wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     let PlayerEvent::FileLoaded { duration_ms: Some(d), .. } = ev else { panic!("{ev:?}") };
     assert!((2_500..=3_100).contains(&d), "{d}");
@@ -187,8 +194,8 @@ async fn dropping_the_player_removes_its_socket() {
 async fn a_seek_cut_short_by_a_load_is_no_seek_in_the_new_file() {
     let Some(mut p) = launch().await else { return };
     load(&mut p).await;
-    p.seek(5000).await.unwrap();
-    p.load(MediaSource::Url(MEDIA.into()), vec![]).await.unwrap();
+    p.run(PlayerCmd::Seek(5000)).await.unwrap();
+    p.run(load_cmd(MediaSource::Url(MEDIA.into()), vec![])).await.unwrap();
     wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     let after = tokio::time::timeout(Duration::from_millis(1500), async {
         loop {
@@ -210,7 +217,7 @@ async fn mpv_opens_a_server_url_without_ytdlp() {
     let Some(mut p) = launch().await else { return };
     // Nothing listens on the discard port: the open fails at once.
     let url = "http://127.0.0.1:9/media/0123456789abcdef?t=x";
-    p.load(MediaSource::Url(url.into()), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Url(url.into()), vec![])).await.unwrap();
     let ev = wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
     assert!(
         matches!(&ev, PlayerEvent::LoadFailed { message } if message == "mpv could not open the media"),
@@ -258,14 +265,14 @@ async fn a_late_failure_is_not_the_next_items() {
     let Some(clip) = make_clip(dir.path(), 3) else { return };
     let (port, server) = requests().await;
     let url = format!("http://127.0.0.1:{port}/gone.mkv");
-    p.load(MediaSource::Url(url), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Url(url), vec![])).await.unwrap();
     let (request, _) = server.accept().await.unwrap();
     drop(server);
     answer(request, "404 Not Found", "").await;
     while p.get_property("idle-active").await.unwrap() != true {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    p.load(MediaSource::Path(clip), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Path(clip), vec![])).await.unwrap();
     let seen = openings_until(&mut p, "clip.mkv").await;
     assert_eq!(seen.len(), 1, "{seen:?}");
 }
@@ -285,12 +292,14 @@ async fn slow_subtitles_do_not_reach_the_next_item() {
     let (port, server) = requests().await;
     let slow =
         (0..3).map(|i| MediaSource::Url(format!("http://127.0.0.1:{port}/{i}.srt"))).collect();
-    p.load(MediaSource::Path(clip), slow).await.unwrap();
+    p.run(load_cmd(MediaSource::Path(clip), slow)).await.unwrap();
     let (first, _) = server.accept().await.unwrap();
     // The load is under way before the first subtitle is there.
     let subtitles = vec![MediaSource::Path(own.clone())];
-    let (loaded, ()) =
-        tokio::join!(p.load(MediaSource::Path(next), subtitles), answer(first, "200 OK", srt));
+    let (loaded, ()) = tokio::join!(
+        p.run(load_cmd(MediaSource::Path(next), subtitles)),
+        answer(first, "200 OK", srt)
+    );
     loaded.unwrap();
     tokio::spawn(async move {
         while let Ok((request, _)) = server.accept().await {
@@ -313,9 +322,9 @@ async fn a_list_behind_a_link_does_not_go_on_by_itself() {
     std::fs::copy(&clip, dir.path().join("second.mkv")).unwrap();
     let list = dir.path().join("list.m3u");
     std::fs::write(&list, "#EXTM3U\nclip.mkv\nsecond.mkv\n").unwrap();
-    p.load(MediaSource::Path(list), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Path(list), vec![])).await.unwrap();
     wait_for(&mut p, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
-    p.play().await.unwrap();
+    p.run(PlayerCmd::Play).await.unwrap();
     let after = |e: &PlayerEvent| matches!(e, PlayerEvent::Eof | PlayerEvent::FileLoaded { .. });
     assert_eq!(wait_for(&mut p, 10, after).await, PlayerEvent::Eof);
     assert_eq!(p.get_property("filename").await.unwrap(), "clip.mkv");
@@ -345,7 +354,7 @@ async fn a_list_whose_first_video_fails_does_not_go_on_to_the_second() {
     let Some(clip) = make_clip(dir.path(), 2) else { return };
     let list = dir.path().join("list.m3u");
     std::fs::write(&list, "#EXTM3U\nmissing.mkv\nclip.mkv\n").unwrap();
-    p.load(MediaSource::Path(list), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Path(list), vec![])).await.unwrap();
     let opened = |e: &PlayerEvent| {
         matches!(e, PlayerEvent::LoadFailed { .. } | PlayerEvent::FileLoaded { .. })
     };
@@ -357,7 +366,7 @@ async fn a_list_whose_first_video_fails_does_not_go_on_to_the_second() {
     assert!(next.await.is_err(), "the second video was opened");
     assert_eq!(p.get_property("idle-active").await.unwrap(), true);
     // The next item of the room opens as ever.
-    p.load(MediaSource::Path(clip), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Path(clip), vec![])).await.unwrap();
     let next = wait_for(&mut p, 10, opened).await;
     assert!(matches!(next, PlayerEvent::FileLoaded { .. }), "{next:?}");
 }
@@ -381,7 +390,9 @@ async fn mpv_does_not_ask_a_proxy_for_what_is_on_this_computer() {
     std::fs::set_permissions(&mpv, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cfg = MpvConfig { headless: true, path: mpv, ..MpvConfig::default() };
     let mut p = MpvLauncher::new(cfg).launch().await.expect("launch mpv");
-    p.load(MediaSource::Url(format!("http://127.0.0.1:{port}/a.mkv")), vec![]).await.unwrap();
+    p.run(load_cmd(MediaSource::Url(format!("http://127.0.0.1:{port}/a.mkv")), vec![]))
+        .await
+        .unwrap();
     let asked = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::select! {
             _ = proxy.accept() => "the proxy",
@@ -389,6 +400,41 @@ async fn mpv_does_not_ask_a_proxy_for_what_is_on_this_computer() {
         }
     });
     assert_eq!(asked.await.expect("nobody was asked"), "the relay");
+}
+
+/// The player is tried again and again: each time a file would stay until sppy is closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_mpv_that_hangs_up_at_once_leaves_no_socket() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (mpv, told) = (dir.path().join("mpv"), dir.path().join("told"));
+    // It tells the test where to listen, and the test plays the rest of it.
+    let script = format!(
+        "#!/bin/sh\nfor a; do case $a in --input-ipc-server=*) printf %s \"${{a#*=}}\" \
+         >'{0}.new'; mv '{0}.new' '{0}';; esac; done\nexec sleep 60\n",
+        told.display()
+    );
+    std::fs::write(&mpv, script).unwrap();
+    std::fs::set_permissions(&mpv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = MpvConfig { headless: true, path: mpv, ..MpvConfig::default() };
+    let launched = tokio::spawn(async move { MpvLauncher::new(cfg).launch().await.map(drop) });
+    let hung_up = async {
+        let socket = loop {
+            match std::fs::read_to_string(&told) {
+                Ok(path) => break std::path::PathBuf::from(path),
+                Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        };
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        drop(listener.accept().await.unwrap());
+        socket
+    };
+    let socket = tokio::time::timeout(Duration::from_secs(10), hung_up).await.expect("no launch");
+    assert!(launched.await.unwrap().is_err(), "it hung up");
+    let left = socket.exists();
+    let _ = std::fs::remove_file(&socket);
+    assert!(!left, "{} is left", socket.display());
 }
 
 /// Subtitles come from the server, one after another. The room does not wait for them, nor
@@ -401,10 +447,10 @@ async fn an_item_is_open_and_plays_before_its_subtitles_are_there() {
     let (port, server) = requests().await;
     let urls: Vec<_> = (0..2).map(|i| format!("http://127.0.0.1:{port}/{i}.srt")).collect();
     let subtitles = urls.iter().cloned().map(MediaSource::Url).collect();
-    p.load(MediaSource::Path(clip), subtitles).await.unwrap();
+    p.run(load_cmd(MediaSource::Path(clip), subtitles)).await.unwrap();
     let (first, _) = server.accept().await.unwrap();
     wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
-    let played = tokio::time::timeout(Duration::from_secs(5), p.play()).await;
+    let played = tokio::time::timeout(Duration::from_secs(5), p.run(PlayerCmd::Play)).await;
     played.expect("mpv does nothing until it has the subtitle").unwrap();
     wait_for(&mut p, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms > 0)).await;
     let srt = "1\n00:00:00,000 --> 00:00:03,000\nhello\n";

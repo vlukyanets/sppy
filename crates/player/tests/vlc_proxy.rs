@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use sppy_player::vlc::{VlcConfig, VlcLauncher};
-use sppy_player::{MediaSource, Player, PlayerLauncher};
+use sppy_player::{MediaSource, Player, PlayerCmd, PlayerLauncher};
 
 /// See `mpv_does_not_ask_a_proxy_for_what_is_on_this_computer`. VLC leaves the choice to
 /// libproxy's program `proxy`, and without that one it knows no exceptions.
@@ -36,7 +36,7 @@ async fn vlc_does_not_ask_a_proxy_for_what_is_on_this_computer() {
         };
         let mut p = VlcLauncher::new(cfg).launch().await.expect("launch vlc");
         let url = format!("http://{}/a.mkv", relay.local_addr().unwrap());
-        p.load(MediaSource::Url(url), vec![]).await.unwrap();
+        p.run(PlayerCmd::Load { media: MediaSource::Url(url), subtitles: vec![] }).await.unwrap();
         let asked = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::select! {
                 _ = proxy.accept() => "the proxy",

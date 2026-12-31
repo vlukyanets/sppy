@@ -53,7 +53,9 @@ pub async fn library(State(state): State<AppState>, req: Request) -> Response {
     let Some(listing) = state.media.listing() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mut rest = listing.packed().await;
+    let Some(mut rest) = listing.packed().await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
     let headers = [
         (header::CONTENT_TYPE, "application/json".to_owned()),
         (header::CONTENT_ENCODING, "deflate".to_owned()),

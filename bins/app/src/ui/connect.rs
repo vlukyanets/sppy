@@ -68,7 +68,7 @@ fn earlier_servers(servers: &[SavedServer]) -> Vec<(String, &str)> {
 /// How library files reach me. Not shown while I host: my library is my own folders, so
 /// its files always play from my disk (and links always stream).
 fn mode_switch(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
-    if app.host().is_some() {
+    if app.in_own_room() {
         return;
     }
     let mut mode = snap.local.mode;
@@ -216,7 +216,7 @@ fn who_and_where(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
     ui.colored_label(color, "●");
     let room = snap.room.as_ref().and_then(room_name);
     let mut texts = ui.available_width();
-    if app.host().is_none() {
+    if !app.in_own_room() {
         texts -= MODE_SWITCH_WIDTH;
     }
     let gap = ui.spacing().item_spacing.x;

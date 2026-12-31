@@ -72,7 +72,7 @@ pub(crate) fn opened(dir: &Path) -> bool {
 }
 
 /// Delete a room: its tokens (links stop working), playlist and position. A running
-/// server notices within a tick and closes it.
+/// server notices within a moment and closes it.
 pub fn remove(data_dir: &Path, name: &str) -> Result<(), ServerError> {
     check_name(name)?;
     let dir = room_dir(data_dir, name);

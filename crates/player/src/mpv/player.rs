@@ -11,9 +11,11 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::ipc::{IpcPath, MpvIpc, new_ipc_path, reply};
 use super::wire::MpvIncoming;
+use crate::process;
 use crate::ytdl::YtDlpSetup;
 use crate::{
-    Capabilities, MediaSource, Player, PlayerError, PlayerEvent, PlayerLauncher, PlayerResult,
+    Capabilities, MediaSource, Player, PlayerCmd, PlayerError, PlayerEvent, PlayerLauncher,
+    PlayerResult,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -133,7 +135,8 @@ pub struct MpvPlayer {
     /// Held while mpv is told to load or to stop: a stop meant for an item that failed must
     /// not end the next one.
     turn: Arc<tokio::sync::Mutex<()>>,
-    kill: Option<oneshot::Sender<()>>,
+    /// Kills mpv when dropped.
+    _kill: oneshot::Sender<()>,
     /// Temporary UTF-8 symlinks for non-UTF-8 paths of the current item.
     links: Vec<PathBuf>,
     ipc_path: IpcPath,
@@ -179,6 +182,26 @@ fn remove_links(links: &mut Vec<PathBuf>) {
     }
 }
 
+fn remove_socket(path: &IpcPath) {
+    #[cfg(unix)]
+    {
+        let IpcPath::Socket(p) = path;
+        let _ = std::fs::remove_file(p);
+    }
+    // A named pipe goes with mpv.
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Removes the socket when dropped, however far the launch has come: a killed mpv leaves it.
+struct SocketFile(IpcPath);
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        remove_socket(&self.0);
+    }
+}
+
 fn secs_to_ms(v: &Value) -> Option<u64> {
     v.as_f64().filter(|s| s.is_finite() && *s >= 0.0).map(|s| (s * 1000.0).round() as u64)
 }
@@ -213,24 +236,10 @@ impl MpvPlayer {
             super::ipc::cleanup_stale_sockets(&std::env::temp_dir());
         }
         let ipc_path = new_ipc_path();
-        let mut child = tokio::process::Command::new(&cfg.path)
-            .args(cfg.args(&ipc_path))
-            .envs(crate::proxy::exception())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    PlayerError::NotInstalled {
-                        player: "mpv",
-                        path: cfg.path.display().to_string(),
-                    }
-                } else {
-                    PlayerError::Launch(format!("{}: {e}", cfg.path.display()))
-                }
-            })?;
+        let socket = SocketFile(ipc_path.clone());
+        let mut command = process::command(&cfg.path);
+        command.args(cfg.args(&ipc_path));
+        let mut child = process::spawn(command, "mpv", &cfg.path)?;
         let connected = tokio::select! {
             connected = MpvIpc::connect(&ipc_path, CONNECT_TIMEOUT) => connected,
             // Over an argument it does not know mpv closes before there is anything to
@@ -256,31 +265,18 @@ impl MpvPlayer {
         let turn: Arc<tokio::sync::Mutex<()>> = Arc::default();
         tokio::spawn(pump(ipc.clone(), raw_events, tx.clone(), loading.clone(), turn.clone()));
 
-        let path_for_player = ipc_path.clone();
-        let (kill_tx, kill_rx) = oneshot::channel::<()>();
-        tokio::spawn(async move {
-            let code = tokio::select! {
-                status = child.wait() => status.ok().and_then(|s| s.code()),
-                _ = kill_rx => {
-                    let _ = child.kill().await;
-                    None
-                }
-            };
+        let kill = process::watch(child, move |code| {
             let _ = tx.send((None, PlayerEvent::Exited { code }));
-            #[cfg(unix)]
-            {
-                let IpcPath::Socket(p) = &ipc_path;
-                let _ = std::fs::remove_file(p);
-            }
+            drop(socket);
         });
         Ok(MpvPlayer {
             ipc,
             events,
             loading,
             turn,
-            kill: Some(kill_tx),
+            _kill: kill,
             links: Vec::new(),
-            ipc_path: path_for_player,
+            ipc_path,
             old_loadfile: false,
         })
     }
@@ -314,20 +310,50 @@ impl MpvPlayer {
     async fn cmd(&self, args: Vec<Value>) -> PlayerResult {
         self.ipc.command(args).await.map(|_| ())
     }
+
+    async fn load(&mut self, media: MediaSource, subtitles: Vec<MediaSource>) -> PlayerResult {
+        remove_links(&mut self.links);
+        let mut links = Vec::new();
+        let subs = subtitles
+            .iter()
+            .map(|s| source_arg(s, &mut links))
+            .collect::<PlayerResult<Vec<_>>>()?;
+        let src = source_arg(&media, &mut links)?;
+        self.links = links;
+        let turn = self.turn.clone();
+        let _turn = turn.lock().await;
+        {
+            let mut loading = self.loading.lock().expect("loading");
+            loading.subs = subs;
+            loading.first_entry = loading.last_entry + 1;
+            loading.failed_entry = None;
+            let interrupted = loading.adding.take();
+            loading.interrupted.extend(interrupted);
+        }
+        // mpv runs yt-dlp on every http URL; the server's own files need none, and a
+        // file the server cannot give would fail behind yt-dlp's message.
+        if matches!(media, MediaSource::Link(_)) {
+            return self.loadfile(vec![json!(src), json!("replace")]).await;
+        }
+        if !self.old_loadfile {
+            let new = vec![json!(src), json!("replace"), json!(-1), json!(NO_YTDL)];
+            match self.loadfile(new).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    tracing::debug!("loadfile with an index refused ({e}): mpv before 0.38");
+                    self.old_loadfile = true;
+                }
+            }
+        }
+        self.loadfile(vec![json!(src), json!("replace"), json!(NO_YTDL)]).await
+    }
 }
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
-        if let Some(kill) = self.kill.take() {
-            let _ = kill.send(());
-        }
         remove_links(&mut self.links);
         // A killed mpv cannot remove its own socket.
-        #[cfg(unix)]
-        {
-            let IpcPath::Socket(p) = &self.ipc_path;
-            let _ = std::fs::remove_file(p);
-        }
+        remove_socket(&self.ipc_path);
     }
 }
 
@@ -599,69 +625,25 @@ impl Player for MpvPlayer {
         Capabilities { speed: true, sub_add: true, osd: true, cache_ahead: true }
     }
 
-    async fn load(&mut self, media: MediaSource, subtitles: Vec<MediaSource>) -> PlayerResult {
-        remove_links(&mut self.links);
-        let mut links = Vec::new();
-        let subs = subtitles
-            .iter()
-            .map(|s| source_arg(s, &mut links))
-            .collect::<PlayerResult<Vec<_>>>()?;
-        let src = source_arg(&media, &mut links)?;
-        self.links = links;
-        let turn = self.turn.clone();
-        let _turn = turn.lock().await;
-        {
-            let mut loading = self.loading.lock().expect("loading");
-            loading.subs = subs;
-            loading.first_entry = loading.last_entry + 1;
-            loading.failed_entry = None;
-            let interrupted = loading.adding.take();
-            loading.interrupted.extend(interrupted);
-        }
-        // mpv runs yt-dlp on every http URL; the server's own files need none, and a
-        // file the server cannot give would fail behind yt-dlp's message.
-        if matches!(media, MediaSource::Link(_)) {
-            return self.loadfile(vec![json!(src), json!("replace")]).await;
-        }
-        if !self.old_loadfile {
-            let new = vec![json!(src), json!("replace"), json!(-1), json!(NO_YTDL)];
-            match self.loadfile(new).await {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    tracing::debug!("loadfile with an index refused ({e}): mpv before 0.38");
-                    self.old_loadfile = true;
-                }
+    async fn run(&mut self, cmd: PlayerCmd) -> PlayerResult {
+        let set = |name: &str, value: Value| vec![json!("set_property"), json!(name), value];
+        self.cmd(match cmd {
+            PlayerCmd::Load { media, subtitles } => return self.load(media, subtitles).await,
+            PlayerCmd::SetTrackLanguages(languages) => {
+                let codes = |list: &[String]| json!(crate::languages::language_codes(list));
+                self.cmd(set("alang", codes(&languages.audio))).await?;
+                set("slang", codes(&languages.subtitles))
             }
-        }
-        self.loadfile(vec![json!(src), json!("replace"), json!(NO_YTDL)]).await
-    }
-
-    async fn set_track_languages(&mut self, languages: &crate::TrackLanguages) -> PlayerResult {
-        let alang = crate::languages::language_codes(&languages.audio);
-        self.cmd(vec![json!("set_property"), json!("alang"), json!(alang)]).await?;
-        let slang = crate::languages::language_codes(&languages.subtitles);
-        self.cmd(vec![json!("set_property"), json!("slang"), json!(slang)]).await
-    }
-
-    async fn play(&mut self) -> PlayerResult {
-        self.cmd(vec![json!("set_property"), json!("pause"), json!(false)]).await
-    }
-
-    async fn pause(&mut self) -> PlayerResult {
-        self.cmd(vec![json!("set_property"), json!("pause"), json!(true)]).await
-    }
-
-    async fn seek(&mut self, position_ms: u64) -> PlayerResult {
-        let secs = position_ms as f64 / 1000.0;
-        self.cmd(vec![json!("seek"), json!(secs), json!("absolute+exact")]).await
-    }
-
-    async fn set_speed(&mut self, speed: f64) -> PlayerResult {
-        self.cmd(vec![json!("set_property"), json!("speed"), json!(speed)]).await
-    }
-
-    async fn osd(&mut self, text: &str, duration_ms: u64) -> PlayerResult {
-        self.cmd(osd_command(text, duration_ms)).await
+            PlayerCmd::Play => set("pause", json!(false)),
+            PlayerCmd::Pause => set("pause", json!(true)),
+            PlayerCmd::Seek(position_ms) => {
+                let secs = position_ms as f64 / 1000.0;
+                vec![json!("seek"), json!(secs), json!("absolute+exact")]
+            }
+            PlayerCmd::SetSpeed(speed) => set("speed", json!(speed)),
+            PlayerCmd::Osd { text, duration_ms } => osd_command(&text, duration_ms),
+        })
+        .await
     }
 
     async fn next_event(&mut self) -> Option<PlayerEvent> {

@@ -3,6 +3,7 @@
 pub mod any;
 mod languages;
 pub mod mpv;
+mod process;
 mod proxy;
 pub mod vlc;
 pub mod ytdl;
@@ -32,23 +33,8 @@ pub type PlayerResult<T = ()> = Result<T, PlayerError>;
 /// A running player instance controlled by sppy.
 pub trait Player: Send + 'static {
     fn capabilities(&self) -> Capabilities;
-    fn load(
-        &mut self,
-        media: MediaSource,
-        subtitles: Vec<MediaSource>,
-    ) -> impl Future<Output = PlayerResult> + Send;
-    /// Preferred languages for the next `load` to pick the audio and subtitle tracks
-    /// inside the file; empty lists leave the choice to the player.
-    fn set_track_languages(
-        &mut self,
-        languages: &TrackLanguages,
-    ) -> impl Future<Output = PlayerResult> + Send;
-    fn play(&mut self) -> impl Future<Output = PlayerResult> + Send;
-    fn pause(&mut self) -> impl Future<Output = PlayerResult> + Send;
-    /// Exact seek to an absolute position.
-    fn seek(&mut self, position_ms: u64) -> impl Future<Output = PlayerResult> + Send;
-    fn set_speed(&mut self, speed: f64) -> impl Future<Output = PlayerResult> + Send;
-    fn osd(&mut self, text: &str, duration_ms: u64) -> impl Future<Output = PlayerResult> + Send;
+    /// Carry out a command; done once the player has taken it.
+    fn run(&mut self, cmd: PlayerCmd) -> impl Future<Output = PlayerResult> + Send;
     /// Next raw event; `None` once the player is gone.
     fn next_event(&mut self) -> impl Future<Output = Option<PlayerEvent>> + Send;
 }

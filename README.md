@@ -481,7 +481,7 @@ sequenceDiagram
 
 - **Stream**: the player plays the file from the server.
 - **Preload**: the file is downloaded first, and the next item in advance. After repeated
-  failures sppy falls back to streaming.
+  failures, or when the disk of the cache does not answer, sppy falls back to streaming.
 - **My media folders**: a copy of the file found there, whatever its name, is played directly.
   You can also choose one by hand (*My file…* on a playlist item). If your player cannot open the
   copy, the server's file is played.

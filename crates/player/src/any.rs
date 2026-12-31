@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::mpv::{MpvConfig, MpvLauncher, MpvPlayer};
 use crate::vlc::{VlcConfig, VlcLauncher, VlcPlayer};
 use crate::ytdl::YtDlpSetup;
-use crate::{
-    Capabilities, MediaSource, Player, PlayerEvent, PlayerLauncher, PlayerResult, TrackLanguages,
-};
+use crate::{Capabilities, Player, PlayerCmd, PlayerEvent, PlayerLauncher, PlayerResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlayerKind {
@@ -68,52 +66,10 @@ impl Player for AnyPlayer {
         }
     }
 
-    async fn load(&mut self, media: MediaSource, subtitles: Vec<MediaSource>) -> PlayerResult {
+    async fn run(&mut self, cmd: PlayerCmd) -> PlayerResult {
         match self {
-            AnyPlayer::Mpv(p) => p.load(media, subtitles).await,
-            AnyPlayer::Vlc(p) => p.load(media, subtitles).await,
-        }
-    }
-
-    async fn set_track_languages(&mut self, languages: &TrackLanguages) -> PlayerResult {
-        match self {
-            AnyPlayer::Mpv(p) => p.set_track_languages(languages).await,
-            AnyPlayer::Vlc(p) => p.set_track_languages(languages).await,
-        }
-    }
-
-    async fn play(&mut self) -> PlayerResult {
-        match self {
-            AnyPlayer::Mpv(p) => p.play().await,
-            AnyPlayer::Vlc(p) => p.play().await,
-        }
-    }
-
-    async fn pause(&mut self) -> PlayerResult {
-        match self {
-            AnyPlayer::Mpv(p) => p.pause().await,
-            AnyPlayer::Vlc(p) => p.pause().await,
-        }
-    }
-
-    async fn seek(&mut self, position_ms: u64) -> PlayerResult {
-        match self {
-            AnyPlayer::Mpv(p) => p.seek(position_ms).await,
-            AnyPlayer::Vlc(p) => p.seek(position_ms).await,
-        }
-    }
-
-    async fn set_speed(&mut self, speed: f64) -> PlayerResult {
-        match self {
-            AnyPlayer::Mpv(p) => p.set_speed(speed).await,
-            AnyPlayer::Vlc(p) => p.set_speed(speed).await,
-        }
-    }
-
-    async fn osd(&mut self, text: &str, duration_ms: u64) -> PlayerResult {
-        match self {
-            AnyPlayer::Mpv(p) => p.osd(text, duration_ms).await,
-            AnyPlayer::Vlc(p) => p.osd(text, duration_ms).await,
+            AnyPlayer::Mpv(p) => p.run(cmd).await,
+            AnyPlayer::Vlc(p) => p.run(cmd).await,
         }
     }
 

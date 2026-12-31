@@ -28,9 +28,11 @@ const TICK: Duration = Duration::from_millis(250);
 /// Rooms added while the server runs are looked for at most this often: every wrong
 /// token would make the server read the rooms folder.
 const ROOMS_LOOKUP_MS: u64 = 1_000;
+/// The longest a join waits for that look.
+const ROOMS_LOOKUP_WAIT_MS: u64 = 5_000;
 
 pub use crate::outbound::Outbound;
-pub use slot::{RoomSlot, open_room};
+pub use slot::{Files, RoomSlot, open_room};
 
 /// A participant of one of the rooms on one connection: the room's index in the hub, their
 /// id there, and the connection. After a resume on another connection, the old one's last
@@ -86,6 +88,11 @@ pub enum HubInput {
         seat: Seat,
         req_id: ReqId,
         made: Result<bool, crate::ServerError>,
+        files: Option<Files>,
+    },
+    /// The rooms folder was looked at: the rooms added since.
+    RoomsFound {
+        rooms: Vec<RoomSlot>,
     },
     /// Something about the shared folders.
     Folders(folders::Event),
@@ -103,8 +110,12 @@ pub struct Hub {
     folders: SharedFolders,
     work: Work,
     self_tx: mpsc::UnboundedSender<HubInput>,
-    /// When the rooms folder was last looked at for new rooms.
+    /// When the last look for new rooms in the rooms folder ended.
     rooms_looked_up: Option<u64>,
+    /// Since when the rooms folder is being looked at.
+    looking_for_rooms: Option<u64>,
+    /// Joins with a token no room knows, until that look ends.
+    joins_waiting: Vec<HubInput>,
 }
 
 impl Hub {
@@ -129,6 +140,8 @@ impl Hub {
             work,
             self_tx,
             rooms_looked_up: None,
+            looking_for_rooms: None,
+            joins_waiting: Vec::new(),
         }
     }
 
@@ -156,6 +169,7 @@ impl Hub {
                 },
                 _ = tick.tick() => {
                     let now = self.clock.now_ms();
+                    self.refuse_late_joins(now);
                     for (i, slot) in self.slots.iter_mut().enumerate() {
                         slot.watch_files(i != MAIN);
                     }
@@ -197,6 +211,11 @@ impl Hub {
         let now = self.clock.now_ms();
         match input {
             HubInput::Join { auth, nickname, conn_id, out, reply } => {
+                if self.may_be_for_a_new_room(now, &auth) {
+                    let join = HubInput::Join { auth, nickname, conn_id, out, reply };
+                    self.joins_waiting.push(join);
+                    return;
+                }
                 match self.join(now, auth, nickname) {
                     Ok((room, Joined { participant_id, effects })) => {
                         // The client may ask for the media as soon as it has the Welcome.
@@ -302,13 +321,21 @@ impl Hub {
                 let effects = slot.room.leave(now, seat.pid);
                 slot.apply(effects);
             }
-            HubInput::LinkMade { seat, req_id, made } => {
+            HubInput::LinkMade { seat, req_id, made, files } => {
                 let slot = &mut self.slots[seat.room];
-                if let Err(e) = slot.link_made(seat, req_id, made, seat.room != MAIN) {
+                if let Err(e) = slot.link_made(seat, req_id, made, files, seat.room != MAIN) {
                     tracing::error!("cannot rotate invite token: {e}");
                     self.deny(seat, req_id, ErrorCode::InvalidRequest);
                 }
                 self.slots[seat.room].make_link(&self.self_tx);
+            }
+            HubInput::RoomsFound { rooms } => {
+                self.rooms_looked_up = Some(now);
+                self.looking_for_rooms = None;
+                self.open_rooms(rooms);
+                for join in std::mem::take(&mut self.joins_waiting) {
+                    self.handle(join);
+                }
             }
             HubInput::Folders(event) => self.on_folders(event),
             HubInput::LibraryUpdated { generation, scanned } => {
@@ -318,8 +345,7 @@ impl Hub {
         }
     }
 
-    /// The room whose link carries `auth`, and the join to it. A token no room knows may
-    /// belong to a room added since the start: the rooms are looked for once more.
+    /// The join to the room `auth` is for.
     fn join(
         &mut self,
         now: u64,
@@ -335,57 +361,95 @@ impl Hub {
             }
             return Err(ErrorCode::SessionExpired);
         }
-        let found = |slots: &[RoomSlot], auth: &Auth| {
-            slots.iter().enumerate().filter(|(_, s)| !s.closed).find_map(|(i, slot)| match auth {
-                // A link carries one token: the host token in it makes you the host.
-                Auth::Host { token } | Auth::Invite { token }
-                    if tokens::token_eq(token, &slot.tokens.host) =>
-                {
-                    Some((i, JoinRole::Host))
-                }
-                Auth::Invite { token } if slot.invites(token) => Some((i, JoinRole::Guest)),
-                _ => None,
-            })
-        };
-        let place = match found(&self.slots, &auth) {
-            Some(place) => Some(place),
-            None if self
-                .rooms_looked_up
-                .is_none_or(|t| now.saturating_sub(t) >= ROOMS_LOOKUP_MS) =>
-            {
-                self.rooms_looked_up = Some(now);
-                self.open_new_rooms();
-                found(&self.slots, &auth)
-            }
-            None => None,
-        };
-        let (i, role) = place.ok_or(ErrorCode::BadToken)?;
+        let (i, role) = self.place(&auth).ok_or(ErrorCode::BadToken)?;
         let request = JoinRequest { nickname, role, session_token: tokens::generate_token() };
         self.slots[i].room.join(now, request).map(|joined| (i, joined))
     }
 
-    /// Open the rooms added (`sppy-server room add`) since they were last looked for.
-    fn open_new_rooms(&mut self) {
-        for name in rooms::list(&self.data_dir) {
-            let id = sppy_proto::RoomId(name.clone());
-            let same = |s: &RoomSlot| s.room.state().room_id == id;
-            if self.slots.iter().any(|s| same(s) && !s.closed) {
-                continue;
+    /// The room whose link carries the token of `auth`, and as what it lets in.
+    fn place(&self, auth: &Auth) -> Option<(usize, JoinRole)> {
+        let mut open = self.slots.iter().enumerate().filter(|(_, s)| !s.closed);
+        open.find_map(|(i, slot)| match auth {
+            // A link carries one token: the host token in it makes you the host.
+            Auth::Host { token } | Auth::Invite { token }
+                if tokens::token_eq(token, &slot.tokens.host) =>
+            {
+                Some((i, JoinRole::Host))
             }
-            let dir = rooms::room_dir(&self.data_dir, &name);
-            match open_room(&dir, RoomConfig { room_id: id.clone(), ..self.room_config.clone() }) {
-                Ok(mut slot) => {
-                    // The others got it with the last scan; nobody is here to be told.
-                    let files = self.media.library.read().expect("library lock").file_infos();
-                    let _ = slot.room.set_library(self.clock.now_ms(), files);
-                    tracing::info!("room {name} opened");
-                    // A room removed and added again takes the place of the old one.
-                    match self.slots.iter().position(same) {
-                        Some(i) => self.slots[i] = slot,
-                        None => self.slots.push(slot),
-                    }
+            Auth::Invite { token } if slot.invites(token) => Some((i, JoinRole::Guest)),
+            _ => None,
+        })
+    }
+
+    /// Whether a join has to wait: a token no room knows may belong to a room added since the
+    /// start, and the rooms folder is being looked at for one.
+    fn may_be_for_a_new_room(&mut self, now: u64, auth: &Auth) -> bool {
+        if matches!(auth, Auth::Resume { .. }) || self.place(auth).is_some() {
+            return false;
+        }
+        if let Some(since) = self.looking_for_rooms {
+            return now.saturating_sub(since) < ROOMS_LOOKUP_WAIT_MS;
+        }
+        if self.rooms_looked_up.is_some_and(|t| now.saturating_sub(t) < ROOMS_LOOKUP_MS) {
+            return false;
+        }
+        self.look_for_rooms(now)
+    }
+
+    /// Look for rooms added (`sppy-server room add`) since the last time, on a thread of its
+    /// own: the disk may not answer. `RoomsFound` tells what came of it.
+    fn look_for_rooms(&mut self, now: u64) -> bool {
+        let open = self.slots.iter().filter(|s| !s.closed);
+        let open: Vec<_> = open.map(|s| s.room.state().room_id.clone()).collect();
+        let (data_dir, config) = (self.data_dir.clone(), self.room_config.clone());
+        let hub = self.self_tx.clone();
+        let started = std::thread::Builder::new().name("rooms".into()).spawn(move || {
+            let mut found = Vec::new();
+            for name in rooms::list(&data_dir) {
+                let room_id = sppy_proto::RoomId(name.clone());
+                if open.contains(&room_id) {
+                    continue;
                 }
-                Err(e) => tracing::warn!("cannot open room {name}: {e}"),
+                let dir = rooms::room_dir(&data_dir, &name);
+                match open_room(&dir, RoomConfig { room_id, ..config.clone() }) {
+                    Ok(slot) => found.push(slot),
+                    Err(e) => tracing::warn!("cannot open room {name}: {e}"),
+                }
+            }
+            let _ = hub.send(HubInput::RoomsFound { rooms: found });
+        });
+        match started {
+            Ok(_) => self.looking_for_rooms = Some(now),
+            Err(e) => tracing::warn!("cannot look for new rooms: {e}"),
+        }
+        self.looking_for_rooms.is_some()
+    }
+
+    fn open_rooms(&mut self, rooms: Vec<RoomSlot>) {
+        for mut slot in rooms {
+            let id = slot.room.state().room_id.clone();
+            // The others got it with the last scan; nobody is here to be told.
+            let files = self.media.library.read().expect("library lock").file_infos();
+            let _ = slot.room.set_library(self.clock.now_ms(), files);
+            tracing::info!("room {} opened", id.0);
+            // A room removed and added again takes the place of the old one.
+            match self.slots.iter().position(|s| s.room.state().room_id == id) {
+                Some(i) => self.slots[i] = slot,
+                None => self.slots.push(slot),
+            }
+        }
+    }
+
+    /// The disk with the rooms does not answer: nobody waits for it longer than this.
+    fn refuse_late_joins(&mut self, now: u64) {
+        let late = |since| now.saturating_sub(since) >= ROOMS_LOOKUP_WAIT_MS;
+        if self.looking_for_rooms.is_some_and(late) {
+            for join in std::mem::take(&mut self.joins_waiting) {
+                if let HubInput::Join { reply, .. } = join {
+                    let code = ErrorCode::BadToken;
+                    let _ =
+                        reply.send(Err(ServerMsg::Reject { message: reject_message(&code), code }));
+                }
             }
         }
     }
@@ -505,7 +569,7 @@ impl Hub {
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.wait_for_link();
             // Nothing of a room removed since the last tick goes into the one added after it.
-            slot.watch_files(i != MAIN);
+            slot.check_files(i != MAIN);
             // The last try: its failure is told even if earlier ones were.
             slot.save_failed = false;
             slot.save(now, i != MAIN);

@@ -326,7 +326,8 @@ impl<L: PlayerLauncher> Runner<L> {
                 let Some(server) = self.relay.as_ref().map(|r| r.upstream.clone()) else { return };
                 let back = self.give_back();
                 let fetching = tokio::spawn(async move {
-                    let list = crate::library::fetch(server).await;
+                    let late = || drop(back.send(Input::LibraryLate { epoch }));
+                    let list = crate::library::fetch(server, late).await;
                     let _ = back.send(Input::LibraryFetched { list, epoch });
                 });
                 self.library = Some(fetching.abort_handle());

@@ -645,7 +645,7 @@ async fn new_links_on_a_slow_disk_hold_up_nobody() {
     }
     assert_ne!(told[0], told[1]);
     assert_eq!(hub.slots[MAIN].invite(), told[1]);
-    assert_eq!(tokens::load(dir.path()).unwrap().unwrap().invite, told[1]);
+    assert_eq!(tokens::load_or_create(dir.path()).unwrap().0.invite, told[1]);
 }
 
 /// A hub that shares folders `a` and `b` and keeps them in the file.
@@ -743,4 +743,84 @@ async fn a_config_file_that_does_not_answer_is_told_and_the_change_made_once_it_
     assert!(stopped.is_ok(), "waits for a disk that does not answer");
     drop(answer);
     run_until(&mut hub, &mut rx, |hub| hub.folders.roots().len() == 1).await;
+}
+
+/// Whoever reads a named pipe waits for a writer: a disk that does not answer.
+#[cfg(unix)]
+fn silent_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
+}
+
+/// Lets go of the thread that waits for `silent_file`, which would outlive the test.
+#[cfg(unix)]
+fn answer(path: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Fails if nobody waits.
+    let _ = std::fs::OpenOptions::new().write(true).custom_flags(0o4000).open(path);
+}
+
+/// Run `hub` for a while on a thread of its own; whether it got through all of it.
+#[cfg(unix)]
+fn in_time(work: impl FnOnce() + Send + 'static) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        work();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(10)).is_ok()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tokens_file_that_does_not_answer_holds_up_no_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(tokens::TOKENS_FILE);
+    silent_file(&file);
+    let (mut hub, _rx) = test_hub(600_000);
+    hub.slots[MAIN].dir = dir.path().to_path_buf();
+    let looked = in_time(move || {
+        for _ in 0..3 {
+            hub.slots[MAIN].watch_files(false);
+        }
+    });
+    answer(&file);
+    assert!(looked, "the hub waits for the disk");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_room_on_a_disk_that_does_not_answer_holds_up_no_room() {
+    let data = tempfile::tempdir().unwrap();
+    rooms::add(data.path(), "movies").unwrap();
+    // `list` only looks whether the tokens file is there, so the state is what hangs.
+    let file = rooms::room_dir(data.path(), "movies").join("state.json");
+    silent_file(&file);
+    let (mut hub, _rx) = test_hub(600_000);
+    hub.data_dir = data.path().to_path_buf();
+    let (reply, mut refused) = oneshot::channel();
+    let (out, _sent) = crate::outbound::channel();
+    let auth = Auth::Invite { token: "unknown".into() };
+    let join = HubInput::Join { auth, nickname: "a".into(), conn_id: 1, out, reply };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handled = in_time(move || {
+        hub.handle(join);
+        let _ = tx.send(hub);
+    });
+    let mut hub = if handled {
+        rx.recv().unwrap()
+    } else {
+        answer(&file);
+        panic!("the hub waits for the disk");
+    };
+    assert!(refused.try_recv().is_err(), "answered before the rooms were looked at");
+    // Known ones join meanwhile, and nobody waits for ever.
+    let _known = seated(&mut hub, Auth::Invite { token: "i".into() }, 2).await;
+    hub.refuse_late_joins(hub.clock.now_ms() + ROOMS_LOOKUP_WAIT_MS);
+    answer(&file);
+    let refused = refused.try_recv();
+    assert!(
+        matches!(refused, Ok(Err(ServerMsg::Reject { code: ErrorCode::BadToken, .. }))),
+        "{refused:?}"
+    );
 }

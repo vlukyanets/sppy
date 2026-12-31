@@ -16,10 +16,11 @@ use tokio::time::Instant;
 use super::tracker::{Action, Tracker};
 use super::wire::{self, Command, MODULE_VERSION, WireError};
 use super::ytdlp;
+use crate::process;
 use crate::ytdl::YtDlpSetup;
 use crate::{
-    Capabilities, MediaSource, Player, PlayerError, PlayerEvent, PlayerLauncher, PlayerResult,
-    TrackLanguages,
+    Capabilities, MediaSource, Player, PlayerCmd, PlayerError, PlayerEvent, PlayerLauncher,
+    PlayerResult, TrackLanguages,
 };
 
 /// The Lua interface module VLC runs.
@@ -153,6 +154,9 @@ impl VlcConfig {
                 "--no-repeat",
                 "--no-random",
                 "--no-video-title-show",
+                // Someone may have set it in VLC: it jumps to the nearest key frame, seconds
+                // away from the others.
+                "--no-input-fast-seek",
                 // What a playlist lists is not opened by itself: the module decides
                 // (sppy.lua, follow_entries).
                 "--no-playlist-autostart",
@@ -165,16 +169,11 @@ impl VlcConfig {
     }
 
     fn command(&self, program: &Path, port: u16, secret: &str) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(program);
+        let mut command = process::command(program);
         command
             .args(self.args(port))
             // Not an argument: those are visible to every user of the machine.
-            .env(SECRET_VAR, secret)
-            .envs(crate::proxy::exception())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .env(SECRET_VAR, secret);
         if !crate::proxy::vlc_knows_exceptions() {
             command.env_remove("http_proxy");
         }
@@ -208,31 +207,13 @@ impl PlayerLauncher for VlcLauncher {
     }
 }
 
-#[derive(Debug)]
-enum Op {
-    Load { media: Target, subtitles: Vec<String> },
-    Languages(TrackLanguages),
-    Seek(u64),
-    Play,
-    Pause,
-    Speed(f64),
-    Osd { text: String, duration_ms: u64 },
-}
-
-#[derive(Debug, Clone)]
-enum Target {
-    /// Opened as it is.
-    Uri(String),
-    /// Resolved with yt-dlp first.
-    Link(String),
-}
-
-type Request = (Op, oneshot::Sender<PlayerResult>);
+type Request = (PlayerCmd, oneshot::Sender<PlayerResult>);
 
 pub struct VlcPlayer {
+    /// Kills VLC when dropped.
+    _kill: oneshot::Sender<()>,
     requests: mpsc::UnboundedSender<Request>,
     events: mpsc::UnboundedReceiver<PlayerEvent>,
-    kill: Option<oneshot::Sender<()>>,
 }
 
 fn source_uri(src: &MediaSource) -> String {
@@ -328,13 +309,8 @@ impl VlcPlayer {
         let port = listener.local_addr().map_err(ipc_error)?.port();
         let secret = new_secret();
         let program = resolve_program(&cfg.path);
-        let mut child = cfg.command(&program, port, &secret).spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                PlayerError::NotInstalled { player: "VLC", path: cfg.path.display().to_string() }
-            } else {
-                PlayerError::Launch(format!("{}: {e}", program.display()))
-            }
-        })?;
+        let command = cfg.command(&program, port, &secret);
+        let mut child = process::spawn(command, "VLC", &cfg.path)?;
 
         let connected = tokio::select! {
             c = tokio::time::timeout(CONNECT_TIMEOUT, accept_module(&listener, &secret)) => c,
@@ -364,32 +340,10 @@ impl VlcPlayer {
         let (requests, rx) = mpsc::unbounded_channel();
         tokio::spawn(drive(Link::new(read, write), rx, tx.clone(), cfg.ytdlp.clone()));
 
-        let (kill_tx, kill_rx) = oneshot::channel::<()>();
-        tokio::spawn(async move {
-            let code = tokio::select! {
-                status = child.wait() => status.ok().and_then(|s| s.code()),
-                _ = kill_rx => {
-                    let _ = child.kill().await;
-                    None
-                }
-            };
+        let kill = process::watch(child, move |code| {
             let _ = tx.send(PlayerEvent::Exited { code });
         });
-        Ok(VlcPlayer { requests, events, kill: Some(kill_tx) })
-    }
-
-    async fn request(&self, op: Op) -> PlayerResult {
-        let (reply, rx) = oneshot::channel();
-        self.requests.send((op, reply)).map_err(|_| PlayerError::Gone)?;
-        rx.await.map_err(|_| PlayerError::Gone)?
-    }
-}
-
-impl Drop for VlcPlayer {
-    fn drop(&mut self) {
-        if let Some(kill) = self.kill.take() {
-            let _ = kill.send(());
-        }
+        Ok(VlcPlayer { _kill: kill, requests, events })
     }
 }
 
@@ -523,8 +477,8 @@ async fn drive(
     loop {
         let actions = tokio::select! {
             req = requests.recv() => {
-                let Some((op, reply)) = req else { break };
-                let result = d.serve(op).await;
+                let Some((cmd, reply)) = req else { break };
+                let result = d.serve(cmd).await;
                 let gone = matches!(result, Err(PlayerError::Gone));
                 let _ = reply.send(result);
                 if gone {
@@ -669,19 +623,17 @@ impl Driver {
         Ok(Vec::new())
     }
 
-    async fn serve(&mut self, op: Op) -> PlayerResult {
+    async fn serve(&mut self, cmd: PlayerCmd) -> PlayerResult {
         let now = self.now_ms();
-        match op {
-            Op::Load { media, subtitles } => {
+        match cmd {
+            PlayerCmd::Load { media, subtitles } => {
+                let subtitles: Vec<String> = subtitles.iter().map(source_uri).collect();
                 for s in &subtitles {
                     Command::Sub(s.clone()).encode()?;
                 }
                 self.generation += 1;
                 match media {
-                    Target::Uri(uri) => {
-                        self.open(uri, String::new(), false, Vec::new(), subtitles).await
-                    }
-                    Target::Link(url) => {
+                    MediaSource::Link(url) => {
                         self.tracker.resolving();
                         self.item = None;
                         let (generation, tx) = (self.generation, self.resolved_tx.clone());
@@ -693,13 +645,17 @@ impl Driver {
                         // The previous item must not go on playing meanwhile.
                         self.link.send(&Command::Clear).await
                     }
+                    file => {
+                        let uri = source_uri(&file);
+                        self.open(uri, String::new(), false, Vec::new(), subtitles).await
+                    }
                 }
             }
-            Op::Languages(l) => {
+            PlayerCmd::SetTrackLanguages(l) => {
                 self.languages = l;
                 Ok(())
             }
-            Op::Seek(position_ms) => {
+            PlayerCmd::Seek(position_ms) => {
                 if self.tracker.seek_sent(position_ms, now) {
                     match &self.item {
                         Some(it) => self.link.send(&it.load).await,
@@ -709,13 +665,13 @@ impl Driver {
                     self.link.send(&Command::Seek { us: position_ms.saturating_mul(1000) }).await
                 }
             }
-            Op::Play => self.link.send(&Command::Play).await,
-            Op::Pause => self.link.send(&Command::Pause).await,
-            Op::Speed(speed) => {
+            PlayerCmd::Play => self.link.send(&Command::Play).await,
+            PlayerCmd::Pause => self.link.send(&Command::Pause).await,
+            PlayerCmd::SetSpeed(speed) => {
                 self.tracker.speed_sent(speed);
                 self.link.send(&Command::Rate { ppm: wire::speed_to_ppm(speed) }).await
             }
-            Op::Osd { text, duration_ms } => {
+            PlayerCmd::Osd { text, duration_ms } => {
                 self.link.send(&Command::Osd { us: duration_ms * OSD_US_PER_MS, text }).await
             }
         }
@@ -727,37 +683,10 @@ impl Player for VlcPlayer {
         Capabilities { speed: true, sub_add: true, osd: true, cache_ahead: false }
     }
 
-    async fn load(&mut self, media: MediaSource, subtitles: Vec<MediaSource>) -> PlayerResult {
-        let media = match &media {
-            MediaSource::Link(url) => Target::Link(url.clone()),
-            other => Target::Uri(source_uri(other)),
-        };
-        let subtitles = subtitles.iter().map(source_uri).collect();
-        self.request(Op::Load { media, subtitles }).await
-    }
-
-    async fn set_track_languages(&mut self, languages: &TrackLanguages) -> PlayerResult {
-        self.request(Op::Languages(languages.clone())).await
-    }
-
-    async fn play(&mut self) -> PlayerResult {
-        self.request(Op::Play).await
-    }
-
-    async fn pause(&mut self) -> PlayerResult {
-        self.request(Op::Pause).await
-    }
-
-    async fn seek(&mut self, position_ms: u64) -> PlayerResult {
-        self.request(Op::Seek(position_ms)).await
-    }
-
-    async fn set_speed(&mut self, speed: f64) -> PlayerResult {
-        self.request(Op::Speed(speed)).await
-    }
-
-    async fn osd(&mut self, text: &str, duration_ms: u64) -> PlayerResult {
-        self.request(Op::Osd { text: text.to_owned(), duration_ms }).await
+    async fn run(&mut self, cmd: PlayerCmd) -> PlayerResult {
+        let (reply, rx) = oneshot::channel();
+        self.requests.send((cmd, reply)).map_err(|_| PlayerError::Gone)?;
+        rx.await.map_err(|_| PlayerError::Gone)?
     }
 
     async fn next_event(&mut self) -> Option<PlayerEvent> {
@@ -938,8 +867,8 @@ mod tests {
             }
         });
         let (reply, done) = oneshot::channel();
-        let media = Target::Link("https://x.example/p".into());
-        requests.send((Op::Load { media, subtitles: vec![] }, reply)).unwrap();
+        let media = MediaSource::Link("https://x.example/p".into());
+        requests.send((PlayerCmd::Load { media, subtitles: vec![] }, reply)).unwrap();
         done.await.unwrap().unwrap();
         let said = tokio::time::timeout(Duration::from_secs(10), events.recv()).await;
         let said = said.expect("nothing was said of it");

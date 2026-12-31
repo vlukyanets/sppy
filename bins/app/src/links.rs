@@ -64,10 +64,24 @@ fn quote_exec_arg(arg: &str) -> String {
     out.replace('\\', "\\\\")
 }
 
+/// Whether the desktop entry `entry` runs what `wanted` does: after the app was moved it
+/// names a program that is no longer there.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn runs_the_same(entry: &str, wanted: &str) -> bool {
+    let exec = |text: &str| text.lines().find(|l| l.starts_with("Exec=")).map(str::to_owned);
+    exec(entry).is_some() && exec(entry) == exec(wanted)
+}
+
+/// The command Windows runs for a clicked link.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn open_command(exe: &Path) -> String {
+    format!("\"{}\" \"%1\"", exe.display())
+}
+
 /// `reg.exe` arguments that make Windows open the links with `exe` (per user, no admin).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn reg_add_commands(exe: &Path) -> Vec<Vec<String>> {
-    let open = format!("\"{}\" \"%1\"", exe.display());
+    let open = open_command(exe);
     let key = format!(r"HKCU\Software\Classes\{SCHEME}");
     [
         vec!["add".into(), key.clone(), "/ve".into(), "/d".into(), format!("URL:{SCHEME} link")],
@@ -115,7 +129,7 @@ mod os {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use super::{DESKTOP_FILE, SCHEME, desktop_entry};
+    use super::{DESKTOP_FILE, SCHEME, desktop_entry, runs_the_same};
 
     fn applications_dir() -> Option<PathBuf> {
         let data = std::env::var_os("XDG_DATA_HOME")
@@ -140,16 +154,24 @@ mod os {
     }
 
     pub fn is_registered() -> Option<bool> {
-        let installed = applications_dir()?.join(DESKTOP_FILE).is_file();
+        let (exe, home) = this_program().ok()?;
+        let entry = std::fs::read_to_string(applications_dir()?.join(DESKTOP_FILE));
+        let installed =
+            entry.is_ok_and(|e| runs_the_same(&e, &desktop_entry(&exe, home.as_deref())));
         let handler =
             xdg_mime(&["query", "default", &format!("x-scheme-handler/{SCHEME}")]).ok()?;
         let ours = handler == DESKTOP_FILE;
         Some(installed && ours)
     }
 
-    pub fn register() -> Result<(), String> {
+    /// What a link starts: this program, with its `SPPY_HOME` if it has one.
+    fn this_program() -> Result<(PathBuf, Option<PathBuf>), String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
-        let home = std::env::var_os("SPPY_HOME").map(PathBuf::from);
+        Ok((exe, std::env::var_os("SPPY_HOME").map(PathBuf::from)))
+    }
+
+    pub fn register() -> Result<(), String> {
+        let (exe, home) = this_program()?;
         let dir = applications_dir().ok_or("cannot find ~/.local/share/applications")?;
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -175,12 +197,15 @@ mod os {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    use super::{SCHEME, reg_add_commands, reg_delete_commands};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+
+    use super::{SCHEME, open_command, reg_add_commands, reg_delete_commands};
 
     /// No console window flashing up for `reg.exe`.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    fn reg(args: &[String]) -> Result<String, String> {
+    fn reg(args: &[String]) -> Result<(), String> {
         let out = Command::new("reg")
             .args(args)
             .creation_flags(CREATE_NO_WINDOW)
@@ -189,14 +214,40 @@ mod os {
         if !out.status.success() {
             return Err(format!("reg failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(())
     }
 
     pub fn is_registered() -> Option<bool> {
-        let exe = std::env::current_exe().ok()?.display().to_string();
-        let key = format!(r"HKCU\Software\Classes\{SCHEME}\shell\open\command");
-        let found = reg(&["query".into(), key, "/ve".into()]).ok();
-        Some(found.is_some_and(|out| out.contains(&exe)))
+        let exe = std::env::current_exe().ok()?;
+        let key = format!(r"Software\Classes\{SCHEME}\shell\open\command");
+        Some(default_value(&key).is_some_and(|c| c.eq_ignore_ascii_case(&open_command(&exe))))
+    }
+
+    /// The default value of `key` of this user, a text. Not from what `reg.exe` prints: that
+    /// is in the console's code page, which has no letters for some names.
+    fn default_value(key: &str) -> Option<String> {
+        let key: Vec<u16> = key.encode_utf16().chain([0]).collect();
+        // Longer than the longest path, with quotes and the link's place.
+        let mut text = vec![0u16; 33_000];
+        let mut bytes = (text.len() * 2) as u32;
+        // SAFETY: `key` ends with a zero, `text` has room for `bytes` bytes, and all of them
+        // live until the call returns; a null name asks for the default value.
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if result != ERROR_SUCCESS {
+            return None;
+        }
+        let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
+        Some(String::from_utf16_lossy(&text[..end]))
     }
 
     pub fn register() -> Result<(), String> {
@@ -268,6 +319,17 @@ mod tests {
         assert!(e.starts_with("[Desktop Entry]\n"));
         let e = desktop_entry(Path::new("/x/sppy"), Some(Path::new("/tmp/test home")));
         assert!(e.contains("Exec=\"env\" \"SPPY_HOME=/tmp/test home\" \"/x/sppy\" %u"), "{e}");
+    }
+
+    /// Another copy of the app, or this one before it was moved, does not count.
+    #[test]
+    fn an_entry_for_another_place_does_not_open_the_links_here() {
+        let here = desktop_entry(Path::new("/opt/sppy/sppy"), None);
+        assert!(runs_the_same(&here, &here));
+        assert!(!runs_the_same(&desktop_entry(Path::new("/old/sppy"), None), &here));
+        let test = desktop_entry(Path::new("/opt/sppy/sppy"), Some(Path::new("/tmp/test")));
+        assert!(!runs_the_same(&test, &here));
+        assert!(!runs_the_same("", ""));
     }
 
     #[test]

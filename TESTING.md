@@ -116,6 +116,9 @@ Run each instance with its own home so they do not share config and cache:
    (Participants shows `local`). Copy another file there, press **Rescan** → it is found.
    *My file…* on another item, choosing a file that is no video → the server's file plays.
    A (the host) has no Stream/Preload switch: library files play from disk (`local`).
+   While A's server runs, A joins a room on another server → the chat says that A's own
+   server still runs, and the Stream/Preload switch is there. Joined with that server's host
+   link, Settings has *Server folders*.
 12. Long stall: throttle B (e.g. `--cache-secs=1` in extra args plus a slow link, or
     `tc qdisc add dev lo root netem rate 1mbit`) → after 10 s everyone waits for B and
     resumes once B has buffered.
@@ -145,6 +148,8 @@ Run each instance with its own home so they do not share config and cache:
     **Unregister this app for sppys:// links** → clicking links no longer opens sppy.
     (Linux: `xdg-mime query default x-scheme-handler/sppys` prints `sppy-link.desktop` while
     registered.)
+    Register, quit, move the program's folder and start it from there → the card says that
+    links do not open this app.
 19. Look: rows light up under the pointer, the current item has an accent bar, row actions
     (My file…, ▲▼, ✕) appear on hover; transport buttons sit on one line; no squares
     instead of icons anywhere; Settings opens centred with cards. Linux: the same under

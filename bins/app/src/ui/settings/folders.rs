@@ -222,4 +222,27 @@ mod tests {
             assert_eq!(share.accesskit_node().is_disabled(), off);
         }
     }
+
+    /// The list of files sends its host here for them.
+    #[test]
+    fn a_friends_server_has_its_folders_also_while_the_own_one_runs() {
+        use sppy_client_core::api::UiCommand;
+        let mut app = crate::testing::app(crate::testing::config());
+        app.harness.set_size(egui::vec2(980.0, 2000.0));
+        app.become_host();
+        app.wait_for("the host to join", |c| {
+            matches!(c, UiCommand::BecomeHostConnect { .. }).then_some(())
+        });
+        app.harness.state_mut().ui.settings_open = true;
+        let folders =
+            ServerFolders { folders: vec![], editable: true, adding: FolderAdding::Anywhere };
+        let room = crate::testing::in_room(1, "bob");
+        let snap = Snapshot { is_host: true, server_folders: Some(folders), ..room };
+        app.show(snap.clone());
+        assert!(app.harness.query_by_label("Server folders").is_none(), "they are my own above");
+        app.harness.state_mut().ui.address = "sppys://friend.example/x".into();
+        app.harness.state_mut().connect();
+        app.show(snap);
+        assert!(app.harness.query_by_label("Server folders").is_some());
+    }
 }

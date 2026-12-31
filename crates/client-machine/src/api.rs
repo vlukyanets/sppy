@@ -185,6 +185,15 @@ pub struct LocalStatus {
     pub indexed_files: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryProblem {
+    /// It does not come; it is still asked for.
+    Late,
+    /// The host shares more files than a list may hold.
+    TooLarge,
+    Unreadable,
+}
+
 /// Everything the UI needs to draw.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -198,6 +207,8 @@ pub struct Snapshot {
     pub playback: Option<PlaybackState>,
     pub progress: HashMap<ParticipantId, ProgressEntry>,
     pub library: Option<Arc<Vec<LibraryNode>>>,
+    /// Why there is no library, or not the one the server has now.
+    pub library_problem: Option<LibraryProblem>,
     pub invite_token: Option<String>,
     /// Host only: the folders the server shares.
     pub server_folders: Option<ServerFolders>,

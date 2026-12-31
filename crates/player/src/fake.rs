@@ -7,7 +7,8 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::{
-    Capabilities, MediaSource, Player, PlayerError, PlayerEvent, PlayerLauncher, PlayerResult,
+    Capabilities, MediaSource, Player, PlayerCmd, PlayerError, PlayerEvent, PlayerLauncher,
+    PlayerResult,
 };
 
 #[derive(Debug, Clone)]
@@ -262,36 +263,23 @@ impl Player for FakePlayer {
         }
     }
 
-    async fn load(&mut self, media: MediaSource, subtitles: Vec<MediaSource>) -> PlayerResult {
-        self.command(FakeCmd::Load(media)).await?;
-        for sub in subtitles {
-            self.command(FakeCmd::SubAdd(sub)).await?;
-        }
-        Ok(())
-    }
-
-    async fn set_track_languages(&mut self, languages: &crate::TrackLanguages) -> PlayerResult {
-        self.command(FakeCmd::TrackLanguages(languages.clone())).await
-    }
-
-    async fn play(&mut self) -> PlayerResult {
-        self.command(FakeCmd::Play).await
-    }
-
-    async fn pause(&mut self) -> PlayerResult {
-        self.command(FakeCmd::Pause).await
-    }
-
-    async fn seek(&mut self, position_ms: u64) -> PlayerResult {
-        self.command(FakeCmd::Seek(position_ms)).await
-    }
-
-    async fn set_speed(&mut self, speed: f64) -> PlayerResult {
-        self.command(FakeCmd::SetSpeed(speed)).await
-    }
-
-    async fn osd(&mut self, text: &str, _duration_ms: u64) -> PlayerResult {
-        self.command(FakeCmd::Osd(text.to_owned())).await
+    async fn run(&mut self, cmd: PlayerCmd) -> PlayerResult {
+        let cmd = match cmd {
+            PlayerCmd::Load { media, subtitles } => {
+                self.command(FakeCmd::Load(media)).await?;
+                for sub in subtitles {
+                    self.command(FakeCmd::SubAdd(sub)).await?;
+                }
+                return Ok(());
+            }
+            PlayerCmd::SetTrackLanguages(languages) => FakeCmd::TrackLanguages(languages),
+            PlayerCmd::Play => FakeCmd::Play,
+            PlayerCmd::Pause => FakeCmd::Pause,
+            PlayerCmd::Seek(position_ms) => FakeCmd::Seek(position_ms),
+            PlayerCmd::SetSpeed(speed) => FakeCmd::SetSpeed(speed),
+            PlayerCmd::Osd { text, .. } => FakeCmd::Osd(text),
+        };
+        self.command(cmd).await
     }
 
     async fn next_event(&mut self) -> Option<PlayerEvent> {

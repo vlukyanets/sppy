@@ -1,7 +1,7 @@
 //! The server's media library: search, tree, add a file or a whole folder.
 
 use egui::collapsing_header::CollapsingState;
-use sppy_client_core::api::{Snapshot, UiCommand};
+use sppy_client_core::api::{LibraryProblem, Snapshot, UiCommand};
 use sppy_proto::{LibraryNode, Source};
 
 use super::theme;
@@ -165,11 +165,23 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         }
     });
     let Some(roots) = &snap.library else {
-        ui.weak("Loading…");
+        ui.weak(match snap.library_problem {
+            None => "Loading…",
+            Some(LibraryProblem::Late) => {
+                "The list of files does not come from the server. Still trying…"
+            }
+            Some(LibraryProblem::TooLarge) if snap.is_host => {
+                "The shared folders hold too many files to show. Share fewer folders."
+            }
+            Some(LibraryProblem::TooLarge) => {
+                "The host shares too many files to show. Ask them to share fewer folders."
+            }
+            Some(LibraryProblem::Unreadable) => "The server's list of files cannot be read.",
+        });
         return;
     };
     if roots.is_empty() {
-        if snap.is_host && app.host().is_some() {
+        if snap.is_host && app.in_own_room() {
             ui.weak("Nothing shared yet: add a folder in Settings → My media folders, then Save.");
         } else if snap.is_host {
             ui.weak("Nothing shared yet: add a folder in Settings → Server folders.");
@@ -236,6 +248,22 @@ mod tests {
         app.show(Snapshot { library: Some(Arc::new(roots)), ..testing::in_room(1, "bob") });
         app.sent();
         app
+    }
+
+    /// Not "Loading…" for ever, nor that nothing is shared.
+    #[test]
+    fn a_list_that_does_not_come_says_why() {
+        let mut app = testing::app(testing::config());
+        app.harness.state_mut().ui.tab = Tab::Library;
+        for (problem, text) in [
+            (None, "Loading…"),
+            (Some(LibraryProblem::Late), "Still trying"),
+            (Some(LibraryProblem::TooLarge), "too many files"),
+            (Some(LibraryProblem::Unreadable), "cannot be read"),
+        ] {
+            app.show(Snapshot { library_problem: problem, ..testing::in_room(1, "bob") });
+            assert!(app.harness.query_by_label_contains(text).is_some(), "{text}");
+        }
     }
 
     fn added(ids: &[&str]) -> UiCommand {

@@ -257,9 +257,18 @@ impl SppyApp {
         let address = self.ui.address.trim().to_owned();
         self.joining(sppy_common::link::parse_address(&address).ok());
         self.to_remember = Some(address.clone());
+        self.tell_of_own_server();
         self.save_nickname();
         let nickname = self.ui.nickname.trim().to_owned();
         self.send(UiCommand::Connect { address, nickname });
+    }
+
+    /// Say that the own server runs, if its user is on another: nothing there shows it.
+    fn tell_of_own_server(&mut self) {
+        if self.host().is_some() && self.joined.is_some() {
+            let text = "Your own server still runs. To stop it, disconnect from this room first.";
+            self.push_log(LogKind::Notice, text.into());
+        }
     }
 
     /// Another try to join a room, at `server` or (`None`) the one running here. What went
@@ -347,15 +356,16 @@ impl SppyApp {
         self.ui.last_error = None;
         self.save_nickname();
         let (cfg, dir) = (self.config.host.clone(), self.paths.host_data_dir.clone());
+        let media = cfg.media.clone();
         let (stopped, before_stopped) = tokio::sync::oneshot::channel();
         let job = Job::start(self.rt.handle(), ctx, async move {
             if let Some(before) = before {
-                let _ = before.await;
+                crate::host::stopped(before).await?;
             }
             drop(stopped);
-            crate::host::become_host(cfg, dir).await.map_err(|e| e.to_string())
+            crate::host::become_host(cfg, dir).await.map_err(|e| e.to_string().into())
         });
-        self.hosting = Hosting::Starting { job, join: true, before: before_stopped };
+        self.hosting = Hosting::Starting { job, join: true, media, before: before_stopped };
     }
 
     /// A clicked invite link reached this window: put it into the join form, never join
@@ -429,21 +439,26 @@ impl SppyApp {
     }
 
     fn poll_host(&mut self) {
-        let Hosting::Starting { job, join, .. } = &self.hosting else { return };
+        let Hosting::Starting { job, join, media, .. } = &self.hosting else { return };
         let Some(ended) = job.poll() else { return };
         let join = *join;
-        match ended.unwrap_or_else(|_| Err("it stopped at once".to_owned())) {
+        match ended.unwrap_or_else(|_| Err("it stopped at once".to_owned().into())) {
             Ok(host) => {
+                if *media != self.config.host.media {
+                    host.set_media_folders(self.config.host.media.clone());
+                }
                 self.hosting = Hosting::Running(host);
                 if join {
                     self.joined = None;
                     self.to_remember = None;
                     self.join_own_room();
+                } else {
+                    self.tell_of_own_server();
                 }
             }
             Err(e) => {
-                self.hosting = Hosting::Off;
-                self.push_log(LogKind::Error, format!("Cannot start the server: {e}"));
+                self.hosting = e.before.map_or(Hosting::Off, Hosting::Stopping);
+                self.push_log(LogKind::Error, format!("Cannot start the server: {}", e.why));
             }
         }
     }
@@ -694,6 +709,8 @@ mod tests {
         end.expect("it waits for the disk");
     }
 
+    use egui_kittest::kittest::Queryable;
+
     use crate::testing;
 
     fn hosts(c: &UiCommand) -> Option<()> {
@@ -724,7 +741,7 @@ mod tests {
         let state = app.harness.state_mut();
         let job = Job::start(state.rt.handle(), &ctx, std::future::pending());
         let (_, before) = tokio::sync::oneshot::channel();
-        state.hosting = Hosting::Starting { job, join: true, before };
+        state.hosting = Hosting::Starting { job, join: true, media: Vec::new(), before };
         let closed = Instant::now();
         state.shut_down();
         assert!(closed.elapsed() < Duration::from_secs(2), "{:?}", closed.elapsed());
@@ -741,6 +758,46 @@ mod tests {
         assert!(saved(&app));
     }
 
+    /// They would be shared only from the next Save on.
+    #[test]
+    fn folders_saved_while_the_server_starts_are_shared() {
+        let films = tempfile::tempdir().unwrap();
+        std::fs::write(films.path().join("Heat.mkv"), "x").unwrap();
+        let mut app = testing::app(testing::config());
+        app.become_host();
+        let root = sppy_common::config::MediaRoot {
+            name: "Films".into(),
+            path: films.path().to_path_buf(),
+        };
+        app.harness.state_mut().config.host.media = vec![root];
+        app.wait_for("the host to join", hosts);
+        // Written once a scan has read the files of a shared folder.
+        let read = app.harness.state().paths.host_data_dir.join("library-cache.json");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&read).is_ok_and(|text| text.contains("Heat.mkv")) {
+            assert!(Instant::now() < deadline, "the folder is not shared");
+            app.harness.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// With the own server running, a friend's room is like any other: files come from there.
+    #[test]
+    fn in_a_friends_room_the_own_server_changes_nothing_but_is_told_of() {
+        let mut app = testing::app(testing::config());
+        app.become_host();
+        app.wait_for("the host to join", hosts);
+        app.show(testing::in_room(1, "bob"));
+        assert!(app.harness.query_by_label("Preload").is_none(), "my files are on my disk");
+        app.harness.state_mut().ui.address = "sppys://friend.example/x".into();
+        app.harness.state_mut().connect();
+        app.show(testing::in_room(1, "bob"));
+        assert!(app.harness.query_by_label("Preload").is_some());
+        // In the log and in the status line.
+        app.harness.run();
+        assert!(app.harness.query_all_by_label_contains("Your own server still runs").count() > 0);
+    }
+
     /// Whoever joins a friend meanwhile stays there; the server runs on, as after leaving
     /// its room.
     #[test]
@@ -751,6 +808,9 @@ mod tests {
             app.harness.state_mut().ui.address = address.into();
             app.harness.state_mut().connect();
             app.wait_for_label("Back to my room");
+            app.harness.run();
+            let told = app.harness.query_all_by_label_contains("Your own server still runs");
+            assert_eq!(told.count() > 0, address != "no address", "{address}");
             let sent = app.sent();
             assert!(sent.iter().any(|c| matches!(c, UiCommand::Connect { .. })), "{sent:?}");
             assert_eq!(sent.iter().find_map(hosts), None, "{sent:?}");

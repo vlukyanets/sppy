@@ -28,7 +28,8 @@ tracing-appender.workspace = true
 # DirectX 12 there.
 [target.'cfg(windows)'.dependencies]
 eframe = { workspace = true, features = ["wgpu"] }
-# Print --version and --help into the console sppy was started from.
+# Print --version and --help into the console sppy was started from; see who opens the
+# invite links.
 windows-sys.workspace = true
 # The updater hands PowerShell its script as -EncodedCommand.
 base64.workspace = true

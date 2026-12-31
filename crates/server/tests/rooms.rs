@@ -221,7 +221,7 @@ async fn a_room_removed_while_the_server_runs_closes_at_once() {
 
 /// Ann is in the room `movies`, with a link in its playlist.
 async fn ann_in_movies(dir: &std::path::Path, addr: std::net::SocketAddr) -> TestClient {
-    let movies = sppy_server::tokens::load(&rooms::room_dir(dir, "movies")).unwrap().unwrap();
+    let movies = sppy_server::tokens::load_or_create(&rooms::room_dir(dir, "movies")).unwrap().0;
     let (mut c, _) = TestClient::join(addr, invite(&movies), "ann").await;
     let sources = vec![Source::Url { url: "https://example.org/old".into() }];
     let req = c.req();
@@ -307,7 +307,7 @@ async fn state_until_library(c: &mut TestClient) -> Vec<&'static str> {
 async fn every_join_brings_its_state_in_a_fixed_order() {
     let (dir, media) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let server = start_server(dir.path(), with_a_movie(media.path())).await;
-    let tokens = sppy_server::tokens::load(dir.path()).unwrap().expect("tokens");
+    let tokens = sppy_server::tokens::load_or_create(dir.path()).unwrap().0;
     let (mut c, _) = TestClient::join(server.local_addr, host(&tokens), "host").await;
     assert_eq!(state_until_library(&mut c).await, ["InviteToken", "MediaFolders", "Library"]);
     let guest = Auth::Invite { token: server.invite_token() };
