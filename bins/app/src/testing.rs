@@ -130,6 +130,21 @@ impl TestApp {
         std::iter::from_fn(|| self.ends.commands.try_recv().ok()).collect()
     }
 
+    /// Turn the wheel over `at`, and wait until all has come to rest.
+    pub fn scroll(&mut self, at: egui::Pos2, by: f32) {
+        self.harness.hover_at(at);
+        self.harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for _ in 0..60 {
+            self.harness.step();
+        }
+    }
+
     /// Run frames until `label` is on screen (work in the background may need a moment).
     pub fn wait_for_label(&mut self, label: &str) {
         use egui_kittest::kittest::Queryable;

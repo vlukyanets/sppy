@@ -39,6 +39,7 @@ pub struct UiState {
     /// Show notices (pauses, joins, …) in the chat panel.
     pub show_events: bool,
     pub library_query: String,
+    pub library_search: crate::search::Search,
     pub last_error: Option<String>,
     pub url: String,
     pub chat: String,
@@ -196,6 +197,7 @@ impl SppyApp {
             tab: Tab::Playlist,
             show_events: true,
             library_query: String::new(),
+            library_search: Default::default(),
             last_error: None,
             url: String::new(),
             chat: String::new(),

@@ -137,6 +137,50 @@ pub fn row<R>(
     inner.inner
 }
 
+/// The height of a [`row`] with one line in it.
+pub fn row_height(ui: &egui::Ui) -> f32 {
+    ui.spacing().interact_size.y + 10.0
+}
+
+/// A list of `count` rows, as high as `height` says, that may be long: only those in view are
+/// drawn with `add`, and `also`, wherever it is. The place of each row, seen or not.
+pub fn rows(
+    ui: &mut egui::Ui,
+    count: usize,
+    height: impl Fn(usize) -> f32,
+    also: Option<usize>,
+    mut add: impl FnMut(&mut egui::Ui, usize),
+) -> Vec<egui::Rect> {
+    let gap = ui.spacing().item_spacing.y;
+    let (min, width) = (ui.cursor().min, ui.available_width());
+    let mut y = min.y;
+    let places: Vec<egui::Rect> = (0..count)
+        .map(|i| {
+            let place = egui::Rect::from_min_size(egui::pos2(min.x, y), vec2(width, height(i)));
+            y = place.bottom() + gap;
+            place
+        })
+        .collect();
+    let Some(last) = places.last() else { return places };
+    ui.allocate_space(vec2(width, last.bottom() - min.y));
+    let view = ui.clip_rect().y_range();
+    let first = places.partition_point(|r| r.bottom() < view.min);
+    let end = places.partition_point(|r| r.top() <= view.max).max(first);
+    let also = also.filter(|i| *i < count && !(first..end).contains(i));
+    let (before, after) = (also.filter(|i| *i < first), also.filter(|i| *i >= end));
+    // egui numbers what is drawn: those out of view are counted too, or the rows and all below
+    // the list would become others with each scroll, and lose the keyboard and the selection.
+    let mut next = 0;
+    for i in before.into_iter().chain(first..end).chain(after) {
+        ui.skip_ahead_auto_ids(i - next);
+        next = i + 1;
+        let place = egui::UiBuilder::new().id_salt(("row", i)).max_rect(places[i]);
+        add(&mut ui.new_child(place), i);
+    }
+    ui.skip_ahead_auto_ids(count - next);
+    places
+}
+
 /// A frameless icon button for row actions.
 pub fn icon(ui: &mut egui::Ui, glyph: &str, hint: &str) -> bool {
     ui.add(egui::Button::new(egui::RichText::new(glyph).color(MUTED)).frame(false))
