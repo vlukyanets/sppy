@@ -153,6 +153,9 @@ impl VlcConfig {
                 "--no-repeat",
                 "--no-random",
                 "--no-video-title-show",
+                // Someone may have set it in VLC: it jumps to the nearest key frame, seconds
+                // away from the others.
+                "--no-input-fast-seek",
                 // What a playlist lists is not opened by itself: the module decides
                 // (sppy.lua, follow_entries).
                 "--no-playlist-autostart",
