@@ -91,7 +91,8 @@ Run each instance with its own home so they do not share config and cache:
    back, **Try again** → it plays, and the note is gone.
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
    …"; B sees it too. A clicks it → both players return there, and A is offered no undo
-   of the undo (B is: "A jumped to …"). After 30 s, or on another item, the line is gone.
+   of the undo (B is: "A jumped to …"). After 30 s, on another item, or once
+   this one starts again, the line is gone.
    Then A drags the speed at the right of *Now playing* to **1.5×** → once it is let go, both
    players play faster and stay in sync, and B sees the speed too. The same at the ends,
    **0.25×** and **4×**. A click on the number → **1×** again. While the position is dragged,
