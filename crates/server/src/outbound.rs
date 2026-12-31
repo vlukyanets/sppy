@@ -3,6 +3,8 @@
 //! and in bytes, so a participant who does not read is let go before the server keeps
 //! megabytes for it. A playlist goes whole to everyone with each change: only the newest one
 //! waits, or whoever changes a large one again and again could have everyone else let go.
+//! So does the library, which is not counted: everyone's copy is the same buffer, and that
+//! of a large collection alone takes more than all else may.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,7 +24,14 @@ pub const MAX_BYTES: usize = 16 << 20;
 pub struct Encoded {
     text: Utf8Bytes,
     closing: bool,
-    playlist: bool,
+    whole: Option<Whole>,
+}
+
+/// What is always sent as a whole, so that only the newest is of use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whole {
+    Playlist,
+    Library,
 }
 
 impl Encoded {
@@ -30,12 +39,21 @@ impl Encoded {
         Encoded {
             text: encode(msg).into(),
             closing: matches!(msg, ServerMsg::Closing { .. }),
-            playlist: matches!(msg, ServerMsg::Playlist { .. }),
+            whole: match msg {
+                ServerMsg::Playlist { .. } => Some(Whole::Playlist),
+                ServerMsg::Library { .. } => Some(Whole::Library),
+                _ => None,
+            },
         }
     }
 
     pub fn text(&self) -> &Utf8Bytes {
         &self.text
+    }
+
+    /// The bytes that count as waiting.
+    fn counted(&self) -> usize {
+        if self.whole == Some(Whole::Library) { 0 } else { self.text.len() }
     }
 
     /// The connection ends after this one.
@@ -51,23 +69,23 @@ pub struct Overflow;
 #[derive(Debug)]
 enum Waiting {
     Message(Encoded),
-    /// The place of [`Shared::playlist`] in the queue.
-    Playlist,
+    /// The place in the queue of the one in [`Shared::newest`].
+    Whole(Whole),
 }
 
 #[derive(Debug, Default)]
 struct Shared {
     /// Bytes waiting.
     queued: AtomicUsize,
-    /// The newest playlist, while one waits.
-    playlist: Mutex<Option<Encoded>>,
+    /// The newest playlist and the newest library, while they wait.
+    newest: Mutex<[Option<Encoded>; 2]>,
 }
 
 impl Shared {
     /// Make room for `len` more bytes.
     fn take(&self, len: usize, max_bytes: usize) -> Result<(), Overflow> {
         let before = self.queued.fetch_add(len, Ordering::SeqCst);
-        if before > 0 && before + len > max_bytes {
+        if len > 0 && before > 0 && before + len > max_bytes {
             self.give_back(len);
             return Err(Overflow);
         }
@@ -78,10 +96,10 @@ impl Shared {
         self.queued.fetch_sub(len, Ordering::SeqCst);
     }
 
-    fn take_playlist(&self) -> Option<Encoded> {
-        let playlist = self.playlist.lock().expect("playlist lock").take()?;
-        self.give_back(playlist.text.len());
-        Some(playlist)
+    fn take_newest(&self, whole: Whole) -> Option<Encoded> {
+        let newest = self.newest.lock().expect("newest lock")[whole as usize].take()?;
+        self.give_back(newest.counted());
+        Some(newest)
     }
 }
 
@@ -112,21 +130,22 @@ pub fn with_limits(max_messages: usize, max_bytes: usize) -> (Outbound, Inbound)
 
 impl Outbound {
     /// Queue `msg`; a connection already gone takes it silently. One message larger than
-    /// the byte limit still goes into an empty queue. A playlist takes the place of the one
-    /// still waiting, so it may come before messages older than it.
+    /// the byte limit still goes into an empty queue. A playlist or a library takes the place
+    /// of the one still waiting, so it may come before messages older than it.
     pub fn try_send(&self, msg: Encoded) -> Result<(), Overflow> {
-        let len = msg.text.len();
-        if !msg.playlist {
+        let len = msg.counted();
+        let Some(whole) = msg.whole else {
             self.shared.take(len, self.max_bytes)?;
             return self.queue(Waiting::Message(msg), len).map(drop);
-        }
-        let mut waiting = self.shared.playlist.lock().expect("playlist lock");
+        };
+        let mut newest = self.shared.newest.lock().expect("newest lock");
+        let waiting = &mut newest[whole as usize];
         let before = waiting.take();
         if let Some(before) = &before {
-            self.shared.give_back(before.text.len());
+            self.shared.give_back(before.counted());
         }
         self.shared.take(len, self.max_bytes)?;
-        if before.is_some() || self.queue(Waiting::Playlist, len)? {
+        if before.is_some() || self.queue(Waiting::Whole(whole), len)? {
             *waiting = Some(msg);
         }
         Ok(())
@@ -152,12 +171,12 @@ impl Inbound {
         loop {
             match self.rx.recv().await? {
                 Waiting::Message(msg) => {
-                    self.shared.give_back(msg.text.len());
+                    self.shared.give_back(msg.counted());
                     return Some(msg);
                 }
-                Waiting::Playlist => {
-                    if let Some(playlist) = self.shared.take_playlist() {
-                        return Some(playlist);
+                Waiting::Whole(whole) => {
+                    if let Some(newest) = self.shared.take_newest(whole) {
+                        return Some(newest);
                     }
                 }
             }
@@ -231,6 +250,28 @@ mod tests {
         // One that was read is not taken back.
         assert_eq!(out.try_send_msg(&playlist("f")), Ok(()));
         assert_eq!(inbound.recv().await.unwrap().text(), Encoded::new(&playlist("f")).text());
+    }
+
+    /// The library of a large collection is larger than all else that may wait: it must not
+    /// have those let go who are just being sent it.
+    #[tokio::test]
+    async fn a_library_leaves_the_room_there_is_to_the_others() {
+        let library = |name: &str| {
+            let name = name.repeat(5000);
+            let roots = vec![sppy_proto::LibraryNode::Dir { name, children: vec![] }];
+            Encoded::new(&ServerMsg::Library { roots })
+        };
+        let (out, mut inbound) = with_limits(3, 1000);
+        assert_eq!(out.try_send(chat(400)), Ok(()));
+        for name in ["a", "b", "c"] {
+            assert_eq!(out.try_send(library(name)), Ok(()), "{name}");
+        }
+        assert_eq!(out.try_send(chat(300)), Ok(()));
+        assert_eq!(out.try_send(chat(400)), Err(Overflow), "the others are still counted");
+        assert_eq!(inbound.recv().await.unwrap().text(), chat(400).text());
+        assert_eq!(inbound.recv().await.unwrap().text(), library("c").text(), "only the newest");
+        assert_eq!(inbound.recv().await.unwrap().text(), chat(300).text());
+        assert_eq!(out.try_send(chat(900)), Ok(()), "nothing is counted any longer");
     }
 
     #[tokio::test]

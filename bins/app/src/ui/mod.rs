@@ -316,7 +316,8 @@ mod status_tests {
                 subtitles: vec![],
                 fingerprint: None,
                 watched: false,
-            }];
+            }]
+            .into();
             let waiting_for = (2..=people).map(ParticipantId).collect();
             let wait = Wait { reason: WaitReason::ItemStart, waiting_for, then_play: true };
             snap.playback = Some(PlaybackState {

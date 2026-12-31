@@ -308,6 +308,28 @@ async fn hostile_server_cannot_break_the_client() {
     assert!(panics.is_empty(), "panics: {panics:#?}");
 }
 
+/// Large, not hostile: the library of a collection of 60 000 files.
+#[tokio::test]
+async fn a_large_library_does_not_end_the_connection() {
+    let welcome = ServerMsg::Welcome(Welcome {
+        participant_id: ParticipantId(1),
+        session_token: "s".into(),
+        room: room(),
+        playlist: vec![],
+        playback: playback(None, 0, 0, 1.0),
+        chat_history: vec![],
+        motd: None,
+    });
+    let roots = vec![LibraryNode::Dir { name: "x".repeat(20 << 20), children: vec![] }];
+    let (link, fake) = start_fake(welcome, vec![text(&ServerMsg::Library { roots })]).await;
+    let launcher = FakeLauncher::new(FakeConfig::default());
+    let handle = spawn_client(ClientConfig::default(), launcher);
+    handle.commands.send(UiCommand::Connect { address: link, nickname: "me".into() }).unwrap();
+    eventually("the library", 20, || snap(&handle).library.is_some()).await;
+    assert_eq!(snap(&handle).connection, ConnState::Connected);
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 1, "no reconnects");
+}
+
 /// Times and positions near 2^63 ms, which no real room has: the client neither panics
 /// on its arithmetic nor stops syncing, whether they come as the room's position or as
 /// the server's clock.

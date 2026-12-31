@@ -307,80 +307,95 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         app.send(cmd);
     }
     let dragged = dragged_item(ui, can_now);
-    let mut rows = Vec::with_capacity(ids.len());
-    for (idx, item) in snap.playlist.iter().enumerate() {
-        let is_current = Some(item.item_id) == pb.item_id;
-        let id = ui.scope_id().with(("playlist-row", item.item_id));
-        let add = |ui: &mut egui::Ui, hovered: bool| {
-            // The rows the item is dragged over offer nothing meanwhile.
-            let hovered = hovered && dragged.is_none();
-            ui.label(
-                egui::RichText::new(format!("{:>2}", idx + 1)).monospace().color(theme::MUTED),
-            );
-            let mut text = egui::RichText::new(&item.title);
-            if is_current {
-                text = text.strong().color(ui.visuals().strong_text_color());
-            } else if item.watched {
-                text = text.color(theme::MUTED);
-            }
-            if item.watched {
-                ui.label(egui::RichText::new("✓").color(theme::MUTED)).on_hover_text("Watched");
-            }
-            let r = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click()));
-            // Double-click plays another item; on the current one it would restart it for everyone.
-            if can_now && !is_current && r.on_hover_text("Double-click to play").double_clicked() {
-                app.send(UiCommand::PlaylistSelect(item.item_id));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if hovered {
-                    if can_now {
-                        if theme::icon(ui, "✕", "Remove") {
-                            app.send(UiCommand::PlaylistRemove(item.item_id));
-                        }
-                        if idx + 1 < ids.len() && theme::icon(ui, "▼", "Move down") {
-                            app.send(UiCommand::PlaylistMove {
-                                item_id: item.item_id,
-                                after: Some(ids[idx + 1]),
-                            });
-                        }
-                        if idx > 0 && theme::icon(ui, "▲", "Move up") {
-                            let after = if idx >= 2 { Some(ids[idx - 2]) } else { None };
-                            app.send(UiCommand::PlaylistMove { item_id: item.item_id, after });
-                        }
-                        let hint =
-                            if item.watched { "Mark as not watched" } else { "Mark as watched" };
-                        if theme::icon(ui, if item.watched { "○" } else { "✓" }, hint) {
-                            app.send(UiCommand::SetWatched(item.item_id, !item.watched));
-                        }
-                    }
-                    if item.source.file_id().is_some()
-                        && theme::icon(ui, "My file…", "Play my own copy of this file")
-                    {
-                        app.pick(ui.ctx(), Pick::Copy(item.item_id));
-                    }
-                } else if let Some(d) = item.duration_ms {
-                    ui.label(egui::RichText::new(fmt_time(d)).monospace().color(theme::MUTED));
-                } else if matches!(item.source, Source::Url { .. }) {
-                    theme::pill(ui, "link", theme::MUTED);
+    let list = ui.scope_id();
+    let height = theme::row_height(ui);
+    // Also when it has been scrolled out of view: a drag ends with what is dragged.
+    let held = dragged.and_then(|d| ids.iter().position(|id| *id == d));
+    let rows = theme::rows(
+        ui,
+        ids.len(),
+        |_| height,
+        held,
+        |ui, idx| {
+            let item = &snap.playlist[idx];
+            let is_current = Some(item.item_id) == pb.item_id;
+            let id = list.with(("playlist-row", item.item_id));
+            let add = |ui: &mut egui::Ui, hovered: bool| {
+                // The rows the item is dragged over offer nothing meanwhile.
+                let hovered = hovered && dragged.is_none();
+                ui.label(
+                    egui::RichText::new(format!("{:>2}", idx + 1)).monospace().color(theme::MUTED),
+                );
+                let mut text = egui::RichText::new(&item.title);
+                if is_current {
+                    text = text.strong().color(ui.visuals().strong_text_color());
+                } else if item.watched {
+                    text = text.color(theme::MUTED);
                 }
+                if item.watched {
+                    ui.label(egui::RichText::new("✓").color(theme::MUTED)).on_hover_text("Watched");
+                }
+                let r = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click()));
+                // Double-click plays another item; on the current one it would restart it for everyone.
+                if can_now
+                    && !is_current
+                    && r.on_hover_text("Double-click to play").double_clicked()
+                {
+                    app.send(UiCommand::PlaylistSelect(item.item_id));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if hovered {
+                        if can_now {
+                            if theme::icon(ui, "✕", "Remove") {
+                                app.send(UiCommand::PlaylistRemove(item.item_id));
+                            }
+                            if idx + 1 < ids.len() && theme::icon(ui, "▼", "Move down") {
+                                app.send(UiCommand::PlaylistMove {
+                                    item_id: item.item_id,
+                                    after: Some(ids[idx + 1]),
+                                });
+                            }
+                            if idx > 0 && theme::icon(ui, "▲", "Move up") {
+                                let after = if idx >= 2 { Some(ids[idx - 2]) } else { None };
+                                app.send(UiCommand::PlaylistMove { item_id: item.item_id, after });
+                            }
+                            let hint = if item.watched {
+                                "Mark as not watched"
+                            } else {
+                                "Mark as watched"
+                            };
+                            if theme::icon(ui, if item.watched { "○" } else { "✓" }, hint) {
+                                app.send(UiCommand::SetWatched(item.item_id, !item.watched));
+                            }
+                        }
+                        if item.source.file_id().is_some()
+                            && theme::icon(ui, "My file…", "Play my own copy of this file")
+                        {
+                            app.pick(ui.ctx(), Pick::Copy(item.item_id));
+                        }
+                    } else if let Some(d) = item.duration_ms {
+                        ui.label(egui::RichText::new(fmt_time(d)).monospace().color(theme::MUTED));
+                    } else if matches!(item.source, Source::Url { .. }) {
+                        theme::pill(ui, "link", theme::MUTED);
+                    }
+                });
+            };
+            // Under what is in the row, so that its buttons and the double click still work.
+            let sense = if can_now { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
+            let row = egui::UiBuilder::new().id_salt(("drag", item.item_id)).sense(sense);
+            let row = ui.scope_builder(row, |ui| {
+                // Dragging over a title would select its text.
+                ui.style_mut().interaction.selectable_labels &= !can_now;
+                if dragged == Some(item.item_id) {
+                    ui.multiply_opacity(0.5);
+                }
+                theme::row(ui, id, is_current, add);
             });
-        };
-        // Under what is in the row, so that its buttons and the double click still work.
-        let sense = if can_now { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
-        let row = egui::UiBuilder::new().id_salt(("drag", item.item_id)).sense(sense);
-        let row = ui.scope_builder(row, |ui| {
-            // Dragging over a title would select its text.
-            ui.style_mut().interaction.selectable_labels &= !can_now;
-            if dragged == Some(item.item_id) {
-                ui.multiply_opacity(0.5);
+            if can_now && row.response.drag_started_by(egui::PointerButton::Primary) {
+                egui::DragAndDrop::set_payload(ui.ctx(), DraggedItem(item.item_id));
             }
-            theme::row(ui, id, is_current, add);
-        });
-        if can_now && row.response.drag_started_by(egui::PointerButton::Primary) {
-            egui::DragAndDrop::set_payload(ui.ctx(), DraggedItem(item.item_id));
-        }
-        rows.push(row.response.rect);
-    }
+        },
+    );
     if let Some(item_id) = dragged
         && let Some(after) = drop_place(ui, &ids, &rows, item_id)
     {
@@ -432,6 +447,8 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -562,7 +579,7 @@ mod tests {
             fingerprint: None,
             watched: false,
         };
-        snap.playlist = vec![film(1), film(2)];
+        snap.playlist = vec![film(1), film(2)].into();
         app.show(snap);
         app
     }
@@ -610,7 +627,7 @@ mod tests {
     #[test]
     fn my_own_file_is_picked_while_the_room_goes_on() {
         let (mut app, mut snap) = films(2, ControlMode::Everyone);
-        snap.playlist[1].source = Source::File { file_id: FileId("f".into()) };
+        Arc::make_mut(&mut snap.playlist)[1].source = Source::File { file_id: FileId("f".into()) };
         let ask = |app: &mut crate::testing::TestApp, snap: &Snapshot| {
             app.show(snap.clone());
             let at = row(app, 2).center();
@@ -684,7 +701,7 @@ mod tests {
         app.harness.state_mut().ui.url = "https://example.org/new".into();
         let mut online = Snapshot {
             is_host: true,
-            library: Some(vec![]),
+            library: Some(Arc::default()),
             delay_hint: Some(DelayHint {
                 participant_id: ParticipantId(2),
                 nickname: "bob".into(),
@@ -763,7 +780,8 @@ mod tests {
         let first = snap.playlist[0].clone();
         snap.playlist = (1..=n)
             .map(|id| Item { item_id: ItemId(id), title: format!("Film {id}"), ..first.clone() })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         app.show(snap.clone());
         app.sent();
         (app, snap)
@@ -894,12 +912,33 @@ mod tests {
         assert_eq!(app.sent(), [UiCommand::PlaylistSelect(ItemId(2))]);
     }
 
+    /// How many rows are drawn changes, with the list and with the window: what stands below
+    /// them must stay the same to egui.
+    #[test]
+    fn the_link_field_keeps_the_keyboard_whatever_rows_are_in_view() {
+        let (mut app, _) = films(60, ControlMode::Everyone);
+        let over = egui::pos2(600.0, 500.0);
+        app.scroll(over, -1e6);
+        app.harness.get_by_label("Link to add").click();
+        app.harness.run();
+        let focused = |app: &crate::testing::TestApp| app.harness.ctx.memory(|m| m.focused());
+        let field = focused(&app);
+        assert!(field.is_some(), "it has the keyboard to begin with");
+        for _ in 0..5 {
+            app.scroll(over, 12.0);
+            assert_eq!(focused(&app), field);
+        }
+        app.scroll(over, -1e6);
+        app.harness.set_size(egui::vec2(980.0, 520.0));
+        app.harness.run();
+        assert_eq!(focused(&app), field);
+    }
+
     /// A place out of view is reached by holding the item at the edge.
     #[test]
     fn a_long_list_scrolls_under_a_dragged_item() {
         let (mut app, _) = films(60, ControlMode::Everyone);
-        let top = row(&app, 60).top();
-        assert!(top > 640.0, "out of view: {top}");
+        assert!(app.harness.query_by_label("Film 60").is_none(), "it is in view");
         let from = row(&app, 2).center();
         app.harness.drag_at(from);
         app.harness.step();

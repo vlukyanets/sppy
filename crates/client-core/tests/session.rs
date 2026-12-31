@@ -250,7 +250,7 @@ async fn quick_adds_keep_their_order() {
             Source::Url { url } => url,
             Source::File { file_id } => file_id.0,
         };
-        snap(&h.handle).playlist.into_iter().map(url_of).collect()
+        snap(&h.handle).playlist.iter().cloned().map(url_of).collect()
     };
     eventually("all added", 5, || titles().len() == 5).await;
     let expected: Vec<String> = ["a1", "a2", "b1", "c1", "c2"]

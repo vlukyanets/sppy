@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 
 use sppy_common::link::{ServerAddress, parse_address};
 use sppy_common::weblink::WebLink;
@@ -45,10 +46,10 @@ pub(crate) struct Conn {
     pub me: Option<ParticipantId>,
     pub is_host: bool,
     pub room: Option<RoomState>,
-    pub playlist: Vec<Item>,
+    pub playlist: Arc<Vec<Item>>,
     pub playback: Option<PlaybackState>,
     pub progress: HashMap<ParticipantId, ProgressEntry>,
-    pub library: Option<Vec<LibraryNode>>,
+    pub library: Option<Arc<Vec<LibraryNode>>>,
     pub invite_token: Option<String>,
     pub server_folders: Option<ServerFolders>,
     /// Whom the server says keep holding the room up, and in which run of an item. Asked
@@ -222,7 +223,7 @@ impl ClientMachine {
         // A host gets the folders right after the welcome.
         c.server_folders = None;
         c.room = Some(welcome.room);
-        c.playlist = welcome.playlist;
+        c.playlist = Arc::new(welcome.playlist);
         c.playback = Some(welcome.playback);
         // For a newcomer, participants and runs may be numbered anew: the server restarted.
         if !resumed {
@@ -284,14 +285,13 @@ impl ClientMachine {
                 self.conn.room = Some(r);
             }
             ServerMsg::Playlist { items } => {
-                self.conn.playlist = items;
+                self.conn.playlist = Arc::new(items);
                 self.on_playlist_changed();
             }
             ServerMsg::ItemChanged { item } => {
-                if let Some(mine) =
-                    self.conn.playlist.iter_mut().find(|i| i.item_id == item.item_id)
-                {
-                    *mine = item;
+                let at = self.conn.playlist.iter().position(|i| i.item_id == item.item_id);
+                if let Some(at) = at {
+                    Arc::make_mut(&mut self.conn.playlist)[at] = item;
                     self.recheck_link();
                     self.maybe_prefetch();
                 }
@@ -333,7 +333,7 @@ impl ClientMachine {
                 self.osd(&text);
                 self.emit(UiEvent::Error(text));
             }
-            ServerMsg::Library { roots } => self.conn.library = Some(roots),
+            ServerMsg::Library { roots } => self.conn.library = Some(Arc::new(roots)),
             ServerMsg::InviteToken { token } => {
                 let before = self.conn.invite_token.replace(token);
                 if before.is_some() && before != self.conn.invite_token {

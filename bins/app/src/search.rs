@@ -1,6 +1,27 @@
 //! Library search and "add a whole folder".
 
+use std::sync::Arc;
+
 use sppy_proto::{FileId, LibraryNode};
+
+/// The last search and what it found: the window asks at every frame, and a large library
+/// takes longer to look through than a frame lasts.
+#[derive(Default)]
+pub struct Search {
+    roots: Arc<Vec<LibraryNode>>,
+    query: String,
+    hits: Arc<Vec<Hit>>,
+}
+
+impl Search {
+    pub fn hits(&mut self, roots: &Arc<Vec<LibraryNode>>, query: &str) -> Arc<Vec<Hit>> {
+        if self.query != query || !Arc::ptr_eq(&self.roots, roots) {
+            let hits = Arc::new(search(roots, query));
+            *self = Search { roots: roots.clone(), query: query.to_owned(), hits };
+        }
+        self.hits.clone()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -13,7 +34,7 @@ pub struct Hit {
 
 /// Files whose folder path and name contain every word of the query (case-insensitive),
 /// in tree order.
-pub fn search(roots: &[LibraryNode], query: &str) -> Vec<Hit> {
+fn search(roots: &[LibraryNode], query: &str) -> Vec<Hit> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut out = Vec::new();
     if words.is_empty() {

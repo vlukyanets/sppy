@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sppy_common::weblink::WebLink;
@@ -191,11 +192,12 @@ pub struct Snapshot {
     pub me: Option<ParticipantId>,
     pub is_host: bool,
     pub room: Option<RoomState>,
-    /// The room's playlist (it comes apart from the room: it changes less often).
-    pub playlist: Vec<sppy_proto::Item>,
+    /// The room's playlist (it comes apart from the room: it changes less often). Shared, as
+    /// is the library: a snapshot is made at every step and copied for every frame.
+    pub playlist: Arc<Vec<sppy_proto::Item>>,
     pub playback: Option<PlaybackState>,
     pub progress: HashMap<ParticipantId, ProgressEntry>,
-    pub library: Option<Vec<LibraryNode>>,
+    pub library: Option<Arc<Vec<LibraryNode>>>,
     pub invite_token: Option<String>,
     /// Host only: the folders the server shares.
     pub server_folders: Option<ServerFolders>,
