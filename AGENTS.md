@@ -55,6 +55,9 @@ A quick Windows check for crates without TLS:
   effects are returned. Keep it that way; I/O lives in the hub and HTTP layers.
   Its state is one `Stage`, changed only by `stage::next`; whom it reckons with is decided
   only by `Participant::takes_part`, and what a request takes only by `Action::right`.
+- The shared folders (`crates/server/src/hub/folders.rs`) are a pure state machine too:
+  what the host may change, when to look and when to scan. The disk and the pauses are in
+  `hub/work.rs`; nothing there holds up the hub's task.
 - The client machine (`crates/client-machine`) is pure in the same way: no I/O, no clock,
   no locks; its `clippy.toml` forbids them. Client decisions go there, with a scripted test
   in `crates/client-machine/tests`. `client-core` only runs the I/O and feeds the results

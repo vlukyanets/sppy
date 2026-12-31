@@ -36,6 +36,8 @@ pub use media::MAX_DOWNLOADS;
 pub use places::{MAX_MEMBERS, MAX_NEWCOMERS, MAX_NEWCOMERS_PER_ADDRESS};
 
 use crate::clock::ServerClock;
+use crate::hub::folders::{Adding, Event, SharedFolders};
+use crate::hub::work::{Settings, Work};
 use crate::hub::{Hub, HubInput};
 use crate::scanner::{Metadata, Scanner};
 
@@ -70,7 +72,7 @@ impl ServerHandle {
 
     /// Replace the shared folders (the embedding app saves them itself) and rescan.
     pub fn set_media_folders(&self, roots: Vec<MediaRoot>) {
-        let _ = self.hub.send(HubInput::SetMediaFolders(roots));
+        let _ = self.hub.send(HubInput::Folders(Event::Set(roots)));
     }
 
     /// Tell clients we are going away, save state and stop listening.
@@ -152,7 +154,7 @@ pub async fn start_with(
     let (hub_tx, hub_rx) = mpsc::unbounded_channel();
     let back_tx = hub_tx.clone();
     let scanner = Scanner::new(move || {
-        let _ = back_tx.send(HubInput::FolderBack);
+        let _ = back_tx.send(HubInput::Folders(Event::Back));
     });
     let quick = scanner.clone();
     let scan = move || {
@@ -168,29 +170,22 @@ pub async fn start_with(
     let media =
         Arc::new(media::SharedMedia { library: RwLock::new(library), ..Default::default() });
 
-    let mut hub = Hub::new(
-        slots,
-        clock,
-        data_dir,
-        room_config,
-        media.clone(),
-        hub::Folders {
-            roots: config.media.clone(),
-            links,
-            editable: config.allow_remote_media_changes,
-            adding: match (&config.media_root, options.require_media_root) {
-                (Some(root), _) => hub::Adding::Within(root.clone()),
-                (None, true) => hub::Adding::NoMediaRoot,
-                (None, false) => hub::Adding::Anywhere,
-            },
-            config_file: options.config_file,
-            hash_delay_ms: config.hash_delay_ms,
-            key: key.clone(),
-        },
-        scanner,
-        hub_tx.clone(),
-    );
-    hub.spawn_scan();
+    let adding = match (&config.media_root, options.require_media_root) {
+        (Some(root), _) => Adding::Within(root.clone()),
+        (None, true) => Adding::NoMediaRoot,
+        (None, false) => Adding::Anywhere,
+    };
+    let folders =
+        SharedFolders::new(config.media.clone(), config.allow_remote_media_changes, adding);
+    let settings = Settings {
+        data_dir: data_dir.clone(),
+        links,
+        key: key.clone(),
+        config_file: options.config_file,
+        hash_delay: std::time::Duration::from_millis(config.hash_delay_ms),
+    };
+    let work = Work::new(settings, scanner, hub_tx.clone());
+    let hub = Hub::new(slots, clock, data_dir, room_config, media.clone(), folders, work);
     tokio::spawn(hub.run(hub_rx));
 
     let state = http::AppState {
