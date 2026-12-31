@@ -295,6 +295,19 @@ fn a_seek_by_someone_can_be_undone_for_thirty_seconds() {
     assert_eq!(h.snap().undo_seek, None);
 }
 
+/// The jump was in the start before: there is nothing to take back in this one.
+#[test]
+fn an_undo_is_not_offered_once_the_item_starts_again() {
+    let mut h = in_step();
+    h.msg(ServerMsg::Event(Event::Notice {
+        actor: Some(OTHER),
+        action: NoticeAction::Seeked { from_ms: 5_000, to_ms: 90_000 },
+    }));
+    let again = PlaybackState { run: RunId(9), ..playback(Some(1), 0, h.now, true) };
+    h.msg(ServerMsg::Playback(again));
+    assert_eq!(h.snap().undo_seek, None);
+}
+
 #[test]
 fn my_own_undo_is_not_offered_back() {
     let mut h = in_step();

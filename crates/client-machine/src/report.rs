@@ -90,7 +90,7 @@ impl ClientMachine {
             }
             // Not where the room waits for me yet.
             (PlayerState::Open { .. }, Some(Phase::Following(m)))
-                if self.follow.playing_on && m.report() == PlayerReport::Ready =>
+                if self.follow.playing_on() && m.report() == PlayerReport::Ready =>
             {
                 PlayerReport::Stalled
             }

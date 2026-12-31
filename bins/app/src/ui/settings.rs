@@ -15,7 +15,7 @@ use sppy_proto::{FolderAdding, MediaFolderProblem};
 
 use super::numbers::{self, Draft};
 use super::{args, theme};
-use crate::app::{SppyApp, UiState};
+use crate::app::{RoomUi, SppyApp};
 use crate::picker::Pick;
 
 /// A path that may be long: cut with "…" to the room left (full path on hover), so it
@@ -594,7 +594,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
                     && app.host().is_none()
                     && let Some(server) = &snap.server_folders
                 {
-                    server_folders(&mut app.ui, &app.handle, ui, server, snap.connected());
+                    server_folders(&mut app.ui.room, &app.handle, ui, server, snap.connected());
                 }
 
                 if let Some(Some(registered)) = app.ui.link_handler {
@@ -777,7 +777,7 @@ pub fn show(app: &mut SppyApp, ctx: &egui::Context, snap: &Snapshot) {
 
 /// The folders of the server we are the host of (it runs elsewhere): paths on that machine.
 fn server_folders(
-    state: &mut UiState,
+    room: &mut RoomUi,
     handle: &ClientHandle,
     ui: &mut egui::Ui,
     server: &ServerFolders,
@@ -788,12 +788,12 @@ fn server_folders(
     };
     let about = "What the server shares with everyone. Paths are on the server's machine.";
     theme::card(ui, "Server folders", Some(about), |ui| {
-        server_folder_list(state, &send, ui, server, connected)
+        server_folder_list(room, &send, ui, server, connected)
     });
 }
 
 fn server_folder_list(
-    state: &mut UiState,
+    room: &mut RoomUi,
     send: &dyn Fn(UiCommand),
     ui: &mut egui::Ui,
     server: &ServerFolders,
@@ -802,10 +802,10 @@ fn server_folder_list(
     for f in &server.folders {
         ui.horizontal(|ui| {
             if server.editable
-                && state.confirm_unshare.as_deref() != Some(f.name.as_str())
+                && room.confirm_unshare.as_deref() != Some(f.name.as_str())
                 && ui.button("✕").on_hover_text("Stop sharing this folder").clicked()
             {
-                state.confirm_unshare = Some(f.name.clone());
+                room.confirm_unshare = Some(f.name.clone());
             }
             ui.strong(&f.name);
             if !f.available {
@@ -813,15 +813,15 @@ fn server_folder_list(
             }
             path_label(ui, &f.path);
         });
-        if server.editable && state.confirm_unshare.as_deref() == Some(f.name.as_str()) {
+        if server.editable && room.confirm_unshare.as_deref() == Some(f.name.as_str()) {
             ui.horizontal(|ui| {
                 ui.label(format!("Stop sharing {} for everyone?", f.name));
                 if ui.add_enabled(connected, egui::Button::new("Yes")).clicked() {
                     send(UiCommand::RemoveServerFolder { name: f.name.clone() });
-                    state.confirm_unshare = None;
+                    room.confirm_unshare = None;
                 }
                 if ui.button("No").clicked() {
-                    state.confirm_unshare = None;
+                    room.confirm_unshare = None;
                 }
             });
         }
@@ -843,25 +843,25 @@ fn server_folder_list(
     };
     ui.horizontal(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut state.server_folder_path)
+            egui::TextEdit::singleline(&mut room.server_folder_path)
                 .hint_text(hint)
                 .desired_width(220.0),
         );
         ui.add(
-            egui::TextEdit::singleline(&mut state.server_folder_name)
+            egui::TextEdit::singleline(&mut room.server_folder_name)
                 .hint_text("Name (optional)")
                 .desired_width(110.0),
         );
-        let path = state.server_folder_path.trim().to_owned();
+        let path = room.server_folder_path.trim().to_owned();
         if ui
             .add_enabled(connected && !path.is_empty(), egui::Button::new("Share"))
             .on_hover_text("Share this folder of the server's machine")
             .clicked()
         {
-            let name = Some(state.server_folder_name.trim().to_owned()).filter(|n| !n.is_empty());
+            let name = Some(room.server_folder_name.trim().to_owned()).filter(|n| !n.is_empty());
             send(UiCommand::AddServerFolder { path, name });
-            state.server_folder_path.clear();
-            state.server_folder_name.clear();
+            room.server_folder_path.clear();
+            room.server_folder_name.clear();
         }
     });
 }
@@ -1359,7 +1359,7 @@ mod tests {
         let mut app = crate::testing::app(crate::testing::config());
         app.harness.set_size(egui::vec2(980.0, 2000.0));
         app.harness.state_mut().ui.settings_open = true;
-        app.harness.state_mut().ui.server_folder_path = "/srv/films".into();
+        app.harness.state_mut().ui.room.server_folder_path = "/srv/films".into();
         let folders =
             ServerFolders { folders: vec![], editable: true, adding: FolderAdding::Anywhere };
         let online = Snapshot {

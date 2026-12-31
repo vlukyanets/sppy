@@ -36,10 +36,10 @@ impl Room {
         let Some(m) = self.member_mut(pid) else { return Vec::new() };
         if !m.report_rate.try_take(now_ms) {
             // It may say what the room waits for: kept, not dropped.
-            m.pending_report = Some(report);
+            m.run.pending_report = Some(report);
             return Vec::new();
         }
-        m.pending_report = None;
+        m.run.pending_report = None;
         self.apply_report(now_ms, pid, report)
     }
 
@@ -48,7 +48,7 @@ impl Room {
         let pending: Vec<_> = self
             .members
             .iter_mut()
-            .filter_map(|m| m.pending_report.take().map(|report| (m.info.id, report)))
+            .filter_map(|m| m.run.pending_report.take().map(|report| (m.info.id, report)))
             .collect();
         pending.into_iter().flat_map(|(pid, report)| self.report(now_ms, pid, report)).collect()
     }
@@ -104,15 +104,14 @@ impl Room {
         let Some(m) = self.member_mut(pid) else { return Vec::new() };
         // Opened again (reloaded, restarted), its player may find the item longer.
         if !player.is_ready() {
-            m.lengthened = None;
+            m.run.lengthened = false;
         }
-        m.ended_at = ended_at;
-        m.info.status = player.clone();
-        if player == PlayerReport::Stalled {
-            self.stalled_since.entry(pid).or_insert(now_ms);
+        m.run.ended_at = ended_at;
+        let stalled = player == PlayerReport::Stalled;
+        m.run.stalled_since = stalled.then(|| m.run.stalled_since.unwrap_or(now_ms));
+        m.info.status = player;
+        if stalled {
             self.on_the_way(pid);
-        } else {
-            self.stalled_since.remove(&pid);
         }
         if !counted_before && self.counts(pid) && self.join_wait(pid) {
             vec![self.broadcast_playback()]
@@ -141,7 +140,7 @@ impl Room {
         let expected = self.expected_position_ms(now_ms);
         // Each change goes to everyone: a participant lengthens an item once each time its
         // player opens it, however often (or however craftily) the player reports.
-        let lengthened_already = self.member(pid).is_some_and(|m| m.lengthened == Some(item_id));
+        let lengthened_already = self.member(pid).is_some_and(|m| m.run.lengthened);
         let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) else { return };
         // Players' reports only when the server could not read the file; the largest one, so
         // that one participant cannot shorten the item for everyone.
@@ -174,7 +173,7 @@ impl Room {
             self.item_changed(item_id);
         }
         if lengthened && let Some(m) = self.member_mut(pid) {
-            m.lengthened = Some(item_id);
+            m.run.lengthened = true;
         }
     }
 
@@ -252,8 +251,8 @@ impl Room {
         let Some(wait) = self.stage.wait() else { return Vec::new() };
         // The room goes on without them: the stall it waited for does not hold it again,
         // only a new one does.
-        for pid in &wait.waiting_for {
-            self.stalled_since.remove(pid);
+        for m in self.members.iter_mut().filter(|m| wait.waiting_for.contains(&m.info.id)) {
+            m.run.stalled_since = None;
         }
         self.go(now_ms, StageEvent::WaitOver);
         self.playback_changed();
@@ -308,10 +307,13 @@ impl Room {
             return Vec::new();
         }
         let mut stalled: Vec<ParticipantId> = self
-            .stalled_since
+            .members
             .iter()
-            .filter(|(pid, since)| now_ms.saturating_sub(**since) >= limit_ms && self.counts(**pid))
-            .map(|(pid, _)| *pid)
+            .filter(|m| m.info.takes_part())
+            .filter(|m| {
+                m.run.stalled_since.is_some_and(|since| now_ms.saturating_sub(since) >= limit_ms)
+            })
+            .map(|m| m.info.id)
             .collect();
         if stalled.is_empty() {
             return Vec::new();
@@ -327,11 +329,11 @@ impl Room {
             effects.push(Self::notice(None, NoticeAction::WaitStarted { wait: wait.clone() }));
         }
         for pid in stalled {
-            let since = self.stalled_since.get(&pid).copied();
             // Marked and waited for again, they hold the room up with the same stall.
-            let fresh = self
-                .member_mut(pid)
-                .is_some_and(|m| std::mem::replace(&mut m.counted_stall, since) != since);
+            let fresh = self.member_mut(pid).is_some_and(|m| {
+                let since = m.run.stalled_since;
+                std::mem::replace(&mut m.run.counted_stall, since) != since
+            });
             if fresh {
                 effects.extend(self.delayed_by(pid));
             }
@@ -370,7 +372,7 @@ impl Room {
         // The room runs past the end until the last one is there; a pause puts it back.
         let limit = self.position_limit(now_ms);
         let ended = |pid: &ParticipantId| {
-            let at = self.member(*pid).and_then(|m| m.ended_at);
+            let at = self.member(*pid).and_then(|m| m.run.ended_at);
             at.is_some_and(|at| there >= at.min(limit))
         };
         // With nobody to reckon with, only the clock says that an item is over.
@@ -421,13 +423,11 @@ impl Room {
         let Telemetry { run, delivery, download_failed, drift_ms } = telemetry;
         let Some(item_id) = self.item_id.filter(|_| run == self.run) else { return Vec::new() };
         let Some(m) = self.member_mut(pid) else { return Vec::new() };
-        m.told_drift_at = Some(now_ms);
+        m.run.told_drift_at = Some(now_ms);
         let fell_back = download_failed && delivery == Delivery::Stream;
-        self.progress
-            .insert(pid, ProgressEntry { participant_id: pid, item_id, delivery, drift_ms });
+        let first = fell_back && m.fell_back.replace(item_id) != Some(item_id);
+        m.run.progress = Some(ProgressEntry { participant_id: pid, item_id, delivery, drift_ms });
         self.progress_dirty = true;
-        let first = fell_back
-            && self.member_mut(pid).is_some_and(|m| m.fell_back.replace(item_id) != Some(item_id));
         if first {
             vec![Self::notice(Some(pid), NoticeAction::DeliveryFellBack { participant_id: pid })]
         } else {
@@ -445,7 +445,8 @@ impl Room {
         }
         self.progress_dirty = false;
         self.last_progress_ms = Some(now_ms);
-        let mut entries: Vec<ProgressEntry> = self.progress.values().cloned().collect();
+        let mut entries: Vec<ProgressEntry> =
+            self.members.iter().filter_map(|m| m.run.progress.clone()).collect();
         entries.sort_by_key(|e| e.participant_id);
         vec![Effect::Broadcast { msg: ServerMsg::ProgressBatch { entries } }]
     }

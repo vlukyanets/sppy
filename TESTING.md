@@ -73,7 +73,8 @@ Run each instance with its own home so they do not share config and cache:
    the files again and **Play**; B: **Disconnect** → B's player pauses, A's plays on.
    Connect B again.
 6. Chat in both directions; messages and notices also appear as OSD in mpv. B leaves and
-   joins another room → its chat has nothing of the first one. B connects to an address
+   joins another room → its chat has nothing of the first one, nor is a message or link B
+   had half typed there, or the search in the library. B connects to an address
    that does not answer (`sppys://192.0.2.1:8740/x`) → "Connecting…" with **Cancel**;
    after 10 s "Server unavailable" with **Disconnect**, also while B hosts a room. Restart
    sppy → the form offers the last server B was let into, not this address; with two or more,
@@ -90,7 +91,8 @@ Run each instance with its own home so they do not share config and cache:
    back, **Try again** → it plays, and the note is gone.
 7. B seeks far ahead in mpv → under A's transport: **Back to <time>** and "B jumped to
    …"; B sees it too. A clicks it → both players return there, and A is offered no undo
-   of the undo (B is: "A jumped to …"). After 30 s, or on another item, the line is gone.
+   of the undo (B is: "A jumped to …"). After 30 s, on another item, or once
+   this one starts again, the line is gone.
    Then A drags the speed at the right of *Now playing* to **1.5×** → once it is let go, both
    players play faster and stay in sync, and B sees the speed too. The same at the ends,
    **0.25×** and **4×**. A click on the number → **1×** again. While the position is dragged,

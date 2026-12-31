@@ -4,8 +4,8 @@ use sppy_proto::{ErrorCode, NoticeAction, Participant, ParticipantId, PlayerRepo
 
 use super::{
     CHANGE_BURST, CHANGE_REFILL_MS, CHAT_BURST, CHAT_REFILL_MS, Effect, Member, PLAYBACK_BURST,
-    PLAYBACK_REFILL_MS, REPORT_BURST, REPORT_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS, Room,
-    StageEvent,
+    PLAYBACK_REFILL_MS, PerRun, REPORT_BURST, REPORT_REFILL_MS, RESUME_BURST, RESUME_REFILL_MS,
+    Room, StageEvent,
 };
 use crate::rate::TokenBucket;
 
@@ -73,16 +73,10 @@ impl Room {
             server_change_rate: TokenBucket::new(now_ms, CHANGE_BURST, CHANGE_REFILL_MS),
             playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
             report_rate: TokenBucket::new(now_ms, REPORT_BURST, REPORT_REFILL_MS),
-            pending_report: None,
-            ended_at: None,
             protocol_errors: Vec::new(),
-            lengthened: None,
             fell_back: None,
             resume_rate: TokenBucket::new(now_ms, RESUME_BURST, RESUME_REFILL_MS),
-            told_drift_at: None,
-            delays: 0,
-            counted_stall: None,
-            delays_told: false,
+            run: PerRun::default(),
         });
         self.deserted_since = None;
         let waited_for = self.join_wait(pid);
@@ -128,13 +122,12 @@ impl Room {
         m.session_token = new_token;
         m.info.connected = true;
         m.disconnected_at = None;
-        let pid = m.info.id;
-        let stalled = m.info.status == PlayerReport::Stalled;
-        self.deserted_since = None;
         // Still stalled, they report nothing new.
-        if stalled {
-            self.stalled_since.insert(pid, now_ms);
+        if m.info.status == PlayerReport::Stalled {
+            m.run.stalled_since = Some(now_ms);
         }
+        let pid = m.info.id;
+        self.deserted_since = None;
         let waited_for = self.counts(pid) && self.join_wait(pid);
         let mut effects =
             vec![self.welcome(pid), Self::tell_others(pid, ServerMsg::Room(self.state()))];
@@ -160,9 +153,9 @@ impl Room {
         };
         m.info.connected = false;
         m.disconnected_at = Some(now_ms);
-        self.stalled_since.remove(&pid);
+        m.run.stalled_since = None;
         // Measured against a position the room will have left by the time they are back.
-        if let Some(entry) = self.progress.get_mut(&pid) {
+        if let Some(entry) = &mut m.run.progress {
             entry.drift_ms = None;
             self.progress_dirty = true;
         }
@@ -221,8 +214,6 @@ impl Room {
     pub(super) fn remove_member(&mut self, pid: ParticipantId) -> bool {
         let before = self.members.len();
         self.members.retain(|m| m.info.id != pid);
-        self.stalled_since.remove(&pid);
-        self.progress.remove(&pid);
         self.members.len() != before
     }
 

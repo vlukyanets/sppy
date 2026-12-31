@@ -415,7 +415,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let edit = ui.add(
-                egui::TextEdit::singleline(&mut app.ui.url)
+                egui::TextEdit::singleline(&mut app.ui.room.url)
                     .hint_text("Paste a link (YouTube, …)")
                     .desired_width((ui.available_width() - 110.0).max(160.0)),
             );
@@ -424,7 +424,7 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
             if enter {
                 edit.request_focus();
             }
-            let typed = app.ui.url.trim().to_owned();
+            let typed = app.ui.room.url.trim().to_owned();
             let link = WebLink::parse(&normalize_url(&typed));
             let ok = can_now && link.is_some();
             let clicked = ui.add_enabled(ok, egui::Button::new("Add link")).clicked();
@@ -432,10 +432,10 @@ pub fn show(app: &mut SppyApp, ui: &mut egui::Ui, snap: &Snapshot) {
                 && let Some(link) = link
             {
                 app.send(UiCommand::PlaylistAdd(vec![Source::Url { url: link.into() }]));
-                app.ui.url.clear();
+                app.ui.room.url.clear();
             }
         });
-        if link_refused(&app.ui.url) {
+        if link_refused(&app.ui.room.url) {
             ui.colored_label(
                 super::RED,
                 "Not a link players can open: only plain http(s) links, without spaces, \
@@ -698,7 +698,7 @@ mod tests {
         use sppy_client_core::api::{ConnState, DelayHint};
         let mut app = at_speed(1.0, ControlMode::Everyone);
         app.harness.set_size(egui::vec2(980.0, 1000.0));
-        app.harness.state_mut().ui.url = "https://example.org/new".into();
+        app.harness.state_mut().ui.room.url = "https://example.org/new".into();
         let mut online = Snapshot {
             is_host: true,
             library: Some(Arc::default()),
@@ -754,7 +754,7 @@ mod tests {
             assert_eq!(rescan.accesskit_node().is_disabled(), off, "Rescan");
             app.harness.state_mut().ui.tab = crate::app::Tab::Playlist;
         }
-        assert_eq!(app.harness.state().ui.url, "https://example.org/new");
+        assert_eq!(app.harness.state().ui.room.url, "https://example.org/new");
     }
 
     /// Also one between the steps of the slider; those who may not change it see it all the same.
@@ -876,7 +876,7 @@ mod tests {
     fn enter_adds_the_link() {
         let (mut app, _) = films(1, ControlMode::Everyone);
         for (typed, added) in [("not a link", false), ("https://example.org/v", true)] {
-            app.harness.state_mut().ui.url.clear();
+            app.harness.state_mut().ui.room.url.clear();
             app.harness.run();
             app.harness.get_by_role_and_label(Role::TextInput, "Link to add").focus();
             app.harness.run();
@@ -890,7 +890,7 @@ mod tests {
         // Ready for the next one.
         app.harness.event(egui::Event::Text("https".into()));
         app.harness.run();
-        assert_eq!(app.harness.state().ui.url, "https");
+        assert_eq!(app.harness.state().ui.room.url, "https");
     }
 
     #[test]
