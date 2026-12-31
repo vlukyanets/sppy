@@ -67,11 +67,20 @@ pub struct TrackLanguages {
 /// A command for the player, as the client machine asks for it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerCmd {
-    Load { media: MediaSource, subtitles: Vec<MediaSource> },
+    Load {
+        media: MediaSource,
+        subtitles: Vec<MediaSource>,
+    },
+    /// Preferred languages for the next `Load` to pick the audio and subtitle tracks inside
+    /// the file; empty lists leave the choice to the player.
     SetTrackLanguages(TrackLanguages),
     Play,
     Pause,
+    /// Exact seek to an absolute position in ms.
     Seek(u64),
     SetSpeed(f64),
-    Osd { text: String, duration_ms: u64 },
+    Osd {
+        text: String,
+        duration_ms: u64,
+    },
 }

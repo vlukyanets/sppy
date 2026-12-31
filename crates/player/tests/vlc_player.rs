@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sppy_player::vlc::{VlcConfig, VlcLauncher, VlcPlayer};
 use sppy_player::ytdl::YtDlpSetup;
-use sppy_player::{MediaSource, Player, PlayerEvent, PlayerLauncher};
+use sppy_player::{MediaSource, Player, PlayerCmd, PlayerEvent, PlayerLauncher};
 
 fn vlc_available() -> bool {
     std::process::Command::new("vlc").arg("--version").output().is_ok_and(|o| o.status.success())
@@ -61,6 +61,10 @@ fn make_clip(dir: &Path, name: &str, secs: u32) -> Option<PathBuf> {
     ok.then_some(out)
 }
 
+fn load_cmd(media: MediaSource, subtitles: Vec<MediaSource>) -> PlayerCmd {
+    PlayerCmd::Load { media, subtitles }
+}
+
 async fn wait_for(
     p: &mut VlcPlayer,
     secs: u64,
@@ -85,7 +89,7 @@ async fn wait_for(
 async fn open(secs: u32) -> Option<Vlc> {
     let mut v = launch().await?;
     let clip = make_clip(v.dir.path(), "clip.mkv", secs)?;
-    v.player.load(MediaSource::Path(clip), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Path(clip), vec![])).await.unwrap();
     wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     Some(v)
 }
@@ -94,7 +98,7 @@ async fn open(secs: u32) -> Option<Vlc> {
 async fn vlc_load_reports_duration_and_title() {
     let Some(mut v) = launch().await else { return };
     let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
-    v.player.load(MediaSource::Path(clip), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Path(clip), vec![])).await.unwrap();
     let ev = wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     let PlayerEvent::FileLoaded { duration_ms, title } = ev else { unreachable!() };
     let d = duration_ms.expect("duration");
@@ -105,7 +109,7 @@ async fn vlc_load_reports_duration_and_title() {
 #[tokio::test]
 async fn vlc_time_follows_the_clock_between_steps() {
     let Some(mut v) = open(10).await else { return };
-    v.player.play().await.unwrap();
+    v.player.run(PlayerCmd::Play).await.unwrap();
     wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms > 300)).await;
     let start = tokio::time::Instant::now();
     let PlayerEvent::TimePos(first) =
@@ -130,17 +134,17 @@ async fn vlc_time_follows_the_clock_between_steps() {
 #[tokio::test]
 async fn vlc_reports_seek_play_speed_and_pause() {
     let Some(mut v) = open(30).await else { return };
-    v.player.seek(6000).await.unwrap();
+    v.player.run(PlayerCmd::Seek(6000)).await.unwrap();
     let ev = wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
     let PlayerEvent::Seeked { position_ms } = ev else { unreachable!() };
     assert!(position_ms.abs_diff(6000) < 100, "seeked to {position_ms}");
-    v.player.play().await.unwrap();
+    v.player.run(PlayerCmd::Play).await.unwrap();
     let ev = wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Pause(_))).await;
     assert_eq!(ev, PlayerEvent::Pause(false));
-    v.player.set_speed(1.05).await.unwrap();
+    v.player.run(PlayerCmd::SetSpeed(1.05)).await.unwrap();
     let ev = wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Speed(_))).await;
     assert_eq!(ev, PlayerEvent::Speed(1.05), "as asked, not as VLC rounds it");
-    v.player.pause().await.unwrap();
+    v.player.run(PlayerCmd::Pause).await.unwrap();
     let ev = wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::Pause(_))).await;
     assert_eq!(ev, PlayerEvent::Pause(true));
 }
@@ -151,11 +155,11 @@ async fn vlc_reports_seek_play_speed_and_pause() {
 async fn vlc_says_that_the_next_item_opens_paused_and_at_normal_speed() {
     let Some(mut v) = open(10).await else { return };
     let Some(next) = make_clip(v.dir.path(), "next.mkv", 10) else { return };
-    v.player.play().await.unwrap();
-    v.player.set_speed(1.5).await.unwrap();
+    v.player.run(PlayerCmd::Play).await.unwrap();
+    v.player.run(PlayerCmd::SetSpeed(1.5)).await.unwrap();
     wait_for(&mut v.player, 5, |e| *e == PlayerEvent::Speed(1.5)).await;
     wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms > 300)).await;
-    v.player.load(MediaSource::Path(next), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Path(next), vec![])).await.unwrap();
     let (mut paused, mut speed) = (false, 1.5);
     loop {
         match wait_for(&mut v.player, 10, |_| true).await {
@@ -167,18 +171,18 @@ async fn vlc_says_that_the_next_item_opens_paused_and_at_normal_speed() {
         }
     }
     assert_eq!((paused, speed), (true, 1.0));
-    v.player.play().await.unwrap();
+    v.player.run(PlayerCmd::Play).await.unwrap();
     wait_for(&mut v.player, 5, |e| matches!(e, PlayerEvent::TimePos(ms) if *ms > 300)).await;
 }
 
 #[tokio::test]
 async fn vlc_opens_an_item_again_at_the_speed_it_had() {
     let Some(mut v) = open(3).await else { return };
-    v.player.set_speed(1.5).await.unwrap();
-    v.player.seek(2500).await.unwrap();
-    v.player.play().await.unwrap();
+    v.player.run(PlayerCmd::SetSpeed(1.5)).await.unwrap();
+    v.player.run(PlayerCmd::Seek(2500)).await.unwrap();
+    v.player.run(PlayerCmd::Play).await.unwrap();
     wait_for(&mut v.player, 10, |e| *e == PlayerEvent::Eof).await;
-    v.player.seek(500).await.unwrap();
+    v.player.run(PlayerCmd::Seek(500)).await.unwrap();
     wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
     let start = tokio::time::Instant::now();
     wait_for(&mut v.player, 10, |e| *e == PlayerEvent::Eof).await;
@@ -189,10 +193,10 @@ async fn vlc_opens_an_item_again_at_the_speed_it_had() {
 #[tokio::test]
 async fn vlc_seek_after_the_end_opens_the_item_again() {
     let Some(mut v) = open(3).await else { return };
-    v.player.seek(2500).await.unwrap();
-    v.player.play().await.unwrap();
+    v.player.run(PlayerCmd::Seek(2500)).await.unwrap();
+    v.player.run(PlayerCmd::Play).await.unwrap();
     wait_for(&mut v.player, 10, |e| *e == PlayerEvent::Eof).await;
-    v.player.seek(1000).await.unwrap();
+    v.player.run(PlayerCmd::Seek(1000)).await.unwrap();
     let ev = wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
     let PlayerEvent::Seeked { position_ms } = ev else { unreachable!() };
     assert!(position_ms.abs_diff(1000) < 100, "seeked to {position_ms}");
@@ -202,7 +206,7 @@ async fn vlc_seek_after_the_end_opens_the_item_again() {
 async fn vlc_load_failure_reported() {
     let Some(mut v) = launch().await else { return };
     let missing = v.dir.path().join("missing.mkv");
-    v.player.load(MediaSource::Path(missing), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Path(missing), vec![])).await.unwrap();
     wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
 }
 
@@ -210,13 +214,16 @@ async fn vlc_load_failure_reported() {
 async fn vlc_osd_and_subtitles_are_accepted() {
     let Some(mut v) = launch().await else { return };
     // Nothing open, so no video window: the message has nowhere to go, which is no error.
-    v.player.osd("Connecting", 1000).await.unwrap();
+    v.player.run(PlayerCmd::Osd { text: "Connecting".into(), duration_ms: 1000 }).await.unwrap();
     let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
     let srt = v.dir.path().join("clip.en.srt");
     std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:02,000\nhello\n").unwrap();
-    v.player.load(MediaSource::Path(clip), vec![MediaSource::Path(srt)]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Path(clip), vec![MediaSource::Path(srt)])).await.unwrap();
     wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
-    v.player.osd("Hello from sppy", 1000).await.unwrap();
+    v.player
+        .run(PlayerCmd::Osd { text: "Hello from sppy".into(), duration_ms: 1000 })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -226,7 +233,7 @@ async fn vlc_opens_names_with_spaces_and_non_utf8_bytes() {
     let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
     let odd = v.dir.path().join(std::ffi::OsStr::from_bytes(b"S01 E01 #1 \xff.mkv"));
     std::fs::rename(&clip, &odd).unwrap();
-    v.player.load(MediaSource::Path(odd), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Path(odd), vec![])).await.unwrap();
     wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
 }
 
@@ -293,13 +300,13 @@ async fn vlc_links_go_through_ytdlp() {
     let Some(mut v) = launch().await else { return };
     let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
     let url = serve_file(clip).await;
-    v.player.load(MediaSource::Link(url.clone()), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Link(url.clone()), vec![])).await.unwrap();
     let ev = wait_for(&mut v.player, 30, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     // yt-dlp's title, not the last part of the URL that VLC shows by itself.
     assert!(matches!(&ev, PlayerEvent::FileLoaded { title: Some(t), .. } if t == "clip"), "{ev:?}");
 
     let missing = url.replace("clip.mkv", "missing.mkv");
-    v.player.load(MediaSource::Link(missing), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Link(missing), vec![])).await.unwrap();
     let ev = wait_for(&mut v.player, 30, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
     assert!(
         matches!(&ev, PlayerEvent::LoadFailed { message } if message.starts_with("yt-dlp:") && message.contains("404")),
@@ -312,7 +319,7 @@ async fn without_ytdlp_vlc_opens_a_link_itself_or_names_ytdlp() {
     let Some(mut v) = launch_with(PathBuf::from("/nonexistent/yt-dlp")).await else { return };
     let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
     let url = serve_file(clip).await;
-    v.player.load(MediaSource::Link(url.clone()), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Link(url.clone()), vec![])).await.unwrap();
     let ev = wait_for(&mut v.player, 10, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
     assert!(
         matches!(&ev, PlayerEvent::FileLoaded { title: Some(t), .. } if t == "clip.mkv"),
@@ -320,7 +327,7 @@ async fn without_ytdlp_vlc_opens_a_link_itself_or_names_ytdlp() {
     );
 
     let missing = url.replace("clip.mkv", "missing.mkv");
-    v.player.load(MediaSource::Link(missing), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Link(missing), vec![])).await.unwrap();
     let ev = wait_for(&mut v.player, 15, |e| matches!(e, PlayerEvent::LoadFailed { .. })).await;
     assert!(
         matches!(&ev, PlayerEvent::LoadFailed { message } if message.contains("yt-dlp is not installed")),
@@ -345,7 +352,7 @@ async fn a_server_file_that_is_a_playlist_opens_nothing() {
     let web = serve_file(clip.clone()).await;
     for listed in [format!("file://{}", clip.display()), web] {
         let url = serve_playlist(std::slice::from_ref(&listed)).await;
-        v.player.load(MediaSource::Url(url), vec![]).await.unwrap();
+        v.player.run(load_cmd(MediaSource::Url(url), vec![])).await.unwrap();
         let ev = wait_for(&mut v.player, 15, |e| {
             matches!(e, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. })
         })
@@ -362,7 +369,7 @@ async fn a_link_to_a_playlist_plays_only_web_addresses() {
     let Some(clip) = make_clip(v.dir.path(), "clip.mkv", 3) else { return };
     let web = serve_file(clip.clone()).await;
     let url = serve_playlist(std::slice::from_ref(&web)).await;
-    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Link(url), vec![])).await.unwrap();
     let ev = wait_for(&mut v.player, 15, |e| {
         matches!(e, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. })
     })
@@ -370,7 +377,7 @@ async fn a_link_to_a_playlist_plays_only_web_addresses() {
     assert!(matches!(ev, PlayerEvent::FileLoaded { .. }), "{ev:?}");
 
     let local = serve_playlist(&[format!("file://{}", clip.display())]).await;
-    v.player.load(MediaSource::Link(local), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Link(local), vec![])).await.unwrap();
     let ev = wait_for(&mut v.player, 15, |e| {
         matches!(e, PlayerEvent::FileLoaded { .. } | PlayerEvent::LoadFailed { .. })
     })
@@ -387,9 +394,9 @@ async fn a_link_to_a_list_plays_its_first_entry_and_ends() {
     let Some(b) = make_clip(v.dir.path(), "b.mkv", 2) else { return };
     let (a, b) = (serve_file(a).await, serve_file(b).await);
     let url = serve_playlist(&[a, b]).await;
-    v.player.load(MediaSource::Link(url), vec![]).await.unwrap();
+    v.player.run(load_cmd(MediaSource::Link(url), vec![])).await.unwrap();
     wait_for(&mut v.player, 15, |e| matches!(e, PlayerEvent::FileLoaded { .. })).await;
-    v.player.play().await.unwrap();
+    v.player.run(PlayerCmd::Play).await.unwrap();
     wait_for(&mut v.player, 15, |e| *e == PlayerEvent::Eof).await;
     // Longer than the two clips take: whatever comes after the end shows here.
     let mut after = Vec::new();

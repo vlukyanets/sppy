@@ -83,18 +83,6 @@ fn next_command(queue: &mut VecDeque<PlayerCmd>) -> Option<PlayerCmd> {
     queue.remove(i)
 }
 
-async fn execute<P: Player>(player: &mut P, cmd: &PlayerCmd) -> sppy_player::PlayerResult {
-    match cmd {
-        PlayerCmd::Load { media, subtitles } => player.load(media.clone(), subtitles.clone()).await,
-        PlayerCmd::SetTrackLanguages(languages) => player.set_track_languages(languages).await,
-        PlayerCmd::Play => player.play().await,
-        PlayerCmd::Pause => player.pause().await,
-        PlayerCmd::Seek(position_ms) => player.seek(*position_ms).await,
-        PlayerCmd::SetSpeed(speed) => player.set_speed(*speed).await,
-        PlayerCmd::Osd { text, duration_ms } => player.osd(text, *duration_ms).await,
-    }
-}
-
 struct Events {
     tx: mpsc::UnboundedSender<PlayerTaskEvent>,
     exit_code: Option<i32>,
@@ -137,7 +125,7 @@ async fn run<P: Player>(
             }
         }
         if let Some(cmd) = next_command(&mut queue) {
-            let failure = match tokio::time::timeout(timeout, execute(&mut player, &cmd)).await {
+            let failure = match tokio::time::timeout(timeout, player.run(cmd.clone())).await {
                 Ok(Ok(())) => None,
                 Ok(Err(e)) => Some((false, e.to_string())),
                 Err(_) => Some((true, format!("the player did not answer in {timeout:?}"))),
