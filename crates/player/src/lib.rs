@@ -3,6 +3,7 @@
 pub mod any;
 mod languages;
 pub mod mpv;
+mod process;
 mod proxy;
 pub mod vlc;
 pub mod ytdl;

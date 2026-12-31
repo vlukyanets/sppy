@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use super::tracker::{Action, Tracker};
 use super::wire::{self, Command, MODULE_VERSION, WireError};
 use super::ytdlp;
+use crate::process;
 use crate::ytdl::YtDlpSetup;
 use crate::{
     Capabilities, MediaSource, Player, PlayerCmd, PlayerError, PlayerEvent, PlayerLauncher,
@@ -168,16 +169,11 @@ impl VlcConfig {
     }
 
     fn command(&self, program: &Path, port: u16, secret: &str) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(program);
+        let mut command = process::command(program);
         command
             .args(self.args(port))
             // Not an argument: those are visible to every user of the machine.
-            .env(SECRET_VAR, secret)
-            .envs(crate::proxy::exception())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .env(SECRET_VAR, secret);
         if !crate::proxy::vlc_knows_exceptions() {
             command.env_remove("http_proxy");
         }
@@ -214,9 +210,10 @@ impl PlayerLauncher for VlcLauncher {
 type Request = (PlayerCmd, oneshot::Sender<PlayerResult>);
 
 pub struct VlcPlayer {
+    /// Kills VLC when dropped.
+    _kill: oneshot::Sender<()>,
     requests: mpsc::UnboundedSender<Request>,
     events: mpsc::UnboundedReceiver<PlayerEvent>,
-    kill: Option<oneshot::Sender<()>>,
 }
 
 fn source_uri(src: &MediaSource) -> String {
@@ -312,13 +309,8 @@ impl VlcPlayer {
         let port = listener.local_addr().map_err(ipc_error)?.port();
         let secret = new_secret();
         let program = resolve_program(&cfg.path);
-        let mut child = cfg.command(&program, port, &secret).spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                PlayerError::NotInstalled { player: "VLC", path: cfg.path.display().to_string() }
-            } else {
-                PlayerError::Launch(format!("{}: {e}", program.display()))
-            }
-        })?;
+        let command = cfg.command(&program, port, &secret);
+        let mut child = process::spawn(command, "VLC", &cfg.path)?;
 
         let connected = tokio::select! {
             c = tokio::time::timeout(CONNECT_TIMEOUT, accept_module(&listener, &secret)) => c,
@@ -348,26 +340,10 @@ impl VlcPlayer {
         let (requests, rx) = mpsc::unbounded_channel();
         tokio::spawn(drive(Link::new(read, write), rx, tx.clone(), cfg.ytdlp.clone()));
 
-        let (kill_tx, kill_rx) = oneshot::channel::<()>();
-        tokio::spawn(async move {
-            let code = tokio::select! {
-                status = child.wait() => status.ok().and_then(|s| s.code()),
-                _ = kill_rx => {
-                    let _ = child.kill().await;
-                    None
-                }
-            };
+        let kill = process::watch(child, move |code| {
             let _ = tx.send(PlayerEvent::Exited { code });
         });
-        Ok(VlcPlayer { requests, events, kill: Some(kill_tx) })
-    }
-}
-
-impl Drop for VlcPlayer {
-    fn drop(&mut self) {
-        if let Some(kill) = self.kill.take() {
-            let _ = kill.send(());
-        }
+        Ok(VlcPlayer { _kill: kill, requests, events })
     }
 }
 

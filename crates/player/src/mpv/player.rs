@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::ipc::{IpcPath, MpvIpc, new_ipc_path, reply};
 use super::wire::MpvIncoming;
+use crate::process;
 use crate::ytdl::YtDlpSetup;
 use crate::{
     Capabilities, MediaSource, Player, PlayerCmd, PlayerError, PlayerEvent, PlayerLauncher,
@@ -134,7 +135,8 @@ pub struct MpvPlayer {
     /// Held while mpv is told to load or to stop: a stop meant for an item that failed must
     /// not end the next one.
     turn: Arc<tokio::sync::Mutex<()>>,
-    kill: Option<oneshot::Sender<()>>,
+    /// Kills mpv when dropped.
+    _kill: oneshot::Sender<()>,
     /// Temporary UTF-8 symlinks for non-UTF-8 paths of the current item.
     links: Vec<PathBuf>,
     ipc_path: IpcPath,
@@ -180,6 +182,17 @@ fn remove_links(links: &mut Vec<PathBuf>) {
     }
 }
 
+fn remove_socket(path: &IpcPath) {
+    #[cfg(unix)]
+    {
+        let IpcPath::Socket(p) = path;
+        let _ = std::fs::remove_file(p);
+    }
+    // A named pipe goes with mpv.
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 fn secs_to_ms(v: &Value) -> Option<u64> {
     v.as_f64().filter(|s| s.is_finite() && *s >= 0.0).map(|s| (s * 1000.0).round() as u64)
 }
@@ -214,24 +227,9 @@ impl MpvPlayer {
             super::ipc::cleanup_stale_sockets(&std::env::temp_dir());
         }
         let ipc_path = new_ipc_path();
-        let mut child = tokio::process::Command::new(&cfg.path)
-            .args(cfg.args(&ipc_path))
-            .envs(crate::proxy::exception())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    PlayerError::NotInstalled {
-                        player: "mpv",
-                        path: cfg.path.display().to_string(),
-                    }
-                } else {
-                    PlayerError::Launch(format!("{}: {e}", cfg.path.display()))
-                }
-            })?;
+        let mut command = process::command(&cfg.path);
+        command.args(cfg.args(&ipc_path));
+        let mut child = process::spawn(command, "mpv", &cfg.path)?;
         let connected = tokio::select! {
             connected = MpvIpc::connect(&ipc_path, CONNECT_TIMEOUT) => connected,
             // Over an argument it does not know mpv closes before there is anything to
@@ -257,31 +255,19 @@ impl MpvPlayer {
         let turn: Arc<tokio::sync::Mutex<()>> = Arc::default();
         tokio::spawn(pump(ipc.clone(), raw_events, tx.clone(), loading.clone(), turn.clone()));
 
-        let path_for_player = ipc_path.clone();
-        let (kill_tx, kill_rx) = oneshot::channel::<()>();
-        tokio::spawn(async move {
-            let code = tokio::select! {
-                status = child.wait() => status.ok().and_then(|s| s.code()),
-                _ = kill_rx => {
-                    let _ = child.kill().await;
-                    None
-                }
-            };
+        let socket = ipc_path.clone();
+        let kill = process::watch(child, move |code| {
             let _ = tx.send((None, PlayerEvent::Exited { code }));
-            #[cfg(unix)]
-            {
-                let IpcPath::Socket(p) = &ipc_path;
-                let _ = std::fs::remove_file(p);
-            }
+            remove_socket(&socket);
         });
         Ok(MpvPlayer {
             ipc,
             events,
             loading,
             turn,
-            kill: Some(kill_tx),
+            _kill: kill,
             links: Vec::new(),
-            ipc_path: path_for_player,
+            ipc_path,
             old_loadfile: false,
         })
     }
@@ -356,16 +342,9 @@ impl MpvPlayer {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
-        if let Some(kill) = self.kill.take() {
-            let _ = kill.send(());
-        }
         remove_links(&mut self.links);
         // A killed mpv cannot remove its own socket.
-        #[cfg(unix)]
-        {
-            let IpcPath::Socket(p) = &self.ipc_path;
-            let _ = std::fs::remove_file(p);
-        }
+        remove_socket(&self.ipc_path);
     }
 }
 
