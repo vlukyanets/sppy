@@ -1,12 +1,14 @@
 //! One room of the hub: its tokens, its participants' connections and its saving.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::thread::JoinHandle;
 
-use sppy_proto::{CloseReason, ParticipantId, ServerMsg};
+use sppy_proto::{CloseReason, ParticipantId, ReqId, ServerMsg};
+use tokio::sync::mpsc;
 
-use super::Seat;
+use super::{HubInput, Seat};
 use crate::outbound::{Encoded, Outbound};
 use crate::room::{Effect, Room, RoomConfig};
 use crate::{rooms, tokens};
@@ -45,6 +47,10 @@ pub struct RoomSlot {
     pub save_failed: bool,
     /// The save under way: whether it was made (see [`RoomSlot::saved`]). One at a time.
     saving: Option<std::sync::mpsc::Receiver<std::io::Result<bool>>>,
+    /// Who asked for new invite links; the first one's is being made if `making_link`. One at
+    /// a time: each reads the tokens file and writes it anew.
+    pub links_wanted: VecDeque<(Seat, ReqId)>,
+    making_link: Option<JoinHandle<()>>,
 }
 
 impl RoomSlot {
@@ -63,11 +69,19 @@ impl RoomSlot {
             last_save_ms: None,
             save_failed: false,
             saving: None,
+            links_wanted: VecDeque::new(),
+            making_link: None,
         }
     }
 
     pub fn invite(&self) -> String {
         self.tokens.invite.read().expect("invite lock").clone()
+    }
+
+    /// Whether a guest may join with `token`. Not with the old link while a new one is being
+    /// made: whoever was just removed from the room would be back with it.
+    pub fn invites(&self, token: &str) -> bool {
+        self.links_wanted.is_empty() && tokens::token_eq(token, &self.invite())
     }
 
     /// Whether `seat`'s connection is still its participant's.
@@ -135,6 +149,7 @@ impl RoomSlot {
             self.room = Room::new(self.room.config().clone());
             self.closed = true;
             self.dirty = false;
+            self.links_wanted.clear();
             return;
         }
         if !changed {
@@ -159,6 +174,59 @@ impl RoomSlot {
             for h in self.hosts() {
                 self.send(h, ServerMsg::InviteToken { token: fresh.invite.clone() });
             }
+        }
+    }
+
+    /// Make the next invite link asked for, unless one is being made. On a thread of its own,
+    /// like a save; `hub` is told with `LinkMade`.
+    pub fn make_link(&mut self, hub: &mpsc::UnboundedSender<HubInput>) {
+        if self.making_link.is_some() {
+            return;
+        }
+        let Some(&(seat, req_id)) = self.links_wanted.front() else { return };
+        let (dir, stamp, hub) = (self.dir.clone(), self.tokens_stamp.clone(), hub.clone());
+        let tell = move |made| {
+            let _ = hub.send(HubInput::LinkMade { seat, req_id, made });
+        };
+        let told = tell.clone();
+        let started = std::thread::Builder::new().name("link".into()).spawn(move || {
+            // Removed meanwhile, and maybe added again: not the same room any more.
+            told(match tokens::stamp(&dir) == stamp {
+                true => tokens::rotate_invite(&dir).map(|_| true),
+                false => Ok(false),
+            });
+        });
+        match started {
+            Ok(making) => self.making_link = Some(making),
+            Err(e) => tell(Err(e.into())),
+        }
+    }
+
+    /// `Ok(false)`: the tokens had changed before; once they are taken up, it is tried again.
+    /// `removable` as in [`RoomSlot::watch_files`].
+    pub fn link_made(
+        &mut self,
+        seat: Seat,
+        req_id: ReqId,
+        made: Result<bool, crate::ServerError>,
+        removable: bool,
+    ) -> Result<(), crate::ServerError> {
+        // This room was opened anew where the one that asked was.
+        if self.links_wanted.front() != Some(&(seat, req_id)) {
+            return Ok(());
+        }
+        self.making_link = None;
+        if !matches!(made, Ok(false)) {
+            self.links_wanted.pop_front();
+        }
+        // Tells the hosts.
+        self.watch_files(removable);
+        made.map(|_| ())
+    }
+
+    pub fn wait_for_link(&mut self) {
+        if let Some(making) = self.making_link.take() {
+            let _ = making.join();
         }
     }
 

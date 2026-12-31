@@ -8,7 +8,7 @@ use sppy_common::config::MediaRoot;
 use sppy_common::folders;
 use sppy_proto::MediaFolderProblem;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::HubInput;
 use super::folders::{Adding, Check, Event, Save};
@@ -39,7 +39,9 @@ pub struct Work {
     /// Looks now and then into the shared folders the last scan found empty.
     empty: JoinSet<()>,
     filling: JoinSet<()>,
-    hub: mpsc::UnboundedSender<HubInput>,
+    /// The config file being written.
+    saving: Option<JoinHandle<()>>,
+    pub(super) hub: mpsc::UnboundedSender<HubInput>,
 }
 
 /// A full scan, files read included (blocking). What was read is kept for the next one.
@@ -76,6 +78,7 @@ impl Work {
             looks: Looks::default(),
             empty: JoinSet::new(),
             filling: JoinSet::new(),
+            saving: None,
             hub,
         }
     }
@@ -179,18 +182,55 @@ impl Work {
     }
 
     /// Put the change into the config file, if there is one.
-    pub fn save(&self, save: Save) -> Event {
-        let result = match &self.settings.config_file {
-            Some(file) => folders::change_media_in_file(file, &save.before, &save.after)
-                .inspect_err(|e| {
-                    tracing::error!("cannot change the folders in {}: {e}", file.display());
-                })
-                .map_err(|e| match e {
-                    folders::ChangeError::NameTaken => MediaFolderProblem::NameTaken,
-                    _ => MediaFolderProblem::CannotSave,
-                }),
-            None => Ok(()),
+    pub fn save(&mut self, save: Save) {
+        let hub = self.hub.clone();
+        let Some(file) = self.settings.config_file.clone() else {
+            let _ = hub.send(HubInput::Folders(Event::Saved { save, result: Ok(()) }));
+            return;
         };
-        Event::Saved { save, result }
+        let (before, after) = (save.before.clone(), save.after.clone());
+        let mut write =
+            self.looks.at(&file, move |file| folders::change_media_in_file(file, &before, &after));
+        let wait = self.looks.wait(&file);
+        self.saving = Some(tokio::spawn(async move {
+            let written = match tokio::time::timeout(wait, &mut write).await {
+                Ok(written) => written,
+                Err(_) => {
+                    tracing::error!("{} does not answer: folders not saved", file.display());
+                    let _ = hub.send(HubInput::Folders(Event::SaveSilent));
+                    write.await
+                }
+            };
+            let failed = |e: &dyn std::fmt::Display| {
+                tracing::error!("cannot change the folders in {}: {e}", file.display());
+            };
+            let result = match written {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => {
+                    failed(&e);
+                    Err(match e {
+                        folders::ChangeError::NameTaken => MediaFolderProblem::NameTaken,
+                        _ => MediaFolderProblem::CannotSave,
+                    })
+                }
+                Err(e) => {
+                    failed(&e);
+                    Err(MediaFolderProblem::CannotSave)
+                }
+            };
+            let _ = hub.send(HubInput::Folders(Event::Saved { save, result }));
+        }));
+    }
+
+    /// Wait for the config file, unless its disk does not answer; whether it was written.
+    pub async fn finish(&mut self) -> bool {
+        let (Some(saving), Some(file)) = (self.saving.take(), &self.settings.config_file) else {
+            return false;
+        };
+        let ended = tokio::time::timeout(self.looks.wait(file), saving).await.is_ok();
+        if !ended {
+            tracing::error!("{} does not answer: not waited for any more", file.display());
+        }
+        ended
     }
 }

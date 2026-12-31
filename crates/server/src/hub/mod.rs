@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sppy_proto::{
-    Action, Auth, ClientMsg, CloseReason, ErrorCode, LibraryNode, ParticipantId, ServerMsg,
+    Action, Auth, ClientMsg, CloseReason, ErrorCode, LibraryNode, ParticipantId, ReqId, ServerMsg,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -81,6 +81,12 @@ pub enum HubInput {
         generation: u64,
         scanned: Option<Scanned>,
     },
+    /// The new invite link this participant asked for is saved (see [`RoomSlot::link_made`]).
+    LinkMade {
+        seat: Seat,
+        req_id: ReqId,
+        made: Result<bool, crate::ServerError>,
+    },
     /// Something about the shared folders.
     Folders(folders::Event),
 }
@@ -89,13 +95,14 @@ pub struct Hub {
     /// The main room first.
     slots: Vec<RoomSlot>,
     clock: ServerClock,
-    /// The library cache and the other rooms live here.
+    /// The other rooms live here.
     data_dir: PathBuf,
     /// For rooms added while the server runs (`sppy-server room add`).
     room_config: RoomConfig,
     media: Arc<SharedMedia>,
     folders: SharedFolders,
     work: Work,
+    self_tx: mpsc::UnboundedSender<HubInput>,
     /// When the rooms folder was last looked at for new rooms.
     rooms_looked_up: Option<u64>,
 }
@@ -110,8 +117,19 @@ impl Hub {
         folders: SharedFolders,
         work: Work,
     ) -> Hub {
+        let self_tx = work.hub.clone();
         assert!(!slots.is_empty(), "the main room is always there");
-        Hub { slots, clock, data_dir, room_config, media, folders, work, rooms_looked_up: None }
+        Hub {
+            slots,
+            clock,
+            data_dir,
+            room_config,
+            media,
+            folders,
+            work,
+            self_tx,
+            rooms_looked_up: None,
+        }
     }
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<HubInput>) {
@@ -124,6 +142,8 @@ impl Hub {
                 input = rx.recv() => match input {
                     Some(HubInput::Shutdown { done }) => {
                         self.shutdown();
+                        // Last: its disk may be another one, which does not answer.
+                        self.save_last_changes(&mut rx).await;
                         let _ = done.send(());
                         return;
                     }
@@ -146,6 +166,21 @@ impl Hub {
                     }
                     self.drop_overflowed();
                     self.sync_sessions();
+                }
+            }
+        }
+    }
+
+    /// Save the folder changes that wait for the one being saved: they were asked for before
+    /// the server was stopped.
+    async fn save_last_changes(&mut self, rx: &mut mpsc::UnboundedReceiver<HubInput>) {
+        while self.work.finish().await {
+            while let Ok(input) = rx.try_recv() {
+                let HubInput::Folders(saved @ Event::Saved { .. }) = input else { continue };
+                for effect in self.folders.handle(saved) {
+                    if let folders::Effect::Save(save) = effect {
+                        self.work.save(save);
+                    }
                 }
             }
         }
@@ -218,7 +253,14 @@ impl Hub {
                     return;
                 }
                 match action {
-                    Action::RotateInvite => self.rotate_invite(seat, req_id),
+                    Action::RotateInvite => {
+                        slot.links_wanted.push_back((seat, req_id));
+                        let hub = self.self_tx.clone();
+                        self.slots[seat.room].make_link(&hub);
+                    }
+                    _ if !is_admin(&self.slots, seat) => {
+                        self.deny(seat, req_id, ErrorCode::NotHost);
+                    }
                     Action::AddMediaFolder { path, name } => {
                         let change = Change::Add(NewFolder { path: path.into(), name });
                         self.on_folders(Event::Asked { asker: Asker { seat, req_id }, change });
@@ -227,13 +269,7 @@ impl Hub {
                         let change = Change::Remove { name };
                         self.on_folders(Event::Asked { asker: Asker { seat, req_id }, change });
                     }
-                    Action::RescanLibrary => {
-                        if is_admin(&self.slots, seat) {
-                            self.on_folders(Event::Rescan);
-                        } else {
-                            self.deny(seat, req_id, ErrorCode::NotHost);
-                        }
-                    }
+                    Action::RescanLibrary => self.on_folders(Event::Rescan),
                     _ => {}
                 }
             }
@@ -265,6 +301,14 @@ impl Hub {
                 slot.conns.remove(&seat.pid);
                 let effects = slot.room.leave(now, seat.pid);
                 slot.apply(effects);
+            }
+            HubInput::LinkMade { seat, req_id, made } => {
+                let slot = &mut self.slots[seat.room];
+                if let Err(e) = slot.link_made(seat, req_id, made, seat.room != MAIN) {
+                    tracing::error!("cannot rotate invite token: {e}");
+                    self.deny(seat, req_id, ErrorCode::InvalidRequest);
+                }
+                self.slots[seat.room].make_link(&self.self_tx);
             }
             HubInput::Folders(event) => self.on_folders(event),
             HubInput::LibraryUpdated { generation, scanned } => {
@@ -299,9 +343,7 @@ impl Hub {
                 {
                     Some((i, JoinRole::Host))
                 }
-                Auth::Invite { token } if tokens::token_eq(token, &slot.invite()) => {
-                    Some((i, JoinRole::Guest))
-                }
+                Auth::Invite { token } if slot.invites(token) => Some((i, JoinRole::Guest)),
                 _ => None,
             })
         };
@@ -361,15 +403,11 @@ impl Hub {
 
     /// Tell the shared folders what happened, and do what they need done for it.
     fn on_folders(&mut self, event: Event) {
-        let slots = &self.slots;
-        for effect in self.folders.handle(event, &|seat| is_admin(slots, seat)) {
+        for effect in self.folders.handle(event) {
             match effect {
                 folders::Effect::Look(path) => self.work.look(path),
                 folders::Effect::Check(check) => self.work.check(check),
-                folders::Effect::Save(save) => {
-                    let saved = self.work.save(save);
-                    self.on_folders(saved);
-                }
+                folders::Effect::Save(save) => self.work.save(save),
                 folders::Effect::Deny { asker, code } => self.deny(asker.seat, asker.req_id, code),
                 folders::Effect::Tell => {
                     let msg = self.folders.message();
@@ -462,25 +500,10 @@ impl Hub {
         self.media.sessions.write().expect("sessions lock").replace(current);
     }
 
-    fn rotate_invite(&mut self, seat: Seat, req_id: u32) {
-        let slot = &mut self.slots[seat.room];
-        match tokens::rotate_invite(&slot.dir) {
-            Ok(t) => {
-                *slot.tokens.invite.write().expect("invite lock") = t.invite.clone();
-                for h in slot.hosts() {
-                    slot.send(h, ServerMsg::InviteToken { token: t.invite.clone() });
-                }
-            }
-            Err(e) => {
-                tracing::error!("cannot rotate invite token: {e}");
-                self.deny(seat, req_id, ErrorCode::InvalidRequest);
-            }
-        }
-    }
-
     fn shutdown(&mut self) {
         let now = self.clock.now_ms();
         for (i, slot) in self.slots.iter_mut().enumerate() {
+            slot.wait_for_link();
             // Nothing of a room removed since the last tick goes into the one added after it.
             slot.watch_files(i != MAIN);
             // The last try: its failure is told even if earlier ones were.

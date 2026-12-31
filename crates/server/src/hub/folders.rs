@@ -37,7 +37,7 @@ pub struct Asker {
     pub req_id: ReqId,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     Add(NewFolder),
     Remove { name: String },
@@ -67,6 +67,7 @@ pub struct Check {
 #[derive(Debug, PartialEq)]
 pub struct Save {
     pub asker: Asker,
+    pub change: Change,
     pub before: Vec<MediaRoot>,
     pub after: Vec<MediaRoot>,
 }
@@ -78,29 +79,19 @@ pub enum Event {
     Rescan,
     /// The embedding app replaced the shared folders.
     Set(Vec<MediaRoot>),
-    Asked {
-        asker: Asker,
-        change: Change,
-    },
+    /// The main room's host asked for this. They may be gone when its turn comes: it is what
+    /// they wanted all the same.
+    Asked { asker: Asker, change: Change },
     /// A folder to add was looked at.
-    Checked {
-        check: Check,
-        found: Result<(MediaRoot, Seen), MediaFolderProblem>,
-    },
+    Checked { check: Check, found: Result<(MediaRoot, Seen), MediaFolderProblem> },
+    /// The config file has not been written in time; it still may be.
+    SaveSilent,
     /// A change is in the config file, or could not be saved there.
-    Saved {
-        save: Save,
-        result: Result<(), MediaFolderProblem>,
-    },
+    Saved { save: Save, result: Result<(), MediaFolderProblem> },
     /// A shared folder being looked at has not answered in time; it still may.
-    Silent {
-        path: PathBuf,
-    },
+    Silent { path: PathBuf },
     /// The look at a shared folder is over; `None` if it failed.
-    Looked {
-        path: PathBuf,
-        seen: Option<Seen>,
-    },
+    Looked { path: PathBuf, seen: Option<Seen> },
     /// A folder a scan had left out answers after all.
     Back,
     /// There is something in a shared folder that was empty, or there was a while ago and it
@@ -129,7 +120,7 @@ pub enum Effect {
     Look(PathBuf),
     /// Answered by `Checked`.
     Check(Check),
-    /// Answered by `Saved`.
+    /// Answered by `Saved`, after a `SaveSilent` if it takes long.
     Save(Save),
     Deny {
         asker: Asker,
@@ -157,18 +148,31 @@ pub enum Effect {
     FilledAfter(Option<Duration>),
 }
 
+/// What the change being made waits for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Making {
+    /// Nothing is being changed.
+    None,
+    /// A look at the folder to add.
+    Look,
+    /// The config file.
+    File(Asker),
+    /// The config file too, but its disk does not answer: whoever asked was refused, and so
+    /// is every change until it does. Two writers at once could undo each other's change.
+    SilentFile,
+}
+
 pub struct SharedFolders {
     roots: Vec<MediaRoot>,
     /// The host may change them over the protocol.
     editable: bool,
     adding: Adding,
     /// What the last looks found; a folder not looked at yet is taken to be there.
-    seen: HashMap<PathBuf, Seen>,
+    pub(super) seen: HashMap<PathBuf, Seen>,
     /// The folders being looked at, and whether to look once more after that. One that does
     /// not answer holds one thread, not one more each time it is asked for.
     pub(super) looking: HashMap<PathBuf, bool>,
-    /// A change is being made: a folder is looked at, or the list is saved.
-    changing: bool,
+    making: Making,
     /// The changes asked for meanwhile: they are made in the order asked.
     changes: VecDeque<(Asker, Change)>,
     /// The scan whose result counts.
@@ -191,9 +195,6 @@ pub struct SharedFolders {
     out: Vec<Effect>,
 }
 
-/// Whether a seat is that of the main room's host, now.
-type IsAdmin<'a> = &'a dyn Fn(Seat) -> bool;
-
 impl SharedFolders {
     pub fn new(roots: Vec<MediaRoot>, editable: bool, adding: Adding) -> SharedFolders {
         SharedFolders {
@@ -202,7 +203,7 @@ impl SharedFolders {
             adding,
             seen: HashMap::new(),
             looking: HashMap::new(),
-            changing: false,
+            making: Making::None,
             changes: VecDeque::new(),
             generation: 0,
             scanning: false,
@@ -244,17 +245,24 @@ impl SharedFolders {
         ServerMsg::MediaFolders { folders, editable: self.editable, adding }
     }
 
-    pub fn handle(&mut self, event: Event, is_admin: IsAdmin) -> Vec<Effect> {
+    pub fn handle(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Look => self.look_at_all(),
             Event::Rescan => self.scan_anew(),
             Event::Set(roots) => self.set(roots),
             Event::Asked { asker, change } => {
                 self.changes.push_back((asker, change));
-                self.make_changes(is_admin);
+                self.make_changes();
             }
-            Event::Checked { check, found } => self.checked(check, found, is_admin),
-            Event::Saved { save, result } => self.saved(save, result, is_admin),
+            Event::Checked { check, found } => self.checked(check, found),
+            Event::SaveSilent => {
+                if let Making::File(asker) = self.making {
+                    self.making = Making::SilentFile;
+                    self.refuse(asker, MediaFolderProblem::CannotSave);
+                    self.make_changes();
+                }
+            }
+            Event::Saved { save, result } => self.saved(save, result),
             Event::Silent { path } => self.folder_seen(path, None),
             Event::Looked { path, seen } => {
                 let again = self.looking.remove(&path) == Some(true);
@@ -367,12 +375,17 @@ impl SharedFolders {
     }
 
     /// Make the changes asked for, up to one that has to wait.
-    fn make_changes(&mut self, is_admin: IsAdmin) {
-        while !self.changing
+    fn make_changes(&mut self) {
+        while matches!(self.making, Making::None | Making::SilentFile)
             && let Some((asker, change)) = self.changes.pop_front()
         {
-            if let Err(code) = self.may_change(asker, is_admin) {
-                self.out.push(Effect::Deny { asker, code });
+            let refused = match self.making {
+                _ if !self.editable => Some(MediaFolderProblem::ChangesDisabled),
+                Making::SilentFile => Some(MediaFolderProblem::CannotSave),
+                _ => None,
+            };
+            if let Some(problem) = refused {
+                self.refuse(asker, problem);
                 continue;
             }
             match change {
@@ -380,25 +393,15 @@ impl SharedFolders {
                 Change::Remove { name } => {
                     let mut roots = self.roots.clone();
                     roots.retain(|r| r.name != name);
+                    let change = Change::Remove { name };
                     if roots.len() == self.roots.len() {
                         self.refuse(asker, MediaFolderProblem::UnknownFolder);
                     } else {
-                        self.save(asker, roots);
+                        self.save(asker, change, roots);
                     }
                 }
             }
         }
-    }
-
-    /// The admin may change folders only when the server allows it.
-    fn may_change(&self, asker: Asker, is_admin: IsAdmin) -> Result<(), ErrorCode> {
-        if !is_admin(asker.seat) {
-            return Err(ErrorCode::NotHost);
-        }
-        if !self.editable {
-            return Err(ErrorCode::MediaFolder { problem: MediaFolderProblem::ChangesDisabled });
-        }
-        Ok(())
     }
 
     fn refuse(&mut self, asker: Asker, problem: MediaFolderProblem) {
@@ -407,7 +410,7 @@ impl SharedFolders {
 
     /// See whether the folder may be added.
     fn check(&mut self, asker: Asker, wanted: NewFolder) {
-        self.changing = true;
+        self.making = Making::Look;
         let real = self.seen.iter().filter_map(|(p, s)| Some((p.clone(), s.real.clone()?)));
         self.out.push(Effect::Check(Check {
             asker,
@@ -418,46 +421,45 @@ impl SharedFolders {
         }));
     }
 
-    /// The host may have a new connection by now, or none: it is their folder all the same.
-    fn checked(
-        &mut self,
-        check: Check,
-        found: Result<(MediaRoot, Seen), MediaFolderProblem>,
-        is_admin: IsAdmin,
-    ) {
+    fn checked(&mut self, check: Check, found: Result<(MediaRoot, Seen), MediaFolderProblem>) {
         let Check { asker, wanted, among, .. } = check;
         // The embedding app has set others meanwhile.
         if among != self.roots {
             self.check(asker, wanted);
             return;
         }
-        self.changing = false;
-        match (self.may_change(asker, is_admin), found) {
-            (Err(code), _) => self.out.push(Effect::Deny { asker, code }),
-            (_, Err(problem)) => self.refuse(asker, problem),
-            (_, Ok((root, seen))) => {
+        self.making = Making::None;
+        match found {
+            Err(problem) => self.refuse(asker, problem),
+            Ok((root, seen)) => {
                 self.seen.insert(root.path.clone(), seen);
                 let mut roots = among;
                 roots.push(root);
-                self.save(asker, roots);
+                self.save(asker, Change::Add(wanted), roots);
             }
         }
-        self.make_changes(is_admin);
+        self.make_changes();
     }
 
     /// Have the new list saved first, then use it.
-    fn save(&mut self, asker: Asker, after: Vec<MediaRoot>) {
-        self.changing = true;
-        self.out.push(Effect::Save(Save { asker, before: self.roots.clone(), after }));
+    fn save(&mut self, asker: Asker, change: Change, after: Vec<MediaRoot>) {
+        self.making = Making::File(asker);
+        self.out.push(Effect::Save(Save { asker, change, before: self.roots.clone(), after }));
     }
 
-    fn saved(&mut self, save: Save, result: Result<(), MediaFolderProblem>, is_admin: IsAdmin) {
-        self.changing = false;
+    fn saved(&mut self, save: Save, result: Result<(), MediaFolderProblem>) {
+        let told = std::mem::replace(&mut self.making, Making::None) == Making::SilentFile;
         match result {
+            // The embedding app has set others meanwhile: made anew, on top of those.
+            Ok(()) if save.before != self.roots => {
+                self.changes.push_front((save.asker, save.change));
+            }
+            // Also one refused because it took so long: what is in the file is what is shared.
             Ok(()) => self.set(save.after),
-            Err(problem) => self.refuse(save.asker, problem),
+            Err(problem) if !told => self.refuse(save.asker, problem),
+            Err(_) => {}
         }
-        self.make_changes(is_admin);
+        self.make_changes();
     }
 
     fn set(&mut self, roots: Vec<MediaRoot>) {
@@ -491,9 +493,8 @@ mod tests {
         Asker { seat: Seat { room: 0, pid: ParticipantId(1), conn: 1 }, req_id }
     }
 
-    /// With the host there.
     fn told(f: &mut SharedFolders, event: Event) -> Vec<Effect> {
-        f.handle(event, &|_| true)
+        f.handle(event)
     }
 
     fn ask(f: &mut SharedFolders, req_id: ReqId, change: Change) -> Vec<Effect> {
@@ -542,6 +543,35 @@ mod tests {
         Effect::Deny { asker: asker(req_id), code: ErrorCode::MediaFolder { problem } }
     }
 
+    /// The disk with the config file has gone. Whoever asks is told, and once it is back
+    /// what was written is what is shared.
+    #[test]
+    fn a_config_file_that_does_not_answer_refuses_changes_until_it_does() {
+        for result in [Ok(()), Err(MediaFolderProblem::CannotSave)] {
+            let mut f = sharing(&["a", "b"]);
+            let save = the_save(ask(&mut f, 1, remove("a")));
+            assert_eq!(ask(&mut f, 2, remove("b")), []);
+            let full = MediaFolderProblem::CannotSave;
+            assert_eq!(told(&mut f, Event::SaveSilent), [problem(1, full), problem(2, full)]);
+            assert_eq!(ask(&mut f, 3, add("c")), [problem(3, full)], "nothing beside it");
+            let written = result.is_ok();
+            let effects = told(&mut f, Event::Saved { save, result });
+            assert!(!effects.iter().any(|e| matches!(e, Effect::Deny { .. })), "told already");
+            assert_eq!(effects.contains(&Effect::Tell), written);
+            assert_eq!(f.roots().len(), if written { 1 } else { 2 });
+            the_save(ask(&mut f, 4, remove("b")));
+        }
+    }
+
+    #[test]
+    fn a_change_saved_when_the_others_changed_is_made_on_top_of_them() {
+        let mut f = sharing(&["a", "b"]);
+        let save = the_save(ask(&mut f, 1, remove("a")));
+        told(&mut f, Event::Set(vec![root("a"), root("c")]));
+        let save = the_save(told(&mut f, Event::Saved { save, result: Ok(()) }));
+        assert_eq!(save.after, [root("c")]);
+    }
+
     fn found(missed: bool, changed: bool) -> Event {
         Event::Scanned(Some(Found { missed, empty: vec![], changed }))
     }
@@ -574,14 +604,6 @@ mod tests {
         let effects = told(&mut f, Event::Saved { save, result: Err(full) });
         assert_eq!(effects, [problem(3, full)]);
         assert_eq!(f.roots(), [root("a")], "nothing changed");
-    }
-
-    #[test]
-    fn a_folder_is_not_added_for_a_host_who_left() {
-        let mut f = sharing(&[]);
-        let check = the_check(ask(&mut f, 1, add("a")));
-        let effects = f.handle(checked(check), &|_| false);
-        assert_eq!(effects, [Effect::Deny { asker: asker(1), code: ErrorCode::NotHost }]);
     }
 
     /// The new folder must not be one of those shared by then.

@@ -398,6 +398,7 @@ async fn a_folder_shared_under_two_names_is_there_under_both() {
     hub.on_folders(Event::Look);
     run_until(&mut hub, &mut rx, |hub| hub.folders.looking.is_empty()).await;
     assert_eq!(shown(&hub), [("A".into(), true), ("B".into(), true)]);
+    assert!(hub.folders.seen.contains_key(dir.path()));
 }
 
 /// A folder already shared through a link is known by where the last look found it.
@@ -549,4 +550,197 @@ async fn the_library_is_told_on_joining_and_when_it_changes() {
     hub.publish_library(2, vec![], dir("Series"));
     assert_ne!(version(&hub), films);
     assert_eq!(waiting(&mut rx).await, [told(&hub)]);
+}
+
+/// A file on a disk that takes its time: whoever reads it waits until it is let go.
+#[cfg(unix)]
+struct Held {
+    path: PathBuf,
+    pipe: PathBuf,
+    text: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl Held {
+    /// Whoever reads a named pipe waits for a writer.
+    fn new(path: PathBuf) -> Held {
+        let (pipe, text) = (path.with_extension("pipe"), std::fs::read(&path).unwrap());
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::hard_link(&pipe, &path).unwrap();
+        Held { path, pipe, text }
+    }
+
+    fn let_go(self) {
+        let file = self.path.with_extension("file");
+        std::fs::write(&file, &self.text).unwrap();
+        // Opens once the reader has it open: before that, the reader would find the file.
+        let mut pipe = std::fs::File::options().write(true).open(&self.pipe).unwrap();
+        std::fs::rename(&file, &self.path).unwrap();
+        std::io::Write::write_all(&mut pipe, &self.text).unwrap();
+    }
+}
+
+/// `input` handled by the hub, which waits for nothing meanwhile.
+#[cfg(unix)]
+async fn at_once(mut hub: Hub, input: HubInput) -> Hub {
+    let (tx, rx) = oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _in = runtime.enter();
+        hub.handle(input);
+        let _ = tx.send(hub);
+    });
+    let hub = tokio::time::timeout(Duration::from_secs(5), rx).await;
+    hub.expect("the disk is waited for").unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_config_file_on_a_slow_disk_holds_up_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("server.toml");
+    let media = format!("[[media]]\nname = \"A\"\npath = {:?}\n", dir.path());
+    std::fs::write(&file, media).unwrap();
+    let (mut hub, mut rx) = hub_sharing(&[("A", dir.path())]);
+    hub.work.settings.config_file = Some(file.clone());
+    let (seat, _sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+    let held = Held::new(file.clone());
+    let action = Action::RemoveMediaFolder { name: "A".into() };
+    let msg = ClientMsg::command(1, action);
+    let mut hub = at_once(hub, HubInput::Msg { seat, msg }).await;
+    assert_eq!(hub.folders.roots().len(), 1, "not before it is saved");
+    held.let_go();
+    run_until(&mut hub, &mut rx, |hub| hub.folders.roots().is_empty()).await;
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("media"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_links_on_a_slow_disk_hold_up_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    tokens::load_or_create(dir.path()).unwrap();
+    let (mut hub, mut rx) = test_hub(600_000);
+    hub.slots[MAIN] = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
+    let old = hub.slots[MAIN].invite();
+    let host = Auth::Host { token: hub.slots[MAIN].tokens.host.clone() };
+    let (seat, mut sent) = seated(&mut hub, host, 1).await;
+    waiting(&mut sent).await;
+    let held = Held::new(dir.path().join(tokens::TOKENS_FILE));
+    // Two at once: each gets a new one, the second not from under the first.
+    for req_id in 1..=2 {
+        let msg = ClientMsg::command(req_id, Action::RotateInvite);
+        hub = at_once(hub, HubInput::Msg { seat, msg }).await;
+    }
+    assert_eq!(hub.slots[MAIN].invite(), old, "not before it is saved");
+    held.let_go();
+    let mut told = Vec::new();
+    while told.len() < 2 {
+        let input = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        hub.handle(input.expect("in time").unwrap());
+        told.extend(waiting(&mut sent).await.into_iter().filter_map(|m| match m {
+            ServerMsg::InviteToken { token } => Some(token),
+            _ => None,
+        }));
+    }
+    assert_ne!(told[0], told[1]);
+    assert_eq!(hub.slots[MAIN].invite(), told[1]);
+    assert_eq!(tokens::load(dir.path()).unwrap().unwrap().invite, told[1]);
+}
+
+/// A hub that shares folders `a` and `b` and keeps them in the file.
+fn hub_with_file(dir: &Path) -> (Hub, mpsc::UnboundedReceiver<HubInput>, PathBuf) {
+    let file = dir.join("server.toml");
+    let media = |name| format!("[[media]]\nname = \"{name}\"\npath = \"/none/{name}\"\n");
+    std::fs::write(&file, media("a") + &media("b")).unwrap();
+    let (mut hub, rx) = hub_sharing(&[("a", Path::new("/none/a")), ("b", Path::new("/none/b"))]);
+    hub.work.settings.config_file = Some(file.clone());
+    (hub, rx, file)
+}
+
+fn remove(seat: Seat, req_id: u32, name: &str) -> HubInput {
+    let action = Action::RemoveMediaFolder { name: name.into() };
+    HubInput::Msg { seat, msg: ClientMsg::command(req_id, action) }
+}
+
+/// They were asked for while the host was there, however long the saving takes.
+#[tokio::test]
+async fn folders_removed_right_before_the_host_leaves_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut hub, mut rx, file) = hub_with_file(dir.path());
+    let (seat, _sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+    hub.handle(remove(seat, 1, "a"));
+    hub.handle(remove(seat, 2, "b"));
+    hub.handle(HubInput::Bye { seat });
+    run_until(&mut hub, &mut rx, |hub| hub.folders.roots().is_empty()).await;
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("media"));
+}
+
+#[tokio::test]
+async fn folders_removed_right_before_the_server_stops_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut hub, rx, file) = hub_with_file(dir.path());
+    hub.slots[MAIN].dir = dir.path().to_path_buf();
+    let (seat, _sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+    let tx = hub.self_tx.clone();
+    let _ = tx.send(remove(seat, 1, "a"));
+    let _ = tx.send(remove(seat, 2, "b"));
+    let (done, stopped) = oneshot::channel();
+    let _ = tx.send(HubInput::Shutdown { done });
+    tokio::spawn(hub.run(rx));
+    tokio::time::timeout(Duration::from_secs(10), stopped).await.expect("stops").unwrap();
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("media"));
+}
+
+/// Someone just removed from the room must not come back with it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_old_link_is_no_good_while_the_new_one_is_made() {
+    let dir = tempfile::tempdir().unwrap();
+    tokens::load_or_create(dir.path()).unwrap();
+    let (mut hub, mut rx) = test_hub(600_000);
+    hub.slots[MAIN] = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
+    let old = hub.slots[MAIN].invite();
+    let host = Auth::Host { token: hub.slots[MAIN].tokens.host.clone() };
+    let (seat, _sent) = seated(&mut hub, host, 1).await;
+    let held = Held::new(dir.path().join(tokens::TOKENS_FILE));
+    let msg = ClientMsg::command(1, Action::RotateInvite);
+    let mut hub = at_once(hub, HubInput::Msg { seat, msg }).await;
+    let join = |hub: &mut Hub, token: &str| {
+        let auth = Auth::Invite { token: token.to_owned() };
+        hub.join(0, auth, "guest".into()).map(|_| ())
+    };
+    assert_eq!(join(&mut hub, &old), Err(ErrorCode::BadToken));
+    held.let_go();
+    run_until(&mut hub, &mut rx, |hub| hub.slots[MAIN].invite() != old).await;
+    assert_eq!(join(&mut hub, &old), Err(ErrorCode::BadToken));
+    let new = hub.slots[MAIN].invite();
+    assert_eq!(join(&mut hub, &new), Ok(()));
+}
+
+/// The whole way, as the host sees it.
+#[tokio::test]
+async fn a_config_file_that_does_not_answer_is_told_and_the_change_made_once_it_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut hub, mut rx, file) = hub_with_file(dir.path());
+    let (seat, mut sent) = seated(&mut hub, Auth::Host { token: "h".into() }, 1).await;
+    let (answer, answers) = std::sync::mpsc::channel::<()>();
+    let answers = std::sync::Mutex::new(answers);
+    hub.work.looks.short = Some((file.clone(), Duration::from_millis(50)));
+    hub.work.looks.before = Some(Arc::new(move |path| {
+        if path == file {
+            let _ = answers.lock().unwrap().recv();
+        }
+    }));
+    hub.handle(remove(seat, 1, "a"));
+    let run = run_until(&mut hub, &mut rx, |_| false);
+    let told = tokio::select! { told = denied(&mut sent) => told, () = run => unreachable!() };
+    let problem = MediaFolderProblem::CannotSave;
+    assert_eq!(told, (1, ErrorCode::MediaFolder { problem }));
+    assert_eq!(hub.folders.roots().len(), 2);
+    // The server can be stopped all the same.
+    let stopped = tokio::time::timeout(Duration::from_secs(5), hub.work.finish()).await;
+    assert!(stopped.is_ok(), "waits for a disk that does not answer");
+    drop(answer);
+    run_until(&mut hub, &mut rx, |hub| hub.folders.roots().len() == 1).await;
 }
