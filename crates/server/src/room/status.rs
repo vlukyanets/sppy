@@ -104,7 +104,7 @@ impl Room {
         let Some(m) = self.member_mut(pid) else { return Vec::new() };
         // Opened again (reloaded, restarted), its player may find the item longer.
         if !player.is_ready() {
-            m.lengthened = None;
+            m.run.lengthened = false;
         }
         m.run.ended_at = ended_at;
         let stalled = player == PlayerReport::Stalled;
@@ -140,7 +140,7 @@ impl Room {
         let expected = self.expected_position_ms(now_ms);
         // Each change goes to everyone: a participant lengthens an item once each time its
         // player opens it, however often (or however craftily) the player reports.
-        let lengthened_already = self.member(pid).is_some_and(|m| m.lengthened == Some(item_id));
+        let lengthened_already = self.member(pid).is_some_and(|m| m.run.lengthened);
         let Some(item) = self.playlist.iter_mut().find(|i| i.item_id == item_id) else { return };
         // Players' reports only when the server could not read the file; the largest one, so
         // that one participant cannot shorten the item for everyone.
@@ -173,7 +173,7 @@ impl Room {
             self.item_changed(item_id);
         }
         if lengthened && let Some(m) = self.member_mut(pid) {
-            m.lengthened = Some(item_id);
+            m.run.lengthened = true;
         }
     }
 

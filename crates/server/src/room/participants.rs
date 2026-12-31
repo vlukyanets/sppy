@@ -74,7 +74,6 @@ impl Room {
             playback_rate: TokenBucket::new(now_ms, PLAYBACK_BURST, PLAYBACK_REFILL_MS),
             report_rate: TokenBucket::new(now_ms, REPORT_BURST, REPORT_REFILL_MS),
             protocol_errors: Vec::new(),
-            lengthened: None,
             fell_back: None,
             resume_rate: TokenBucket::new(now_ms, RESUME_BURST, RESUME_REFILL_MS),
             run: PerRun::default(),

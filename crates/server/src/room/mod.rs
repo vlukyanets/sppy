@@ -120,9 +120,6 @@ struct Member {
     report_rate: TokenBucket,
     /// When its connections sent something the server could not read, lately.
     protocol_errors: Vec<u64>,
-    /// The item whose length this participant's player raised since it opened it (once
-    /// per opening).
-    lengthened: Option<ItemId>,
     /// The item everyone was told this participant went over to streaming for (once per
     /// item, however often its reports go back and forth).
     fell_back: Option<ItemId>,
@@ -153,6 +150,8 @@ struct PerRun {
     counted_stall: Option<u64>,
     /// Someone in control was told of them.
     delays_told: bool,
+    /// Their player raised the item's length since it opened it (once per opening).
+    lengthened: bool,
 }
 
 impl Member {

@@ -1150,6 +1150,19 @@ mod status {
         assert_eq!(r.playlist()[0].duration_ms, Some(5_400_000));
     }
 
+    /// So may one whose player opens it for another start of it. The room has them down as
+    /// loading by then: their saying so changes nothing.
+    #[test]
+    fn a_participant_may_lengthen_an_item_again_when_it_starts_again() {
+        let (mut r, h, g) = playing_room();
+        status(&mut r, 0, g, 1, opened(Some(60_000), None));
+        let item_id = r.playback().item_id.unwrap();
+        r.command(0, h, ClientMsg::command(50, Action::PlaylistSelect { item_id }));
+        status(&mut r, 0, g, 1, PlayerReport::Loading);
+        status(&mut r, 0, g, 1, opened(Some(5_400_000), None));
+        assert_eq!(r.playlist()[0].duration_ms, Some(5_400_000));
+    }
+
     fn told(duration_ms: u64, title: &str) -> Said {
         opened(Some(duration_ms), Some(title.into()))
     }
