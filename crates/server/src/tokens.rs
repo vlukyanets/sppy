@@ -42,16 +42,9 @@ pub fn load_or_create(data_dir: &Path) -> Result<(Tokens, bool), ServerError> {
     }
 }
 
-/// The tokens in `data_dir`, if there are any (`None`: the file is gone).
-pub fn load(data_dir: &Path) -> Result<Option<Tokens>, ServerError> {
-    let path = data_dir.join(TOKENS_FILE);
-    match fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text)
-            .map(Some)
-            .map_err(|e| ServerError::State(format!("{}: {e}", path.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+/// The tokens in a file whose [`stamp`] this is.
+pub fn from_stamp(stamp: &[u8]) -> Result<Tokens, ServerError> {
+    toml::from_slice(stamp).map_err(|e| ServerError::State(format!("{TOKENS_FILE}: {e}")))
 }
 
 /// What the tokens file of `data_dir` holds, for a running server to notice a change made from

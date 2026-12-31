@@ -1,7 +1,7 @@
 //! One room of the hub: its tokens, its participants' connections and its saving.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 
@@ -23,6 +23,54 @@ const SAVE_PLAYING_INTERVAL_MS: u64 = 10_000;
 pub struct SharedTokens {
     pub host: String,
     pub invite: Arc<RwLock<String>>,
+}
+
+/// What the command line may have changed in a room's directory, as read from the disk.
+pub struct Files {
+    /// See [`tokens::stamp`].
+    stamp: Option<Vec<u8>>,
+    /// The room was removed.
+    gone: bool,
+    /// See [`rooms::is_new`].
+    new: bool,
+}
+
+impl Files {
+    fn read(dir: &Path) -> Files {
+        let stamp = tokens::stamp(dir);
+        let gone = !dir.join(tokens::TOKENS_FILE).is_file();
+        Files { stamp, gone, new: rooms::is_new(dir) }
+    }
+}
+
+/// Reads a room's [`Files`] on a thread of its own: the disk may not answer.
+struct Watcher {
+    ask: std::sync::mpsc::Sender<()>,
+    files: std::sync::mpsc::Receiver<Files>,
+    asked: bool,
+    /// What is being read may be older than what the slot knows already.
+    outdated: bool,
+}
+
+impl Watcher {
+    fn start(dir: PathBuf) -> std::io::Result<Watcher> {
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (tx, files) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("watch".into())
+            .spawn(move || while asked.recv().is_ok() && tx.send(Files::read(&dir)).is_ok() {})?;
+        Ok(Watcher { ask, files, asked: false, outdated: false })
+    }
+
+    /// What was read since the last call, if it is done; then they are read again.
+    fn next(&mut self) -> Option<Files> {
+        let read = if self.asked { self.files.try_recv().ok() } else { None };
+        if self.asked && read.is_none() {
+            return None;
+        }
+        self.asked = self.ask.send(()).is_ok();
+        read.filter(|_| !std::mem::take(&mut self.outdated))
+    }
 }
 
 /// One room with its tokens, its participants' connections and its saving.
@@ -51,6 +99,7 @@ pub struct RoomSlot {
     /// a time: each reads the tokens file and writes it anew.
     pub links_wanted: VecDeque<(Seat, ReqId)>,
     making_link: Option<JoinHandle<()>>,
+    watcher: Option<Watcher>,
 }
 
 impl RoomSlot {
@@ -71,6 +120,7 @@ impl RoomSlot {
             saving: None,
             links_wanted: VecDeque::new(),
             making_link: None,
+            watcher: None,
         }
     }
 
@@ -129,17 +179,44 @@ impl RoomSlot {
         }
     }
 
-    /// Take up changes the command line made while the server runs: new tokens (the old
-    /// links no longer let anyone in; those in the room stay), or the room removed, and
-    /// maybe added again: then it is another one, opened like any new room.
+    /// Look for changes the command line made while the server runs, without waiting for the
+    /// disk: what one call has read is taken up by a later one.
     pub fn watch_files(&mut self, removable: bool) {
+        if self.closed {
+            self.watcher = None;
+            return;
+        }
+        if self.watcher.is_none() {
+            // Tried again at the next tick.
+            self.watcher = Watcher::start(self.dir.clone()).ok();
+        }
+        if let Some(files) = self.watcher.as_mut().and_then(Watcher::next) {
+            self.take_up(files, removable);
+        }
+    }
+
+    /// The same, waiting for the disk: before the server stops.
+    pub fn check_files(&mut self, removable: bool) {
+        self.take_up_now(Files::read(&self.dir), removable);
+    }
+
+    /// Take up what was read just now: what the watcher may still be reading is older.
+    fn take_up_now(&mut self, files: Files, removable: bool) {
+        if let Some(watcher) = &mut self.watcher {
+            watcher.outdated = watcher.asked;
+        }
+        self.take_up(files, removable);
+    }
+
+    /// Take up changes the command line made: new tokens (the old links no longer let anyone
+    /// in; those in the room stay), or the room removed, and maybe added again: then it is
+    /// another one, opened like any new room. The main room is not `removable`.
+    fn take_up(&mut self, Files { stamp, gone, new }: Files, removable: bool) {
         if self.closed {
             return;
         }
-        let stamp = tokens::stamp(&self.dir);
         let changed = stamp != self.tokens_stamp;
-        let gone = !self.dir.join(tokens::TOKENS_FILE).is_file();
-        let another = changed && self.marked_if_new && rooms::is_new(&self.dir);
+        let another = changed && self.marked_if_new && new;
         if removable && (gone || another) {
             tracing::info!("room {} removed; closing it", self.room.state().room_id.0);
             for (_, (_, out)) in self.conns.drain() {
@@ -156,9 +233,14 @@ impl RoomSlot {
             return;
         }
         self.tokens_stamp = stamp;
-        let fresh = match tokens::load(&self.dir) {
-            Ok(Some(t)) => t,
-            Ok(None) => return,
+        let Some(stamp) = &self.tokens_stamp else {
+            if !gone {
+                tracing::warn!("cannot read the tokens in {}", self.dir.display());
+            }
+            return;
+        };
+        let fresh = match tokens::from_stamp(stamp) {
+            Ok(tokens) => tokens,
             Err(e) => {
                 tracing::warn!("cannot read the new tokens: {e}");
                 return;
@@ -185,30 +267,32 @@ impl RoomSlot {
         }
         let Some(&(seat, req_id)) = self.links_wanted.front() else { return };
         let (dir, stamp, hub) = (self.dir.clone(), self.tokens_stamp.clone(), hub.clone());
-        let tell = move |made| {
-            let _ = hub.send(HubInput::LinkMade { seat, req_id, made });
+        let tell = move |made, files| {
+            let _ = hub.send(HubInput::LinkMade { seat, req_id, made, files });
         };
         let told = tell.clone();
         let started = std::thread::Builder::new().name("link".into()).spawn(move || {
             // Removed meanwhile, and maybe added again: not the same room any more.
-            told(match tokens::stamp(&dir) == stamp {
+            let made = match tokens::stamp(&dir) == stamp {
                 true => tokens::rotate_invite(&dir).map(|_| true),
                 false => Ok(false),
-            });
+            };
+            told(made, Some(Files::read(&dir)));
         });
         match started {
             Ok(making) => self.making_link = Some(making),
-            Err(e) => tell(Err(e.into())),
+            Err(e) => tell(Err(e.into()), None),
         }
     }
 
     /// `Ok(false)`: the tokens had changed before; once they are taken up, it is tried again.
-    /// `removable` as in [`RoomSlot::watch_files`].
+    /// `files`: as they are after that; `removable` as in [`RoomSlot::take_up`].
     pub fn link_made(
         &mut self,
         seat: Seat,
         req_id: ReqId,
         made: Result<bool, crate::ServerError>,
+        files: Option<Files>,
         removable: bool,
     ) -> Result<(), crate::ServerError> {
         // This room was opened anew where the one that asked was.
@@ -219,8 +303,10 @@ impl RoomSlot {
         if !matches!(made, Ok(false)) {
             self.links_wanted.pop_front();
         }
-        // Tells the hosts.
-        self.watch_files(removable);
+        if let Some(files) = files {
+            // Tells the hosts.
+            self.take_up_now(files, removable);
+        }
         made.map(|_| ())
     }
 
@@ -268,7 +354,7 @@ impl RoomSlot {
     }
 
     /// Save and wait for it: the last one, before the server stops. `removable` as in
-    /// [`RoomSlot::watch_files`].
+    /// [`RoomSlot::take_up`].
     pub fn save(&mut self, now: u64, removable: bool) {
         if self.closed {
             return;
@@ -280,7 +366,7 @@ impl RoomSlot {
             if self.wait_for_save() {
                 return;
             }
-            self.watch_files(removable);
+            self.check_files(removable);
             if self.closed {
                 return;
             }
@@ -387,6 +473,22 @@ pub mod tests {
         }
     }
 
+    /// The link a read had before a new one was made must not come back.
+    #[test]
+    fn what_was_read_before_a_change_of_the_slots_own_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ask, _asked) = std::sync::mpsc::channel();
+        let (tx, files) = std::sync::mpsc::channel();
+        let mut watcher = Watcher { ask, files, asked: false, outdated: false };
+        assert!(watcher.next().is_none(), "asked only now");
+        watcher.outdated = true;
+        assert!(watcher.next().is_none(), "still reading");
+        tx.send(Files::read(dir.path())).unwrap();
+        assert!(watcher.next().is_none(), "read before the change");
+        tx.send(Files::read(dir.path())).unwrap();
+        assert!(watcher.next().is_some(), "read after it");
+    }
+
     /// The data directory is the owner's: only `room add` leaves a file `new`, elsewhere.
     #[test]
     fn opening_the_main_room_deletes_nothing() {
@@ -414,7 +516,7 @@ pub mod tests {
             return; // As root nothing is refused.
         }
         let fresh = tokens::rotate_invite(&dir).unwrap();
-        slot.watch_files(true);
+        slot.check_files(true);
         assert!(!slot.closed);
         assert_eq!(slot.invite(), fresh.invite);
     }
@@ -431,7 +533,7 @@ pub mod tests {
         let fresh = tokens::rotate_invite(dir.path()).unwrap();
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(time).unwrap();
-        slot.watch_files(false);
+        slot.check_files(false);
         assert_eq!(slot.invite(), fresh.invite);
     }
 
@@ -455,7 +557,7 @@ pub mod tests {
         let state = dir.path().join("state.json");
         std::fs::create_dir_all(state.join("x")).unwrap();
         // Its tokens have just been made.
-        slot.watch_files(false);
+        slot.check_files(false);
         slot.dirty = true;
         slot.maybe_save(1_000);
         slot.wait_for_save();
@@ -475,7 +577,7 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut slot = open_room(dir.path(), room_config(rooms::MAIN)).unwrap();
         // Its tokens have just been made.
-        slot.watch_files(false);
+        slot.check_files(false);
         // A save looks at them first, and whoever reads a named pipe waits for a writer.
         let file = dir.path().join(tokens::TOKENS_FILE);
         let tokens = std::fs::read(&file).unwrap();
@@ -526,7 +628,7 @@ pub mod tests {
         for name in [rooms::MAIN, "movies"] {
             let dir = rooms::room_dir(data.path(), name);
             let mut slot = open_room(&dir, room_config(name)).unwrap();
-            slot.watch_files(name != rooms::MAIN);
+            slot.check_files(name != rooms::MAIN);
             tokens::rotate_invite(&dir).unwrap();
             slot.save(1, name != rooms::MAIN);
             assert!(dir.join("state.json").is_file(), "{name}");
