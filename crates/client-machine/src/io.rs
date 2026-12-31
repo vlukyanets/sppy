@@ -10,7 +10,7 @@ use sppy_proto::{
 };
 use sppy_sync::{CatchUp, SyncParams};
 
-use crate::api::{AuthToken, DeliveryMode, UiCommand, UiEvent};
+use crate::api::{AuthToken, DeliveryMode, LibraryProblem, UiCommand, UiEvent};
 
 /// The machine's settings, taken from the client's configuration at start.
 #[derive(Debug, Clone)]
@@ -57,9 +57,13 @@ pub enum Input {
         item_id: ItemId,
         epoch: u64,
     },
-    /// The library that `FetchLibrary` asked for; `None`: what came is no library.
+    /// The library that `FetchLibrary` asked for, or why there is none to be had.
     LibraryFetched {
-        list: Option<LibraryList>,
+        list: Result<LibraryList, LibraryProblem>,
+        epoch: u64,
+    },
+    /// It does not come; the fetch goes on.
+    LibraryLate {
         epoch: u64,
     },
     /// The local folders were scanned: this many media files.

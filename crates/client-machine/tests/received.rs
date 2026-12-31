@@ -78,7 +78,7 @@ fn titles_and_the_library_are_cut() {
     h.msg(ServerMsg::Library { version: long() });
     let roots = vec![LibraryNode::Dir { name: long(), children: vec![file] }];
     let list = LibraryList { version: long(), roots };
-    let effects = h.input(Input::LibraryFetched { list: Some(list), epoch: h.m.epoch() });
+    let effects = h.input(Input::LibraryFetched { list: Ok(list), epoch: h.m.epoch() });
     assert_eq!(effects, [], "cut alike, the versions are the same");
     let library = h.snap().library.expect("a library");
     let LibraryNode::Dir { name, children } = &library[0] else { panic!("not a folder") };

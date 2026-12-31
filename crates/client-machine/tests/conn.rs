@@ -4,7 +4,9 @@ mod support;
 
 use std::sync::Arc;
 
-use sppy_client_machine::api::{AuthToken, ConnState, DelayHint, UiCommand, UiEvent};
+use sppy_client_machine::api::{
+    AuthToken, ConnState, DelayHint, LibraryProblem, UiCommand, UiEvent,
+};
 use sppy_client_machine::io::{ConnInput, Effect, Input};
 use sppy_proto::*;
 use support::*;
@@ -184,7 +186,7 @@ fn a_relay_that_cannot_start_is_an_error() {
 
 /// The library that was asked for has come.
 fn fetched(h: &mut Harness, version: &str, roots: Vec<LibraryNode>) -> Vec<Effect> {
-    let list = Some(LibraryList { version: version.into(), roots });
+    let list = Ok(LibraryList { version: version.into(), roots });
     h.input(Input::LibraryFetched { list, epoch: h.m.epoch() })
 }
 
@@ -247,15 +249,36 @@ fn a_library_that_cannot_be_read_is_told_and_the_next_one_is_fetched() {
     h.connected(empty_welcome());
     told(&mut h, "1");
     let epoch = h.m.epoch();
-    let effects = h.input(Input::LibraryFetched { list: None, epoch });
+    let effects = h.input(Input::LibraryFetched { list: Err(LibraryProblem::Unreadable), epoch });
     assert!(matches!(&effects[..], [Effect::Emit(UiEvent::Error(_))]), "{effects:?}");
     assert_eq!(told(&mut h, "2"), [Effect::FetchLibrary { epoch }]);
     // What the server before still sends does not count on the next one.
     h.ui(UiCommand::Disconnect);
     h.connected(empty_welcome());
-    let list = Some(LibraryList { version: "2".into(), roots: vec![] });
+    let list = Ok(LibraryList { version: "2".into(), roots: vec![] });
     h.input(Input::LibraryFetched { list, epoch });
     assert!(h.snap().library.is_none());
+}
+
+/// The window says why no library is shown, for as long as that is so.
+#[test]
+fn why_there_is_no_library_is_known_until_it_comes() {
+    let mut h = Harness::new();
+    h.connected(empty_welcome());
+    told(&mut h, "1");
+    let epoch = h.m.epoch();
+    h.input(Input::LibraryLate { epoch });
+    assert_eq!(h.snap().library_problem, Some(LibraryProblem::Late));
+    fetched(&mut h, "1", vec![]);
+    assert_eq!(h.snap().library_problem, None);
+    // More was shared: what is known is no longer what there is.
+    told(&mut h, "2");
+    h.input(Input::LibraryFetched { list: Err(LibraryProblem::TooLarge), epoch });
+    assert_eq!(h.snap().library_problem, Some(LibraryProblem::TooLarge));
+    assert!(h.snap().library.is_none());
+    assert_eq!(told(&mut h, "1"), [Effect::FetchLibrary { epoch }]);
+    fetched(&mut h, "1", vec![]);
+    assert_eq!(h.snap().library_problem, None);
 }
 
 #[test]

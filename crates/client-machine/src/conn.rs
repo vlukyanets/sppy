@@ -12,7 +12,7 @@ use sppy_proto::{
 };
 
 use crate::ClientMachine;
-use crate::api::{AuthToken, ConnState, DelayHint, ServerFolders, UiEvent};
+use crate::api::{AuthToken, ConnState, DelayHint, LibraryProblem, ServerFolders, UiEvent};
 use crate::io::{ConnInput, Effect};
 use crate::notice::{denied_text, nickname, osd_worthy, reject_text, render_notice};
 use crate::received;
@@ -32,6 +32,7 @@ pub fn local_connect_addr(listen: SocketAddr) -> SocketAddr {
 #[derive(Debug, Default)]
 pub(crate) struct Library {
     pub roots: Option<Arc<Vec<LibraryNode>>>,
+    pub problem: Option<LibraryProblem>,
     /// Which one `roots` is.
     version: String,
     /// The one the server told of last.
@@ -267,16 +268,19 @@ impl ClientMachine {
         }
     }
 
-    pub(crate) fn on_library_fetched(&mut self, list: Option<LibraryList>) {
+    pub(crate) fn on_library_fetched(&mut self, list: Result<LibraryList, LibraryProblem>) {
         let library = &mut self.conn.library;
         library.fetching = false;
+        library.problem = list.as_ref().err().copied();
         match list {
-            Some(mut list) => {
+            Ok(mut list) => {
                 received::library(&mut list);
                 library.version = list.version;
                 library.roots = Some(Arc::new(list.roots));
             }
-            None => self.emit(UiEvent::Error("The server's library cannot be read".into())),
+            // The one before is not what is shared now.
+            Err(LibraryProblem::TooLarge) => library.roots = None,
+            Err(_) => self.emit(UiEvent::Error("The server's library cannot be read".into())),
         }
         if self.conn.library.told_meanwhile {
             self.fetch_library();

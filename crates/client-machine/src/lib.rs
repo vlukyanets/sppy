@@ -16,7 +16,7 @@ mod sync;
 
 use std::collections::HashSet;
 
-use api::{LocalStatus, Snapshot, UiCommand};
+use api::{LibraryProblem, LocalStatus, Snapshot, UiCommand};
 pub use conn::local_connect_addr;
 use io::{Effect, Input, MachineSettings};
 pub use item::cache_paths;
@@ -81,6 +81,7 @@ impl ClientMachine {
             | Input::Fingerprinted { epoch, .. }
             | Input::SubtitlesFetched { epoch, .. }
             | Input::LibraryFetched { epoch, .. }
+            | Input::LibraryLate { epoch }
                 if epoch != self.epoch => {}
             Input::Located { item_id, purpose, found, .. } => {
                 self.on_located(item_id, purpose, found)
@@ -90,6 +91,7 @@ impl ClientMachine {
             }
             Input::SubtitlesFetched { item_id, .. } => self.on_subtitles_fetched(item_id),
             Input::LibraryFetched { list, .. } => self.on_library_fetched(list),
+            Input::LibraryLate { .. } => self.conn.library.problem = Some(LibraryProblem::Late),
             Input::LocalScanned { files } => self.on_local_scanned(files),
             Input::CacheUsed { bytes } => self.local.cache_used_bytes = bytes,
             Input::Tick => self.on_tick(),
@@ -110,6 +112,7 @@ impl ClientMachine {
             playback: c.playback.clone(),
             progress: c.progress.clone(),
             library: c.library.roots.clone(),
+            library_problem: c.library.problem,
             invite_token: c.invite_token.clone(),
             server_folders: c.server_folders.clone(),
             player_open: self.player.is_open(),
