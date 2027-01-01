@@ -376,7 +376,6 @@ async fn a_list_whose_first_video_fails_does_not_go_on_to_the_second() {
 #[cfg(unix)]
 #[tokio::test]
 async fn mpv_does_not_ask_a_proxy_for_what_is_on_this_computer() {
-    use std::os::unix::fs::PermissionsExt;
     if !mpv_available() {
         eprintln!("mpv not found, skipping");
         return;
@@ -386,8 +385,7 @@ async fn mpv_does_not_ask_a_proxy_for_what_is_on_this_computer() {
     let mpv = dir.path().join("mpv");
     let script =
         format!("#!/bin/sh\nexport http_proxy=http://127.0.0.1:{proxy_port}\nexec mpv \"$@\"\n");
-    std::fs::write(&mpv, script).unwrap();
-    std::fs::set_permissions(&mpv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&mpv, &script);
     let cfg = MpvConfig { headless: true, path: mpv, ..MpvConfig::default() };
     let mut p = MpvLauncher::new(cfg).launch().await.expect("launch mpv");
     p.run(load_cmd(MediaSource::Url(format!("http://127.0.0.1:{port}/a.mkv")), vec![]))
@@ -402,39 +400,193 @@ async fn mpv_does_not_ask_a_proxy_for_what_is_on_this_computer() {
     assert_eq!(asked.await.expect("nobody was asked"), "the relay");
 }
 
-/// The player is tried again and again: each time a file would stay until sppy is closed.
+/// Another process writes it: a program some other test starts at that moment would get our
+/// open file with it, and a file open for writing cannot be run ("Text file busy").
 #[cfg(unix)]
-#[tokio::test]
-async fn an_mpv_that_hangs_up_at_once_leaves_no_socket() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let (mpv, told) = (dir.path().join("mpv"), dir.path().join("told"));
-    // It tells the test where to listen, and the test plays the rest of it.
+fn write_program(path: &std::path::Path, script: &str) {
+    let write = r#"printf %s "$1" >"$2" && chmod +x "$2""#;
+    let mut sh = std::process::Command::new("sh");
+    let written = sh.args(["-c", write, "sh", script]).arg(path).status().unwrap();
+    assert!(written.success());
+}
+
+/// Launches an "mpv" that only tells where to listen: the test plays the rest of it. Gives
+/// the launch under way, the socket's path and its listener.
+#[cfg(unix)]
+async fn launch_played(
+    dir: &std::path::Path,
+) -> (
+    tokio::task::JoinHandle<sppy_player::PlayerResult<MpvPlayer>>,
+    std::path::PathBuf,
+    tokio::net::UnixListener,
+) {
+    let (mpv, told) = (dir.join("mpv"), dir.join("told"));
     let script = format!(
         "#!/bin/sh\nfor a; do case $a in --input-ipc-server=*) printf %s \"${{a#*=}}\" \
          >'{0}.new'; mv '{0}.new' '{0}';; esac; done\nexec sleep 60\n",
         told.display()
     );
-    std::fs::write(&mpv, script).unwrap();
-    std::fs::set_permissions(&mpv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&mpv, &script);
     let cfg = MpvConfig { headless: true, path: mpv, ..MpvConfig::default() };
-    let launched = tokio::spawn(async move { MpvLauncher::new(cfg).launch().await.map(drop) });
-    let hung_up = async {
-        let socket = loop {
+    let mut launched = tokio::spawn(async move { MpvLauncher::new(cfg).launch().await });
+    let socket = async {
+        loop {
             match std::fs::read_to_string(&told) {
                 Ok(path) => break std::path::PathBuf::from(path),
                 Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
             }
-        };
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        drop(listener.accept().await.unwrap());
-        socket
+        }
     };
-    let socket = tokio::time::timeout(Duration::from_secs(10), hung_up).await.expect("no launch");
+    let socket = tokio::select! {
+        socket = tokio::time::timeout(Duration::from_secs(10), socket) => socket.expect("no launch"),
+        ended = &mut launched => panic!("no launch: {:?}", ended.unwrap().err()),
+    };
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    (launched, socket, listener)
+}
+
+/// The player is tried again and again: each time a file would stay until sppy is closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_mpv_that_hangs_up_at_once_leaves_no_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let (launched, socket, listener) = launch_played(dir.path()).await;
+    let hung_up = async { drop(listener.accept().await.unwrap()) };
+    tokio::time::timeout(Duration::from_secs(10), hung_up).await.expect("nobody came");
     assert!(launched.await.unwrap().is_err(), "it hung up");
     let left = socket.exists();
     let _ = std::fs::remove_file(&socket);
     assert!(!left, "{} is left", socket.display());
+}
+
+/// Plays mpv's part with items and their subtitles. The first subtitle is on its way until
+/// `land`, which is answered: it ends up with whatever item is open then, as with the real one.
+#[cfg(unix)]
+async fn play_mpv(
+    connection: tokio::net::UnixStream,
+    mut land: tokio::sync::oneshot::Receiver<tokio::sync::oneshot::Sender<()>>,
+    tracks: std::sync::Arc<std::sync::Mutex<Vec<(u64, String)>>>,
+    asked: tokio::sync::oneshot::Sender<()>,
+) {
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (read, mut write) = connection.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let (mut entry, mut id) = (0, 0);
+    let (mut asked, mut on_its_way) = (Some(asked), None);
+    loop {
+        let line = tokio::select! {
+            line = lines.next_line() => line,
+            landed = &mut land, if on_its_way.is_some() => {
+                let (file, request): (String, Value) = on_its_way.take().unwrap();
+                id += 1;
+                tracks.lock().unwrap().push((id, file));
+                landed.unwrap().send(()).unwrap();
+                let reply = json!({ "request_id": request, "error": "success" });
+                write.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                continue;
+            }
+        };
+        let Ok(Some(line)) = line else { return };
+        let message: Value = serde_json::from_str(&line).unwrap();
+        let (command, request) = (&message["command"], &message["request_id"]);
+        let mut events = vec![];
+        let data = match (command[0].as_str().unwrap(), command[1].as_str()) {
+            ("loadfile", _) => {
+                entry += 1;
+                tracks.lock().unwrap().clear();
+                events.push(json!({ "event": "start-file", "playlist_entry_id": entry }));
+                events.push(json!({ "event": "file-loaded" }));
+                json!({ "playlist_entry_id": entry })
+            }
+            ("get_property", Some("track-list")) => {
+                let track = |(id, file): &(u64, String)| json!({ "type": "sub", "id": id, "external-filename": file });
+                tracks.lock().unwrap().iter().map(track).collect()
+            }
+            ("sub-add", Some(file)) if command[2] == "auto" => {
+                if let Some(asked) = asked.take() {
+                    on_its_way = Some((file.to_owned(), request.clone()));
+                    asked.send(()).unwrap();
+                    continue;
+                }
+                id += 1;
+                tracks.lock().unwrap().push((id, file.to_owned()));
+                Value::Null
+            }
+            ("sub-remove", _) => {
+                tracks.lock().unwrap().retain(|(id, _)| command[1] != *id);
+                Value::Null
+            }
+            _ => Value::Null,
+        };
+        let reply = json!({ "request_id": request, "error": "success", "data": data });
+        for line in std::iter::once(reply).chain(events) {
+            write.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        }
+    }
+}
+
+/// mpv may be done with a subtitle of the item before only when the next one is open and its
+/// tracks have been looked at. That one may have the same subtitle, if it is the same item.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subtitle_that_comes_after_the_next_item_is_open_does_not_stay() {
+    let url = |name: &str| format!("http://127.0.0.1:1/{name}.srt");
+    for next in [vec![], vec![url("own")], vec![url("slow"), url("own")]] {
+        let dir = tempfile::tempdir().unwrap();
+        let (launched, _, listener) = launch_played(dir.path()).await;
+        let (connection, _) = listener.accept().await.unwrap();
+        let (land, landing) = tokio::sync::oneshot::channel();
+        let (asking, asked) = tokio::sync::oneshot::channel();
+        let tracks = std::sync::Arc::<std::sync::Mutex<Vec<(u64, String)>>>::default();
+        tokio::spawn(play_mpv(connection, landing, tracks.clone(), asking));
+        let mut p = launched.await.unwrap().unwrap();
+        let item = |subtitles: &[String]| {
+            let subtitles = subtitles.iter().cloned().map(MediaSource::Url).collect();
+            load_cmd(MediaSource::Url(MEDIA.into()), subtitles)
+        };
+        let opened = |e: &PlayerEvent| matches!(e, PlayerEvent::FileLoaded { .. });
+        p.run(item(&[url("slow")])).await.unwrap();
+        wait_for(&mut p, 5, opened).await;
+        asked.await.unwrap();
+        p.run(item(&next)).await.unwrap();
+        wait_for(&mut p, 5, opened).await;
+        // A round trip or two: what is done as soon as the item is open has been done.
+        for _ in 0..3 {
+            p.get_property("track-list").await.unwrap();
+        }
+        let (landed, has_landed) = tokio::sync::oneshot::channel();
+        land.send(landed).unwrap();
+        has_landed.await.unwrap();
+        let there =
+            || -> Vec<_> { tracks.lock().unwrap().iter().map(|(_, file)| file.clone()).collect() };
+        let right = async {
+            while there() != next {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let right = tokio::time::timeout(Duration::from_secs(3), right).await;
+        assert!(right.is_ok(), "{:?} instead of {next:?}", there());
+    }
+}
+
+/// The subtitles of an item wait for what mpv still does for the one before: that ends with
+/// its item, also when the server never answers.
+#[tokio::test]
+async fn a_subtitle_that_never_comes_does_not_hold_up_those_of_the_next_item() {
+    let Some(mut p) = launch().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = make_clip(dir.path(), 3) else { return };
+    let own = dir.path().join("own.srt");
+    std::fs::write(&own, "1\n00:00:00,000 --> 00:00:03,000\nhello\n").unwrap();
+    let (port, server) = requests().await;
+    let never = vec![MediaSource::Url(format!("http://127.0.0.1:{port}/0.srt"))];
+    p.run(load_cmd(MediaSource::Path(clip.clone()), never)).await.unwrap();
+    let _unanswered = server.accept().await.unwrap();
+    let subtitles = vec![MediaSource::Path(own.clone())];
+    p.run(load_cmd(MediaSource::Path(clip), subtitles)).await.unwrap();
+    subtitles_added(&p, 1).await;
+    assert_eq!(Some(&subtitles_shown(&p).await[..]), own.to_str());
 }
 
 /// Subtitles come from the server, one after another. The room does not wait for them, nor
