@@ -425,14 +425,35 @@ async fn drop_strays(ipc: &MpvIpc, interrupted: &[String]) -> PlayerResult {
 
 /// Add the subtitles of `entry`, one after another so that they stay in order. The first one
 /// (the caller orders them by preference) is shown right away; the others are only added as
-/// tracks.
+/// tracks. Before that the item is rid of what came late for the one before.
 async fn add_subtitles(
     ipc: Arc<MpvIpc>,
     loading: Arc<Mutex<Loading>>,
     turn: Arc<tokio::sync::Mutex<()>>,
+    adding: Arc<tokio::sync::Mutex<()>>,
     entry: Option<u64>,
     subs: Vec<String>,
 ) {
+    // mpv adds what it was still fetching to whatever is open by then, and answers after that:
+    // only then is it known what came here. It gives the fetch up when its item ends, so this
+    // does not take long.
+    let _adding = adding.lock().await;
+    {
+        // No load may come in between: the track's number would be one of the next item.
+        let _turn = turn.lock().await;
+        let interrupted = {
+            let mut loading = loading.lock().expect("loading");
+            if loading.is_past(entry) {
+                return;
+            }
+            std::mem::take(&mut loading.interrupted)
+        };
+        if !interrupted.is_empty()
+            && let Err(e) = drop_strays(&ipc, &interrupted).await
+        {
+            tracing::warn!("cannot remove the subtitles of the item before: {e}");
+        }
+    }
     for (i, sub) in subs.into_iter().enumerate() {
         let sent = {
             // mpv adds a subtitle to whatever it has open, so no load may come in between;
@@ -481,6 +502,8 @@ async fn pump(
     loading: Arc<Mutex<Loading>>,
     turn: Arc<tokio::sync::Mutex<()>>,
 ) {
+    // Held while the subtitles of an item are added.
+    let adding: Arc<tokio::sync::Mutex<()>> = Arc::default();
     let is_past = |entry| loading.lock().expect("loading").is_past(entry);
     // The playlist entry mpv is opening or has open.
     let mut current = None;
@@ -567,21 +590,16 @@ async fn pump(
                     let mut loading = loading.lock().expect("loading");
                     match loading.is_past(current) {
                         true => Default::default(),
-                        false => (
-                            std::mem::take(&mut loading.subs),
-                            std::mem::take(&mut loading.interrupted),
-                        ),
+                        false => {
+                            (std::mem::take(&mut loading.subs), !loading.interrupted.is_empty())
+                        }
                     }
                 };
-                if !interrupted.is_empty()
-                    && let Err(e) = drop_strays(&ipc, &interrupted).await
-                {
-                    tracing::warn!("cannot remove the subtitles of the item before: {e}");
-                }
                 // The server may take its time to send them: nothing waits for that.
-                if !subs.is_empty() {
+                if interrupted || !subs.is_empty() {
                     let (ipc, loading, turn) = (ipc.clone(), loading.clone(), turn.clone());
-                    tokio::spawn(add_subtitles(ipc, loading, turn, current, subs));
+                    let adding = adding.clone();
+                    tokio::spawn(add_subtitles(ipc, loading, turn, adding, current, subs));
                 }
                 Some(PlayerEvent::FileLoaded {
                     duration_ms: duration.ok().and_then(|v| secs_to_ms(&v)),
